@@ -47,6 +47,7 @@ pub struct SendMessageRequest {
     pub conversation_id: Uuid,
     pub content: String,
     pub reply_to_message_id: Option<Uuid>,
+    pub client_id: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +245,21 @@ pub async fn send(
     .bind(input.conversation_id).bind(user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if !is_member { return Err(AppError::Unauthorized); }
 
+    // Idempotent retry: the same client-generated UUID must return the already
+    // stored message instead of inserting a duplicate.
+    if let Some(client_id) = input.client_id {
+        if let Some(row) = sqlx::query("SELECT id, conversation_id FROM messages WHERE sender_id=$1 AND client_id=$2")
+            .bind(user_id).bind(client_id).fetch_optional(&state.db).await
+            .map_err(|e| { tracing::error!(error = %e, "message idempotency lookup failed"); AppError::Internal })?
+        {
+            let existing_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+            let existing_conversation: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
+            if existing_conversation != input.conversation_id { return Err(AppError::BadRequest); }
+            let message = fetch_message(&state.db, existing_id).await?;
+            return Ok((StatusCode::OK, Json(message)));
+        }
+    }
+
     if let Some(reply_id) = input.reply_to_message_id {
         let reply_is_valid: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2 AND deleted_at IS NULL)"
@@ -254,30 +270,54 @@ pub async fn send(
     }
 
     let id = Uuid::new_v4();
+    let mut tx = state.db.begin().await.map_err(|e| { tracing::error!(error = %e, "message transaction begin failed"); AppError::Internal })?;
+
+    if let Some(client_id) = input.client_id {
+        // Serialize concurrent retries of the same client id on a transaction
+        // scoped advisory lock, then check again inside the transaction.
+        let lock_key = format!("message-send:{user_id}:{client_id}");
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&lock_key).execute(&mut *tx).await
+            .map_err(|e| { tracing::error!(error = %e, "message idempotency lock failed"); AppError::Internal })?;
+        if let Some(row) = sqlx::query("SELECT id, conversation_id FROM messages WHERE sender_id=$1 AND client_id=$2")
+            .bind(user_id).bind(client_id).fetch_optional(&mut *tx).await
+            .map_err(|e| { tracing::error!(error = %e, "message idempotency recheck failed"); AppError::Internal })?
+        {
+            let existing_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+            let existing_conversation: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
+            if existing_conversation != input.conversation_id { return Err(AppError::BadRequest); }
+            tx.rollback().await.ok();
+            let message = fetch_message(&state.db, existing_id).await?;
+            return Ok((StatusCode::OK, Json(message)));
+        }
+    }
+
     sqlx::query(
-        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id) VALUES ($1, $2, $3, $4, $5)"
+        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id, client_id) VALUES ($1, $2, $3, $4, $5, $6)"
     )
-    .bind(id).bind(input.conversation_id).bind(user_id).bind(content).bind(input.reply_to_message_id)
-    .execute(&state.db).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
+    .bind(id).bind(input.conversation_id).bind(user_id).bind(content).bind(input.reply_to_message_id).bind(input.client_id)
+    .execute(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
 
     sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
-        .bind(input.conversation_id).execute(&state.db).await.map_err(|_| AppError::Internal)?;
-
-    let message = fetch_message(&state.db, id).await?;
+        .bind(input.conversation_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
 
     let members = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM conversation_members WHERE conversation_id = $1"
     )
-    .bind(input.conversation_id).fetch_all(&state.db).await
+    .bind(input.conversation_id).fetch_all(&mut *tx).await
     .map_err(|e| { tracing::error!(error = %e, "message recipient lookup failed"); AppError::Internal })?;
     let recipients: Vec<Uuid> = members.iter().copied().filter(|id| *id != user_id).collect();
 
-    // Create one durable receipt per recipient before publishing the message.
+    // Create one durable receipt per recipient in the same transaction as the
+    // message, so a crash can never leave a message without its receipts.
     for recipient_id in &recipients {
         sqlx::query("INSERT INTO message_receipts (message_id, recipient_id) VALUES ($1,$2) ON CONFLICT DO NOTHING")
-            .bind(message.id).bind(recipient_id).execute(&state.db).await
+            .bind(id).bind(recipient_id).execute(&mut *tx).await
             .map_err(|e| { tracing::error!(error = %e, "message receipt initialization failed"); AppError::Internal })?;
     }
+
+    tx.commit().await.map_err(|e| { tracing::error!(error = %e, "message transaction commit failed"); AppError::Internal })?;
+    let message = fetch_message(&state.db, id).await?;
 
     // New clients opt in to receiving their own events on other devices; old
     // clients keep the previous recipients-only behavior.
@@ -345,8 +385,9 @@ pub async fn delete(
 
 #[cfg(test)]
 mod tests {
-    use super::fanout_to_self;
+    use super::{fanout_to_self, SendMessageRequest};
     use axum::http::{HeaderMap, HeaderValue};
+    use uuid::Uuid;
 
     #[test]
     fn self_fanout_is_opt_in_via_header() {
@@ -358,5 +399,22 @@ mod tests {
         assert!(fanout_to_self(&headers));
         headers.insert("x-opencord-fanout", HeaderValue::from_static("all"));
         assert!(!fanout_to_self(&headers));
+    }
+
+    #[test]
+    fn send_request_accepts_optional_client_id() {
+        let conversation_id = Uuid::new_v4();
+        let legacy = serde_json::json!({ "conversation_id": conversation_id, "content": "hello" });
+        let legacy: SendMessageRequest = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.client_id.is_none());
+
+        let client_id = Uuid::new_v4();
+        let current = serde_json::json!({
+            "conversation_id": conversation_id,
+            "content": "hello",
+            "client_id": client_id,
+        });
+        let current: SendMessageRequest = serde_json::from_value(current).unwrap();
+        assert_eq!(current.client_id, Some(client_id));
     }
 }

@@ -247,6 +247,7 @@ struct SendMessageBody<'a> {
     conversation_id: &'a str,
     content: &'a str,
     reply_to_message_id: Option<&'a str>,
+    client_id: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -277,7 +278,7 @@ async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
 }
 
 #[tauri::command]
-async fn messages_send(conversation_id: String, content: String, reply_to_message_id: Option<String>) -> Result<MessageDto, String> {
+async fn messages_send(conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 {
@@ -288,7 +289,7 @@ async fn messages_send(conversation_id: String, content: String, reply_to_messag
         .post(format!("{api_base}/messages"))
         .bearer_auth(token)
         .header("x-opencord-fanout", "self")
-        .json(&SendMessageBody { conversation_id: &conversation_id, content, reply_to_message_id: reply_to_message_id.as_deref() })
+        .json(&SendMessageBody { conversation_id: &conversation_id, content, reply_to_message_id: reply_to_message_id.as_deref(), client_id: client_id.as_deref() })
         .send().await
         .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() {

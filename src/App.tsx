@@ -114,6 +114,7 @@ export default function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageIdsRef = useRef<Set<string>>(new Set());
   const readReportedRef = useRef<Set<string>>(new Set());
+  const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence });
@@ -450,8 +451,16 @@ export default function App() {
     if (!text || !conversationId) return;
     setSending(true);
     setMessagesError('');
+    const replyId = replyTarget?.id ?? null;
+    const sendKey = `${conversationId}|${replyId ?? ''}|${text}`;
+    // Reuse the same idempotency key when the user retries the same logical
+    // send after a network/API error, so the server cannot create a duplicate.
+    if (!pendingSendRef.current || pendingSendRef.current.key !== sendKey) {
+      pendingSendRef.current = { key: sendKey, clientId: crypto.randomUUID() };
+    }
+    const clientId = pendingSendRef.current.clientId;
     try {
-      const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyTarget?.id ?? null });
+      const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId });
       messageIdsRef.current.add(sent.id);
       setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
         id: sent.id,
@@ -462,6 +471,7 @@ export default function App() {
       }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
       setDraft('');
       setReplyTarget(null);
+      pendingSendRef.current = null;
       requestAnimationFrame(() => { inputRef.current?.focus(); });
     } catch (error) {
       setMessagesError(String(error));

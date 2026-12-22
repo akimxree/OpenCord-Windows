@@ -106,3 +106,14 @@ See `docs/PACKAGE-2.0-STAGE1.2.md`.
 - [x] Добавлены unit-тесты сервера (сигнатуры вложений, opt-in fan-out); `server`: 8 passed, `src-tauri`: 8 passed
 - [x] VPS: свежий бэкап `/opt/opencord/backups/20261222T203132Z`, тег отката `opencord-backend:pre-p1-20261222`; первая попытка выкладки откачена из-за отсутствовавшей в каталоге миграции 180000, после сверки checksum миграция добавлена в сборку, образ пересобран и успешно выложен: backend healthy, `/health/ready` = ready (см. PACKAGE-2.0-STAGE1.2.md)
 - [ ] D5 (idempotency key), D8, D12–D13, D16 и этапы 2–10 — остаются в плане
+
+
+## OpenCord 2.0 — пакет 1.3 (D5: идемпотентная отправка)
+See `docs/PACKAGE-2.0-STAGE1.3.md`.
+- [x] Аддитивная миграция `20261223000000_message_idempotency` (`messages.client_id UUID`, частичный уникальный индекс `(sender_id, client_id) WHERE client_id IS NOT NULL`)
+- [x] `messages_send` принимает опциональный `client_id`; повтор возвращает существующее сообщение (`200 OK`) без дублей, квитанций и событий
+- [x] Сообщение + обновление диалога + квитанции получателей создаются в одной транзакции; конкурентные повторы сериализуются advisory-lock’ом; события отправляются только после commit
+- [x] Tauri `messages_send` передаёт `client_id`; клиент переиспользует один `crypto.randomUUID()` при повторе той же отправки (контекст/ответ/текст) и сбрасывает после успеха
+- [x] Миграция проверена в rolled-back транзакции на production-БД; unit-тест разбора `SendMessageRequest` с/без `client_id`
+- [x] Выложено на VPS: новая миграция применена (`20261223000000|t`), `opencord-backend-1` healthy, `/health/ready` = ready; бэкап `/opt/opencord/backups/20261222T205245Z`, откат-образ `opencord-backend:pre-d5-20261222`
+- [ ] Идемпотентность вложений, D8, D12–D13, D16, локализация и этапы 3–10
