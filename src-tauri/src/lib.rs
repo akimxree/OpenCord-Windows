@@ -44,6 +44,15 @@ fn api_base() -> Result<String, String> {
         .unwrap_or_else(|_| DEFAULT_API_BASE.to_string());
     validate_api_base(&raw, !cfg!(debug_assertions))
 }
+
+/// Shared HTTP client with a bounded TCP/TLS connect timeout. Individual
+/// requests (large uploads/downloads) keep their own streaming duration.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
 const KEYRING_SERVICE: &str = "com.opencord.desktop";
 const KEYRING_USER: &str = "session-token";
 
@@ -71,7 +80,7 @@ fn token_entry() -> Result<Entry, String> {
 #[tauri::command]
 async fn auth_login(username: String, password: String) -> Result<UserDto, String> {
     let api_base = api_base()?;
-    let client = reqwest::Client::new();
+    let client = http_client();
     let response = client
         .post(format!("{api_base}/auth/login"))
         .json(&serde_json::json!({ "username": username, "password": password }))
@@ -82,6 +91,8 @@ async fn auth_login(username: String, password: String) -> Result<UserDto, Strin
     if !response.status().is_success() {
         return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             "Неверный логин или пароль.".to_string()
+        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            "Слишком много попыток входа. Попробуйте через минуту.".to_string()
         } else {
             format!("Сервер вернул ошибку: HTTP {}", response.status())
         });
@@ -109,7 +120,7 @@ async fn auth_restore() -> Result<Option<UserDto>, String> {
         Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
     };
 
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/auth/me"))
         .bearer_auth(&token)
         .send()
@@ -141,7 +152,7 @@ async fn auth_logout() -> Result<(), String> {
         Err(error) => return Err(format!("Не удалось прочитать сессию: {error}")),
     };
 
-    let response = reqwest::Client::new()
+    let response = http_client()
         .post(format!("{api_base}/auth/logout"))
         .bearer_auth(&token)
         .send()
@@ -204,6 +215,12 @@ fn read_session_token() -> Result<String, String> {
 }
 
 fn api_error(status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        // Do not leave an expired/revoked token in Windows Credential Manager.
+        if let Ok(entry) = token_entry() {
+            let _ = entry.delete_credential();
+        }
+    }
     match status {
         reqwest::StatusCode::UNAUTHORIZED => "Сессия истекла. Войдите в OpenCord снова.".to_string(),
         reqwest::StatusCode::FORBIDDEN => "У вас нет доступа к этой переписке.".to_string(),
@@ -215,7 +232,7 @@ fn api_error(status: reqwest::StatusCode) -> String {
 async fn messages_direct() -> Result<DirectConversationDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/messages/direct"))
         .bearer_auth(token)
         .send().await
@@ -231,7 +248,7 @@ async fn messages_direct() -> Result<DirectConversationDto, String> {
 async fn messages_history() -> Result<Vec<MessageDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/messages?limit=100"))
         .bearer_auth(token)
         .send().await
@@ -260,7 +277,7 @@ async fn messages_edit(message_id: String, content: String) -> Result<MessageDto
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
     let token = read_session_token()?;
-    let response = reqwest::Client::new().put(format!("{api_base}/messages/{message_id}"))
+    let response = http_client().put(format!("{api_base}/messages/{message_id}"))
         .bearer_auth(token).header("x-opencord-fanout", "self").json(&EditMessageBody { content }).send().await
         .map_err(|_| "Не удалось изменить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
@@ -271,7 +288,7 @@ async fn messages_edit(message_id: String, content: String) -> Result<MessageDto
 async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new().delete(format!("{api_base}/messages/{message_id}"))
+    let response = http_client().delete(format!("{api_base}/messages/{message_id}"))
         .bearer_auth(token).header("x-opencord-fanout", "self").send().await
         .map_err(|_| "Не удалось удалить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
@@ -286,7 +303,7 @@ async fn messages_send(conversation_id: String, content: String, reply_to_messag
         return Err("Сообщение должно содержать от 1 до 10 000 символов.".to_string());
     }
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .post(format!("{api_base}/messages"))
         .bearer_auth(token)
         .header("x-opencord-fanout", "self")
@@ -348,7 +365,7 @@ async fn message_action_request<T: serde::de::DeserializeOwned>(
 ) -> Result<T, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let client = reqwest::Client::new();
+    let client = http_client();
     let mut request = client.request(method, format!("{api_base}{path}")).bearer_auth(token);
     if let Some(body) = body { request = request.json(&body); }
     let response = request.send().await.map_err(|_| "Не удалось связаться с сервером сообщений.".to_string())?;
@@ -370,7 +387,7 @@ async fn messages_reaction_add(message_id: String, emoji: String) -> Result<Reac
 async fn messages_reaction_remove(message_id: String, emoji: String) -> Result<(), String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new().delete(format!("{api_base}/messages/{message_id}/reactions"))
+    let response = http_client().delete(format!("{api_base}/messages/{message_id}/reactions"))
         .bearer_auth(token).json(&ReactionBody { emoji: &emoji }).send().await
         .map_err(|_| "Не удалось удалить реакцию. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
@@ -396,7 +413,7 @@ async fn messages_mark_read(message_id: String) -> Result<ReceiptDto, String> {
 async fn attachments_list(message_id: String) -> Result<Vec<AttachmentDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/attachments"))
         .query(&[("message_id", message_id)])
         .bearer_auth(token)
@@ -468,7 +485,7 @@ async fn upload_attachment_body(
 ) -> Result<AttachmentUploadResult, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .post(format!("{api_base}/attachments"))
         .query(&[("conversation_id", conversation_id), ("filename", filename)])
         .bearer_auth(token)
@@ -598,7 +615,7 @@ async fn attachments_preview(attachment_id: String, mime_type: String) -> Result
         return Err("Предпросмотр доступен только для изображений и видео.".to_string());
     }
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/attachments/{attachment_id}"))
         .bearer_auth(token)
         .send().await
@@ -628,7 +645,7 @@ async fn attachments_download(attachment_id: String, filename: String) -> Result
             return Ok(false);
         };
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/attachments/{attachment_id}"))
         .bearer_auth(token)
         .send().await
@@ -678,7 +695,7 @@ async fn call_signal(
 ) -> Result<(), String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .post(format!("{api_base}/calls/signal"))
         .bearer_auth(token)
         .json(&CallSignalRequest {
@@ -708,7 +725,7 @@ struct PresenceSnapshotDto {
 async fn presence_list() -> Result<Vec<PresenceSnapshotDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/presence"))
         .bearer_auth(token)
         .send()
@@ -725,7 +742,7 @@ async fn presence_list() -> Result<Vec<PresenceSnapshotDto>, String> {
 async fn presence_set(status: String) -> Result<serde_json::Value, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new().put(format!("{api_base}/presence")).bearer_auth(token)
+    let response = http_client().put(format!("{api_base}/presence")).bearer_auth(token)
         .json(&serde_json::json!({"status": status})).send().await
         .map_err(|_| "Не удалось обновить статус на сервере.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
@@ -736,7 +753,7 @@ async fn presence_set(status: String) -> Result<serde_json::Value, String> {
 async fn call_ice_config() -> Result<serde_json::Value, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!("{api_base}/calls/ice-config"))
         .bearer_auth(token)
         .send().await
@@ -868,7 +885,6 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -1,19 +1,16 @@
 use axum::{
-    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, State},
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::Row;
 use uuid::Uuid;
 use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::{auth::hash_session_token, state::AppState};
-
-#[derive(Deserialize)]
-pub struct WsQuery { token: Option<String> }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,23 +20,21 @@ struct IncomingEvent<'a> {
     message: &'a crate::routes::messages::MessageDto,
 }
 
-fn extract_token(headers: &HeaderMap, query: &WsQuery) -> Option<String> {
+fn extract_token(headers: &HeaderMap) -> Option<String> {
     headers.get(AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::to_owned)
-        .or_else(|| query.token.clone())
         .filter(|v| !v.is_empty())
 }
 
 pub async fn connect(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    Query(query): Query<WsQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     tracing::info!("WebSocket handshake request received");
-    let Some(token) = extract_token(&headers, &query) else {
+    let Some(token) = extract_token(&headers) else {
         return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"unauthorized"}))).into_response();
     };
     let token_hash = hash_session_token(&token);

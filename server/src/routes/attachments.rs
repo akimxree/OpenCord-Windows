@@ -124,6 +124,9 @@ pub async fn upload(
     body: Body,
 ) -> Result<(StatusCode, axum::Json<UploadResponse>), AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
+    if !state.upload_limiter.try_acquire(&user_id.to_string()) {
+        return Err(AppError::TooManyRequests);
+    }
     let filename = sanitize_filename(&query.filename)?;
 
     let is_member: bool = sqlx::query_scalar(

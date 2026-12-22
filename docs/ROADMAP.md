@@ -138,3 +138,16 @@ See `docs/PACKAGE-2.0-STAGE1.5.md`.
 - [x] Тесты: сервер 10 passed (8 unit + 2 main; новый тест `attachment_storage_path_only_accepts_uuid_keys`), Tauri 8 passed; Tauri release пересобран
 - [x] VPS: бэкап `/opt/opencord/backups/20261222T210630Z`, откат-образ `opencord-backend:pre-d13-20261222`; образ пересобран и выложен: healthy, `/health/ready` = ready, новый образ `sha256:6821cf13b5a9…`
 - [ ] Фоновый GC уже существующих orphan-файлов и квоты storage; потоковый preview — вне пакета. Далее: D16 (CSP/rate limit), локализация ru/en
+
+
+## OpenCord 2.0 — пакет 1.6 (D16: безопасность клиента и сервера)
+See `docs/PACKAGE-2.0-STAGE1.6.md`.
+- [x] Tauri CSP: строгая `csp` для production и `devCsp` для Vite HMR; `script-src 'self'`, объекты/фреймы запрещены, IPC (`ipc:`/`http://ipc.localhost`) разрешён; проверено запуском release-клиента — UI и IPC работают
+- [x] Удалены `opener:default` из capabilities и регистрация `tauri_plugin_opener` (плагин не использовался); зависимость в Cargo.toml оставлена
+- [x] Tauri HTTP-клиент: `connect_timeout(10s)` через общий `http_client()` во всех 18 вызовах; потоковые загрузки/скачивания без общего таймаута
+- [x] 401: `api_error` удаляет токен из Windows Credential Manager; App сбрасывает авторизацию по сообщению «Сессия истекла…»; 429 логина показывает понятную ошибку
+- [x] Сервер: модуль `RateLimiter` (sliding window, unit-тесты); login — 10 попыток/60 с на username (сброс после успеха); upload — 30 загрузок/300 с на пользователя; `AppError::TooManyRequests` → 429
+- [x] WebSocket больше не принимает `?token=`, только `Authorization: Bearer` (Tauri-хост уже использовал заголовок)
+- [x] Проверки: сервер — 12 passed (10 unit + 2 main), Tauri — 8 passed; tsc/build; Tauri release собран; release-клиент под CSP открывает UI/IPC
+- [x] VPS: бэкап `20261222T211831Z`, откат-образ `pre-d16-20261222`; после неудачной первой сборки (устаревший VPS `server/src` без `presence::revoke_session`) синхронизирован весь `server/src`, образ пересобран и выложен — healthy, `/health/ready` = ready, логин-лимитер вживую даёт 429 после 10 неудач, новый образ `sha256:2e7d507409ff…`
+- [ ] Распределённый rate-limit store, WAF и ручная проверка CSP на всех сценариях — вне пакета. Далее: этап 2 — локализация ru/en

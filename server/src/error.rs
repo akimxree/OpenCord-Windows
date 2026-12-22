@@ -7,6 +7,7 @@ pub enum AppError {
     BadRequest,
     NotFound,
     PayloadTooLarge,
+    TooManyRequests,
     Internal,
 }
 
@@ -20,6 +21,7 @@ impl IntoResponse for AppError {
             Self::BadRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+            Self::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error"),
         };
         (status, Json(ErrorBody { error })).into_response()

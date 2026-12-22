@@ -1,6 +1,9 @@
 use sqlx::PgPool;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::broadcast;
+use crate::rate_limit::RateLimiter;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -12,6 +15,8 @@ pub struct AppState {
     pub message_action_events: broadcast::Sender<serde_json::Value>,
     pub call_events: broadcast::Sender<CallEvent>,
     pub presence_events: broadcast::Sender<PresenceEvent>,
+    pub login_limiter: Arc<RateLimiter>,
+    pub upload_limiter: Arc<RateLimiter>,
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +63,8 @@ impl AppState {
             message_action_events,
             call_events,
             presence_events,
+            login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
+            upload_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(300))),
         }
     }
 }

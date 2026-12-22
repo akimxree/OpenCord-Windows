@@ -21,6 +21,11 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
 
 pub async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
     if input.username.trim().is_empty() || input.password.is_empty() || input.username.len() > 64 || input.password.len() > 1024 { return Err(AppError::BadRequest); }
+    let limiter_key = input.username.trim().to_lowercase();
+    if !state.login_limiter.try_acquire(&limiter_key) {
+        tracing::warn!("login rate limit reached for a username");
+        return Err(AppError::TooManyRequests);
+    }
     let row = sqlx::query("SELECT id, username, display_name, password_hash, status_preference AS status FROM users WHERE lower(username) = lower($1)")
         .bind(input.username.trim()).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "login query failed"); AppError::Internal })?;
     let Some(row) = row else { return Err(AppError::Unauthorized); };
@@ -34,6 +39,7 @@ pub async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest
         .bind(session_id).bind(row.try_get::<Uuid, _>("id").map_err(|_| AppError::Internal)?).bind(token_hash).bind(SESSION_DAYS as i32)
         .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
     let user = UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? };
+    state.login_limiter.reset(&limiter_key);
     Ok(Json(LoginResponse { token, expires_at: expires_at.to_rfc3339(), user }))
 }
 

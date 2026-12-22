@@ -402,6 +402,10 @@ export default function App() {
     if (messages.length) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages.length, callChatOpen]);
 
+  useEffect(() => {
+    if (messagesError.includes('Сессия истекла')) setAuthUser(null);
+  }, [messagesError]);
+
   // A message is "read" only while the window is visible and focused. Pending
   // incoming messages are acknowledged when the user returns to the window.
   useEffect(() => {
@@ -465,7 +469,7 @@ export default function App() {
     <div className="auth-foot"><ShieldCheck size={13} /> СЕССИЯ ХРАНИТСЯ В WINDOWS CREDENTIAL MANAGER</div>
   </form></main>;
 
-  const announce = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 2200); };
+  const announce = (text: string) => { setNotice(text); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла')) setAuthUser(null); };
   const changePresence = async (value: string) => {
     const serverStatus = value === 'busy' ? 'dnd' : value === 'offline' ? 'offline' : 'online';
     try { await invoke('presence_set', { status: serverStatus });
