@@ -10,3 +10,4 @@ pub mod calls;
 pub mod presence;
 
 pub mod message_actions;
+pub mod devices;

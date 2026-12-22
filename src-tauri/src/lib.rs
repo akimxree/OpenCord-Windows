@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::Mutex;
 use std::time::Duration;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 mod storage;
@@ -79,11 +79,14 @@ fn token_entry() -> Result<Entry, String> {
 }
 
 #[tauri::command]
-async fn auth_login(username: String, password: String) -> Result<UserDto, String> {
+async fn auth_login(app: tauri::AppHandle, username: String, password: String) -> Result<UserDto, String> {
     let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
     let client = http_client();
     let response = client
         .post(format!("{api_base}/auth/login"))
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
         .json(&serde_json::json!({ "username": username, "password": password }))
         .send()
         .await
@@ -243,6 +246,77 @@ async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) 
 #[tauri::command]
 async fn local_outbox_load(app: tauri::AppHandle) -> Result<Vec<OutboxEntryDto>, String> {
     Ok(storage::load_json::<Vec<OutboxEntryDto>>(&app, "outbox.json").await?.unwrap_or_default())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceIdentity { id: String, name: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceInfoDto {
+    id: String,
+    name: String,
+    created_at: String,
+    last_seen_at: String,
+    #[serde(default)]
+    revoked_at: Option<String>,
+    #[serde(default)]
+    current: bool,
+}
+
+/// Stable per-installation device key stored in app data. It is an identifier,
+/// not a secret; cryptographic device keys belong to Stage 5.
+async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
+    let path = dir.join("device.json");
+    if let Ok(data) = tokio::fs::read(&path).await {
+        if let Ok(identity) = serde_json::from_slice::<DeviceIdentity>(&data) {
+            if uuid::Uuid::parse_str(&identity.id).is_ok() { return Ok(identity); }
+        }
+    }
+    let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
+    let identity = DeviceIdentity { id: uuid::Uuid::new_v4().to_string(), name: format!("{hostname} — OpenCord") };
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
+    let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    tokio::fs::write(&path, &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    Ok(identity)
+}
+
+#[tauri::command]
+async fn device_identity_get(app: tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    device_identity(&app).await
+}
+
+#[tauri::command]
+async fn devices_list(app: tauri::AppHandle) -> Result<Vec<DeviceInfoDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let response = http_client()
+        .get(format!("{api_base}/devices"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить список устройств.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный список устройств.".to_string())
+}
+
+#[tauri::command]
+async fn device_revoke(app: tauri::AppHandle, device_id: String) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let response = http_client()
+        .delete(format!("{api_base}/devices/{device_id}"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .send().await
+        .map_err(|_| "Не удалось отозвать устройство.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
 }
 
 fn read_session_token() -> Result<String, String> {
@@ -921,7 +995,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, device_identity_get, devices_list, device_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

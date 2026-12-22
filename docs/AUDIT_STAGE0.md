@@ -419,3 +419,12 @@
 - `reconcileMessageActions()` вызывается при каждом WS `connected` (вместе с `refreshHistory`/`refreshPresence`) и перезапрашивает `messages_reactions` для всех не-pending/не удалённых сообщений и `messages_receipts` для своих; пропущенные за время офлайна реакции/квитанции восстанавливаются без перезапуска.
 - Добавлен `messagesRef` для актуального списка сообщений; фоновый `setInterval` каждые 15 с вызывает `flushOutbox()`, пока пользователь авторизован и очередь не пуста (сам flush проверяет WS-подключение и занятость).
 - **Ограничения:** серверного курсора/пакетного endpoint действий и пагинации нет; reconcile делает 1–2 запроса на сообщение при reconnect; офлайн-вложения/редактирование/удаление и шифрование локальных файлов всё ещё вне объёма Stage 3. `tsc --noEmit` 0 ошибок, `npm run build` OK; Rust не менялся (сервер 12 passed, Tauri 8 passed).
+
+## 23. Этап 4, пакет 4.1 — идентичность устройства
+
+Подробности — в [PACKAGE-2.0-STAGE4.1.md](PACKAGE-2.0-STAGE4.1.md).
+
+- Миграция `20261224000000_device_identity`: `devices(id,user_id,device_key,name,created_at,last_seen_at,revoked_at)` + `sessions.device_id`. Login upsert’ит устройство по заголовкам `x-opencord-device-id`/`x-opencord-device-name` и привязывает новую сессию к нему; старые клиенты без заголовков работают с `device_id=NULL`.
+- `GET /devices` — устройства пользователя с `current`; `DELETE /devices/{id}` — `revoked_at`, удаление presence-соединений и отзыв всех сессий устройства в транзакции. Tauri хранит `device.json` (UUID установки) и получил команды `device_identity_get`/`devices_list`/`device_revoke`; React-UI списка устройств ещё не добавлен.
+- Сервер: **13 passed** (11 unit + 2 main; тест `device_headers_are_validated_and_sanitized`); Tauri: 8 passed, Cargo.lock обновлён (uuid). Миграция проверена на production-БД в rolled-back транзакции. Данные устройства — идентификатор, не секрет; криптографические ключи/attestation — Stage 5.
+- **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.

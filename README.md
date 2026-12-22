@@ -77,6 +77,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/PACKAGE-2.0-STAGE3.1.md](docs/PACKAGE-2.0-STAGE3.1.md) — локальный кэш истории переписки в Tauri (Rust), fallback при недоступности сервера.
 - [docs/PACKAGE-2.0-STAGE3.2.md](docs/PACKAGE-2.0-STAGE3.2.md) — офлайн-очередь исходящих (outbox): сохранение, pending-UI, идемпотентный повтор при reconnect/online/focus.
 - [docs/PACKAGE-2.0-STAGE3.3.md](docs/PACKAGE-2.0-STAGE3.3.md) — reconnect-синхронизация реакций/квитанций и фоновый повтор outbox.
+- [docs/PACKAGE-2.0-STAGE4.1.md](docs/PACKAGE-2.0-STAGE4.1.md) — идентичность устройства, привязка сессий к устройству, API списка и отзыва устройств, Tauri-команды (сервер выложен на VPS, миграция применена).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

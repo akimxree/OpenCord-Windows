@@ -189,3 +189,12 @@ See `docs/PACKAGE-2.0-STAGE3.3.md`.
 - [x] Фоновый таймер outbox каждые 15 с при авторизованном пользователе и непустой очереди; учитывает `wsConnectedRef`/`outboxBusyRef`, очищается при выходе/опустошении
 - [x] `npx tsc --noEmit` 0 ошибок, `npm run build` OK; Tauri release пересобран; Rust не менялся (сервер 12 passed, Tauri 8 passed)
 - [ ] Нет серверного курсора/пакетного endpoint действий и пагинации в UI; reconnect-нагрузка при большой истории — возможная оптимизация; двухклиентный тест пропущен
+
+
+## OpenCord 2.0 — этап 4, пакет 4.1 (идентичность устройства)
+See `docs/PACKAGE-2.0-STAGE4.1.md`.
+- [x] Миграция `20261224000000_device_identity`: таблица `devices` (`device_key`, имя, last_seen, revoked_at) и `sessions.device_id`
+- [x] Сервер: login upsert устройства по заголовкам `x-opencord-device-id`/`x-opencord-device-name` и привязка сессии к `device_id`; `GET /devices` (список, `current`), `DELETE /devices/{id}` (отзыв устройства + удаление presence-соединений + отзыв всех его сессий)
+- [x] Tauri: `device.json` в app data (стабильный UUID установки), устройство-заголовки в `auth_login`, команды `device_identity_get`, `devices_list`, `device_revoke`
+- [x] Сервер — 13 passed (11 unit +2 main), Tauri — 8 passed; миграция dry-run на production-БД (ROLLBACK, таблицы нет); выложено на VPS: миграция `20261224000000|t`, `devices` создана, backend healthy, образ `sha256:a923245c0a94…`, откат-образ `pre-d41-20261223`
+- [ ] React-UI списка устройств/отзыва и криптографические ключи устройства/E2EE — следующие пакеты Stage 4/5

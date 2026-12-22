@@ -19,7 +19,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
     value.strip_prefix("Bearer ").filter(|v| !v.is_empty()).ok_or(AppError::Unauthorized)
 }
 
-pub async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
+pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
     if input.username.trim().is_empty() || input.password.is_empty() || input.username.len() > 64 || input.password.len() > 1024 { return Err(AppError::BadRequest); }
     let limiter_key = input.username.trim().to_lowercase();
     if !state.login_limiter.try_acquire(&limiter_key) {
@@ -32,11 +32,23 @@ pub async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest
     let password_hash: String = row.try_get("password_hash").map_err(|_| AppError::Internal)?;
     if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
 
+    let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+    let device_row_id: Option<Uuid> = if let Some(key) = super::devices::header_device_key(&headers) {
+        let name = super::devices::header_device_name(&headers);
+        match sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO devices (id, user_id, device_key, name) VALUES ($1,$2,$3,$4) \
+             ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL RETURNING id"
+        ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).fetch_one(&state.db).await {
+            Ok(id) => Some(id),
+            Err(error) => { tracing::warn!(error = %error, "device registration failed"); None }
+        }
+    } else { None };
+
     let token = generate_session_token();
     let token_hash = hash_session_token(&token);
     let session_id = Uuid::new_v4();
-    let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(days => $4)) RETURNING expires_at")
-        .bind(session_id).bind(row.try_get::<Uuid, _>("id").map_err(|_| AppError::Internal)?).bind(token_hash).bind(SESSION_DAYS as i32)
+    let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("INSERT INTO sessions (id, user_id, token_hash, expires_at, device_id) VALUES ($1, $2, $3, now() + make_interval(days => $4), $5) RETURNING expires_at")
+        .bind(session_id).bind(user_id).bind(token_hash).bind(SESSION_DAYS as i32).bind(device_row_id)
         .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
     let user = UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? };
     state.login_limiter.reset(&limiter_key);
