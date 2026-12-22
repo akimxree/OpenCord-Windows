@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>OpenCord screen-audio WebRTC smoke</title></head>
+<body>
+<pre id="result">RUNNING</pre>
+<script>
+(async () => {
+  const result = { ok: false, errors: [], events: [], stats: [] };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    const streamA = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const streamB = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const pcA = new RTCPeerConnection();
+    const pcB = new RTCPeerConnection();
+    const setup = (pc, stream) => {
+      stream.getAudioTracks().forEach((track) => pc.addTrack(track, stream));
+      pc.addTransceiver('video', { direction: 'sendrecv' });
+      return pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+    };
+    const screenSenderA = setup(pcA, streamA);
+    setup(pcB, streamB);
+    const queues = { a: [], b: [] };
+    const ready = { a: false, b: false };
+    const wire = (from, to, queueName, readyName) => {
+      from.onicecandidate = (event) => {
+        if (!event.candidate) return;
+        if (ready[readyName]) to.addIceCandidate(event.candidate).catch((error) => result.errors.push(String(error)));
+        else queues[queueName].push(event.candidate);
+      };
+    };
+    wire(pcA, pcB, 'b', 'b');
+    wire(pcB, pcA, 'a', 'a');
+    const events = [];
+    pcB.ontrack = (event) => {
+      events.push({
+        kind: event.track.kind,
+        streams: event.streams.length,
+        muted: event.track.muted,
+        track: event.track,
+        mid: event.transceiver.mid,
+      });
+    };
+    const offer = await pcA.createOffer();
+    await pcA.setLocalDescription(offer);
+    await pcB.setRemoteDescription(offer);
+    ready.b = true;
+    for (const candidate of queues.b) await pcB.addIceCandidate(candidate);
+    const answer = await pcB.createAnswer();
+    await pcB.setLocalDescription(answer);
+    await pcA.setRemoteDescription(answer);
+    ready.a = true;
+    for (const candidate of queues.a) await pcA.addIceCandidate(candidate);
+    for (let i = 0; i < 50 && pcA.connectionState !== 'connected'; i += 1) await wait(100);
+    result.connected = pcA.connectionState === 'connected';
+    await wait(500);
+
+    // Screen/system audio is attached after the call is already negotiated,
+    // exactly like useVoiceCall.startScreenShare does through replaceTrack.
+    const audioContext = new AudioContext();
+    await audioContext.resume();
+    const oscillator = audioContext.createOscillator();
+    oscillator.frequency.value = 440;
+    const gain = audioContext.createGain();
+    gain.gain.value = 0.5;
+    const destination = audioContext.createMediaStreamDestination();
+    oscillator.connect(gain);
+    gain.connect(destination);
+    oscillator.start();
+    result.audioContextStateBefore = audioContext.state;
+    await screenSenderA.replaceTrack(destination.stream.getAudioTracks()[0]);
+    await wait(1200);
+    result.audioContextStateAfter = audioContext.state;
+
+    result.events = events.map(({ kind, streams, muted, mid }) => ({ kind, streams, muted, mid }));
+    const mainAudio = events.find((event) => event.kind === 'audio' && event.streams > 0);
+    const screenAudio = events.find((event) => event.kind === 'audio' && event.streams === 0);
+    result.mainAudioHasStream = Boolean(mainAudio);
+    result.screenAudioHasNoStream = Boolean(screenAudio);
+    result.screenAudioUnmuted = screenAudio ? !screenAudio.track.muted : false;
+    result.receiverTransceivers = pcB.getTransceivers().map((transceiver) => ({
+      mid: transceiver.mid,
+      direction: transceiver.direction,
+      currentDirection: transceiver.currentDirection,
+      kind: transceiver.sender.track?.kind || transceiver.receiver.track?.kind,
+    }));
+    // Two remote audio tracks must end up in two separate MediaStreams for
+    // two separate <audio> elements (HTMLMediaElement plays only one track).
+    if (screenAudio) {
+      const probe = document.createElement('audio');
+      probe.srcObject = new MediaStream([screenAudio.track]);
+      probe.volume = 0.35;
+      probe.muted = false;
+      document.body.appendChild(probe);
+      await probe.play();
+      await wait(250);
+      result.screenProbe = { paused: probe.paused, volume: probe.volume, readyState: probe.readyState };
+    }
+    const report = await pcB.getStats();
+    report.forEach((stat) => {
+      if (stat.type === 'inbound-rtp' && stat.kind === 'audio') {
+        result.stats.push({ bytesReceived: stat.bytesReceived, packetsReceived: stat.packetsReceived, trackIdentifier: stat.trackIdentifier });
+      }
+    });
+    result.ok = result.connected
+      && result.mainAudioHasStream
+      && result.screenAudioHasNoStream
+      && result.screenAudioUnmuted
+      && result.stats.filter((item) => item.bytesReceived > 0).length >= 2
+      && (!result.screenProbe || result.screenProbe.paused === false);
+    pcA.close();
+    pcB.close();
+    streamA.getTracks().forEach((track) => track.stop());
+    streamB.getTracks().forEach((track) => track.stop());
+    await audioContext.close().catch(() => undefined);
+  } catch (error) {
+    result.errors.push(String(error && error.stack || error));
+  }
+  document.getElementById('result').textContent = JSON.stringify(result, null, 2);
+  document.title = result.ok ? 'PASS' : 'FAIL';
+})();
+</script>
+</body>
+</html>

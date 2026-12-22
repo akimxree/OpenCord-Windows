@@ -61,18 +61,18 @@ def main() -> None:
     bd.rounded_rectangle((m, m, S - m, S - m), radius=430, outline=(255, 255, 255, 34), width=14)
     canvas = Image.alpha_composite(canvas, border)
 
-    # ---- Speech-bubble ring (orange -> magenta gradient) --------------------
-    cx, cy = 1024, 960
-    outer_r, inner_r = 600, 410
+    # ---- Perfectly centered ring (orange -> magenta gradient) --------------
+    # The ring is concentric with the orb and the rounded tile. No off-center
+    # tail or asymmetric notch: the mark stays balanced at every icon size.
+    cx, cy = 1024, 1024
+    outer_r, inner_r = 585, 395
     ring_mask = Image.new("L", (S, S), 0)
     rd = ImageDraw.Draw(ring_mask)
     rd.ellipse((cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r), fill=255)
     rd.ellipse((cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r), fill=0)
-    # Tail of the bubble, overlapping the lower-right part of the ring.
-    rd.polygon([(1398, 1370), (1708, 1648), (1628, 1238), (1460, 1300)], fill=255)
     ring_mask = ring_mask.filter(ImageFilter.GaussianBlur(1.2))
 
-    ring_grad = linear_gradient(S, (255, 94, 0), (255, 0, 122), 18.0)
+    ring_grad = linear_gradient(S, (255, 94, 0), (255, 0, 122), 35.0)
     ring = Image.fromarray(ring_grad, "RGB").convert("RGBA")
     ring.putalpha(ring_mask)
 
@@ -83,9 +83,10 @@ def main() -> None:
     canvas = Image.alpha_composite(canvas, glow)
     canvas = Image.alpha_composite(canvas, ring)
 
-    # ---- Cyan orb in the middle of the speech bubble -------------------------
+    # ---- Cyan orb in the exact center of the ring ---------------------------
     orb_mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(orb_mask).ellipse((cx - 152, cy - 152, cx + 152, cy + 152), fill=255)
+    orb_radius = 150
+    ImageDraw.Draw(orb_mask).ellipse((cx - orb_radius, cy - orb_radius, cx + orb_radius, cy + orb_radius), fill=255)
     orb_mask = orb_mask.filter(ImageFilter.GaussianBlur(1.0))
     orb_grad = linear_gradient(S, (87, 238, 255), (0, 178, 255), 35.0)
     orb = Image.fromarray(orb_grad, "RGB").convert("RGBA")
@@ -97,7 +98,7 @@ def main() -> None:
     canvas = Image.alpha_composite(canvas, orb)
     # small specular highlight on the orb
     hi = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(hi).ellipse((cx - 78, cy - 98, cx - 12, cy - 34), fill=(255, 255, 255, 86))
+    ImageDraw.Draw(hi).ellipse((cx - 76, cy - 96, cx - 12, cy - 32), fill=(255, 255, 255, 80))
     hi = hi.filter(ImageFilter.GaussianBlur(9))
     canvas = Image.alpha_composite(canvas, hi)
 

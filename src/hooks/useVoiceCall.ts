@@ -25,12 +25,12 @@ const SETTINGS_KEY = 'opencord.call.settings.v1';
 type PersistedCallSettings = {
   audioInputId: string; audioOutputId: string; videoInputId: string;
   remoteVolume: number; audioProcessing: AudioProcessing; videoQuality: VideoQuality;
-  callSoundsEnabled: boolean; callSoundsVolume: number;
+  callSoundsEnabled: boolean; callSoundsVolume: number; remoteScreenVolume: number;
 };
 const DEFAULT_CALL_SETTINGS: PersistedCallSettings = {
   audioInputId: '', audioOutputId: '', videoInputId: '', remoteVolume: 1,
   audioProcessing: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  videoQuality: '720p', callSoundsEnabled: true, callSoundsVolume: 0.75,
+  videoQuality: '720p', callSoundsEnabled: true, callSoundsVolume: 0.75, remoteScreenVolume: 0.8,
 };
 function loadCallSettings(): PersistedCallSettings {
   try {
@@ -50,6 +50,7 @@ function loadCallSettings(): PersistedCallSettings {
       videoQuality: value.videoQuality === '480p' || value.videoQuality === '1080p' ? value.videoQuality : '720p',
       callSoundsEnabled: value.callSoundsEnabled !== false,
       callSoundsVolume: typeof value.callSoundsVolume === 'number' && Number.isFinite(value.callSoundsVolume) ? Math.max(0, Math.min(1, value.callSoundsVolume)) : 0.75,
+      remoteScreenVolume: typeof value.remoteScreenVolume === 'number' && Number.isFinite(value.remoteScreenVolume) ? Math.max(0, Math.min(1, value.remoteScreenVolume)) : 0.8,
     };
   } catch { return DEFAULT_CALL_SETTINGS; }
 }
@@ -89,13 +90,17 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [audioOutputId, setAudioOutputId] = useState(initialSettings.audioOutputId);
   const [videoInputId, setVideoInputId] = useState(initialSettings.videoInputId);
   const [remoteVolume, setRemoteVolume] = useState(initialSettings.remoteVolume);
+  const [remoteScreenVolume, setRemoteScreenVolume] = useState(initialSettings.remoteScreenVolume);
+  const [remoteScreenAudioActive, setRemoteScreenAudioActive] = useState(false);
   const [audioProcessing, setAudioProcessing] = useState<AudioProcessing>(initialSettings.audioProcessing);
   const [videoQuality, setVideoQuality] = useState<VideoQuality>(initialSettings.videoQuality);
   const [callSoundsEnabled, setCallSoundsEnabled] = useState(initialSettings.callSoundsEnabled);
   const [callSoundsVolume, setCallSoundsVolume] = useState(initialSettings.callSoundsVolume);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [remoteScreenAudioStream, setRemoteScreenAudioStream] = useState<MediaStream | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const remoteScreenAudioRef = useRef<HTMLAudioElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
@@ -129,10 +134,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   useEffect(() => {
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume,
+        audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume,
       } satisfies PersistedCallSettings));
     } catch { /* Settings remain usable for this session if storage is unavailable. */ }
-  }, [audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume]);
+  }, [audioInputId, audioOutputId, videoInputId, remoteVolume, remoteScreenVolume, audioProcessing, videoQuality, callSoundsEnabled, callSoundsVolume]);
 
 
 
@@ -170,6 +175,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     localStreamRef.current = null;
     remoteCandidatesRef.current = [];
     setRemoteStream(null);
+    setRemoteScreenAudioStream(null);
+    setRemoteScreenAudioActive(false);
     setLocalStream(null);
     setMuted(false);
     setSpeakerEnabled(true);
@@ -250,6 +257,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         .catch((error) => setStatus('error', `Не удалось передать ICE-кандидат: ${String(error)}`));
     };
     pc.ontrack = (event) => {
+      // The main microphone track is sent with a MediaStream (addTrack), but
+      // the reserved transceiver for captured system audio is created without
+      // a stream. Browsers only play one audio track per <audio> element, so
+      // the screen-audio track must go to its own element and volume control.
+      if (event.track.kind === 'audio' && event.streams.length === 0) {
+        setRemoteScreenAudioStream(new MediaStream([event.track]));
+        return;
+      }
       const incoming = event.streams[0] ?? new MediaStream([event.track]);
       setRemoteStream((current) => {
         if (!current) return incoming;
@@ -424,12 +439,20 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setAudioOutputId(id);
     const audio = remoteAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
     if (audio?.setSinkId) await audio.setSinkId(id);
+    const screenAudio = remoteScreenAudioRef.current as (HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> }) | null;
+    if (screenAudio?.setSinkId) await screenAudio.setSinkId(id).catch(() => undefined);
   }, []);
 
   const changeRemoteVolume = useCallback((value: number) => {
     const volume = Math.max(0, Math.min(1, value));
     setRemoteVolume(volume);
     if (remoteAudioRef.current) remoteAudioRef.current.volume = volume;
+  }, []);
+
+  const changeRemoteScreenVolume = useCallback((value: number) => {
+    const volume = Math.max(0, Math.min(1, value));
+    setRemoteScreenVolume(volume);
+    if (remoteScreenAudioRef.current) remoteScreenAudioRef.current.volume = volume;
   }, []);
 
   const updateAudioProcessing = useCallback(async (key: keyof AudioProcessing, value: boolean) => {
@@ -550,20 +573,46 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (!videoSender) throw new Error('Видеоканал ещё не готов. Попробуйте через несколько секунд.');
-    const displayStream = await navigator.mediaDevices.getDisplayMedia({
-      video: {
-        width: { ideal: 1920, max: 1920 },
-        height: { ideal: 1080, max: 1080 },
-        frameRate: { ideal: 60, max: 60 },
-      },
-      audio: screenAudioEnabled,
-    });
+    // Create/resume the Web Audio graph while the click still has user
+    // activation. Otherwise the system-audio graph can stay suspended after
+    // the screen picker closes and the remote side receives silence.
+    const preparedAudioContext = screenAudioEnabled ? new AudioContext() : null;
+    if (preparedAudioContext) {
+      try {
+        if (preparedAudioContext.state === 'suspended') await preparedAudioContext.resume();
+      } catch { /* Retried from the next pointer/key gesture below. */ }
+    }
+    type ExtendedDisplayMediaOptions = DisplayMediaStreamOptions & {
+      systemAudio?: 'include' | 'exclude';
+      monitorTypeSurfaces?: 'include' | 'exclude';
+    };
+    let displayStream: MediaStream;
+    try {
+      const displayOptions: ExtendedDisplayMediaOptions = {
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 60, max: 60 },
+        },
+        audio: screenAudioEnabled
+          ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } as MediaTrackConstraints
+          : false,
+        systemAudio: screenAudioEnabled ? 'include' : 'exclude',
+        monitorTypeSurfaces: 'include',
+      };
+      displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+    } catch (error) {
+      if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      throw error;
+    }
     const displayTrack = displayStream.getVideoTracks()[0];
     if (!displayTrack) {
       displayStream.getTracks().forEach((track) => track.stop());
+      if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       throw new Error('Не удалось получить видеопоток экрана.');
     }
     try {
+      if (preparedAudioContext) screenAudioContextRef.current = preparedAudioContext;
       displayTrack.contentHint = 'motion';
       const senderParameters = videoSender.getParameters();
       screenSenderParametersRef.current = structuredClone(senderParameters);
@@ -580,10 +629,16 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       await videoSender.replaceTrack(displayTrack);
       screenStreamRef.current = displayStream;
       const displayAudioTrack = displayStream.getAudioTracks()[0];
-      if (screenAudioEnabled && displayAudioTrack && screenAudioSenderRef.current) {
-        const audioContext = new AudioContext();
-        screenAudioContextRef.current = audioContext;
-        await audioContext.resume();
+      if (screenAudioEnabled && displayAudioTrack && screenAudioSenderRef.current && screenAudioContextRef.current) {
+        const audioContext = screenAudioContextRef.current;
+        if (audioContext.state === 'suspended') {
+          try { await audioContext.resume(); } catch { /* Unlocked by the next gesture. */ }
+          if (audioContext.state === 'suspended') {
+            const unlock = () => { void audioContext.resume().catch(() => undefined); };
+            window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+            window.addEventListener('keydown', unlock, { once: true });
+          }
+        }
         const source = audioContext.createMediaStreamSource(new MediaStream([displayAudioTrack]));
         const gain = audioContext.createGain();
         const destination = audioContext.createMediaStreamDestination();
@@ -896,6 +951,35 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     });
   }, [remoteStream]);
 
+  // Captured system audio arrives on the reserved second audio transceiver.
+  // It is played by its own hidden <audio> element with an independent
+  // playback volume, so the remote microphone track cannot mask it.
+  useEffect(() => {
+    const audio = remoteScreenAudioRef.current;
+    if (!audio) return;
+    audio.srcObject = remoteScreenAudioStream;
+    audio.volume = remoteScreenVolume;
+    const sinkAudio = audio as HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void> };
+    if (audioOutputId && sinkAudio.setSinkId) void sinkAudio.setSinkId(audioOutputId).catch(() => undefined);
+    if (remoteScreenAudioStream) void audio.play().catch(() => undefined);
+  }, [audioOutputId, remoteScreenAudioStream, remoteScreenVolume]);
+
+  useEffect(() => {
+    const tracks = remoteScreenAudioStream?.getAudioTracks() ?? [];
+    const update = () => setRemoteScreenAudioActive(tracks.some((track) => track.readyState === 'live' && !track.muted));
+    update();
+    tracks.forEach((track) => {
+      track.addEventListener('mute', update);
+      track.addEventListener('unmute', update);
+      track.addEventListener('ended', update);
+    });
+    return () => tracks.forEach((track) => {
+      track.removeEventListener('mute', update);
+      track.removeEventListener('unmute', update);
+      track.removeEventListener('ended', update);
+    });
+  }, [remoteScreenAudioStream]);
+
   useEffect(() => () => { closeMedia(); disposeCallAudio(); }, [closeMedia]);
 
   // Do not ring forever: an unanswered outgoing invitation ends after 45 s.
@@ -912,10 +996,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [call.status, closeMedia, peerId, sendSignal]);
 
   return {
-    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteVideoRef, localVideoRef,
+    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
+    remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume,
     devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,
     callSoundsEnabled, callSoundsVolume, setCallSoundsEnabled, setCallSoundsVolume,
     refreshDevices, selectAudioInput, selectAudioOutput, selectCamera, changeRemoteVolume, updateAudioProcessing, changeVideoQuality,

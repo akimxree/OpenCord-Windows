@@ -1,7 +1,7 @@
 import { useEffect, useState, type RefObject } from 'react';
 import {
   Check, Maximize2, MessageSquare, Mic, MicOff, Phone, PhoneOff,
-  ScreenShare, ScreenShareOff, Video, VideoOff,
+  ScreenShare, ScreenShareOff, Video, VideoOff, Volume2,
 } from 'lucide-react';
 import './VideoCallPanel.css';
 import './VoiceCallPanel.css';
@@ -21,6 +21,10 @@ export interface CallPanelProps {
   screenAudioAvailable: boolean;
   screenAudioWarning: string;
   screenQualityLabel: string;
+  remoteScreenAudioActive: boolean;
+  remoteScreenVolume: number;
+  onRemoteScreenVolumeChange: (volume: number) => void;
+  remoteScreenAudioRef: RefObject<HTMLAudioElement | null>;
   chatOpen: boolean;
   unreadChatCount: number;
   onScreenAudioEnabledChange: (enabled: boolean) => void;
@@ -49,9 +53,9 @@ export function formatCallDuration(seconds: number) {
 export function CallPanel({
   contactName, status, error, muted, cameraEnabled, remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled,
   screenAudioVolume, screenAudioAvailable, screenAudioWarning, screenQualityLabel, chatOpen, unreadChatCount,
-  remoteAudioRef, remoteVideoRef, localVideoRef,
+  remoteScreenAudioActive, remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
   onAccept, onReject, onToggleMute, onToggleCamera, onToggleScreenShare, onToggleChat,
-  onScreenAudioEnabledChange, onScreenAudioVolumeChange, onEndCall,
+  onScreenAudioEnabledChange, onScreenAudioVolumeChange, onRemoteScreenVolumeChange, onEndCall,
 }: CallPanelProps) {
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
@@ -75,6 +79,8 @@ export function CallPanel({
   return (
     <section className={`video-call-panel call-panel${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label="Звонок OpenCord">
       <audio ref={remoteAudioRef} autoPlay playsInline />
+      {/* Separate playback path for captured system audio from the remote share. */}
+      <audio ref={remoteScreenAudioRef} autoPlay playsInline />
       <div className="video-call-topline">
         <div className="video-call-participant-label">
           <span className="call-live-indicator"><i /> {statusLabel}</span>
@@ -124,7 +130,8 @@ export function CallPanel({
         </div> : <div className="video-call-dock-wrap">
           <div className="screen-share-audio-controls">
             <label className="screen-share-audio-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} />Передавать системный звук</label>
-            {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>Громкость звука</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /><output>{Math.round(screenAudioVolume * 100)}%</output></label>}
+            {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>Громкость вашего звука</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
+            {remoteScreenAudioActive && <label className="screen-share-audio-volume screen-share-remote-volume" title="Громкость системного звука из демонстрации собеседника"><span><Volume2 size={12} /> Звук демонстрации</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label="Громкость звука демонстрации экрана" onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
             {screenSharing && <span className="screen-share-quality">Качество: {screenQualityLabel}</span>}
             {screenSharing && screenAudioWarning && <span className="screen-share-audio-warning">{screenAudioWarning}</span>}
           </div>

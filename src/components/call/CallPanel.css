@@ -16,6 +16,17 @@
   color: #a0a1aa;
   font-size: 10px;
 }
+.screen-share-remote-volume {
+  padding-left: 10px;
+  border-left: 1px solid rgba(255, 255, 255, .12);
+  color: #9fefff;
+}
+.screen-share-remote-volume > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.screen-share-remote-volume input { accent-color: #00d2ff; }
 .call-panel--audio .video-call-scene {
   background: radial-gradient(ellipse at 50% 42%, rgba(0, 210, 255, .09), transparent 50%), linear-gradient(145deg, #15151b, #0a0a0f 62%, #08080b);
 }

@@ -82,3 +82,15 @@ See `docs/PACKAGE-2.0-STAGE1.md` for files, constraints and actual validation re
 
 ## OpenCord 2.0 — Stages 2–10
 Planned in `docs/AUDIT_STAGE0.md` sections 8–9 with dependencies and exit criteria. Not implemented yet: ru/en localization, local DB/outbox, P2P messaging/files, device identity, E2EE, remote control, stickers, signed updates, load testing, 2.0 release migration. Do not claim these capabilities until implemented and verified.
+
+
+## OpenCord 2.0 — исправление 1.1 (звук демонстрации экрана, иконка)
+See `docs/PACKAGE-2.0-STAGE1.1.md`.
+- [x] Удалённый системный звук демонстрации вынесен в отдельный `<audio>` и отдельный `MediaStream` — раньше оба аудиотрека попадали в один элемент, и Chromium воспроизводил только микрофон
+- [x] Независимый ползунок «Звук демонстрации» у получателя (0–100%, сохраняется в настройках звонка, применяется к выбранному устройству вывода)
+- [x] `AudioContext` для отправляемого системного звука создаётся и разблокируется в пользовательском жесте; добавлены `systemAudio: 'include'`, `monitorTypeSurfaces: 'include'` и отключение микрофонной обработки для захваченного системного звука
+- [x] WebRTC-стенд с двумя peer connection (headless Edge, fake-устройства) подтвердил доставку обоих аудиотреков и воспроизведение отдельного трека — `scripts/tests/webrtc-screen-audio.html`, результат в `docs/webrtc-screen-audio-smoke.json`
+- [x] Иконка перерисована: кольцо и сфера строго по центру, асимметричный хвостик удалён; перегенерированы PNG/ICO/ICNS/Store/favicon
+- [x] VPS проверен только на чтение: контейнеры здоровы, `/health/ready` = ready, ошибок в логах backend нет; сервер не менялся
+- [ ] Проверить на двух реальных Windows-клиентах захват системного звука в WebView2 и слышимость/ползунок у получателя
+- [ ] При отсутствии системного звука в пикере конкретной версии WebView2 — добавить fallback WASAPI loopback в Rust (не входил в пакет)

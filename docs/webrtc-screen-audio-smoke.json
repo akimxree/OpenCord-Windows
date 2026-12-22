@@ -1,0 +1,28 @@
+{
+  "ok": true,
+  "errors": [],
+  "events": [
+    { "kind": "audio", "streams": 1, "muted": true, "mid": "0" },
+    { "kind": "video", "streams": 0, "muted": true, "mid": "1" },
+    { "kind": "audio", "streams": 0, "muted": true, "mid": "2" }
+  ],
+  "stats": [
+    { "bytesReceived": 5941, "packetsReceived": 72, "trackIdentifier": "2420d248-0396-4a4d-9690-2a366e9f7ba1" },
+    { "bytesReceived": 5402, "packetsReceived": 103, "trackIdentifier": "53ca4bdd-6d48-4f82-811b-e56eaa89bcf9" }
+  ],
+  "connected": true,
+  "audioContextStateBefore": "running",
+  "audioContextStateAfter": "running",
+  "mainAudioHasStream": true,
+  "screenAudioHasNoStream": true,
+  "screenAudioUnmuted": true,
+  "receiverTransceivers": [
+    { "mid": "0", "direction": "sendrecv", "currentDirection": "sendrecv", "kind": "audio" },
+    { "mid": null, "direction": "sendrecv", "currentDirection": null, "kind": "video" },
+    { "mid": null, "direction": "sendrecv", "currentDirection": null, "kind": "audio" },
+    { "mid": "1", "direction": "recvonly", "currentDirection": "recvonly", "kind": "video" },
+    { "mid": "2", "direction": "recvonly", "currentDirection": "recvonly", "kind": "audio" }
+  ],
+  "screenProbe": { "paused": false, "volume": 0.35, "readyState": 4 },
+  "environment": "Microsoft Edge headless (Chromium/WebView2 engine), two RTCPeerConnections in one page, fake microphone device, oscillator attached after negotiation via replaceTrack on the reserved second audio transceiver. Test page: scripts/tests/webrtc-screen-audio.html, run 22.12.2026."
+}
