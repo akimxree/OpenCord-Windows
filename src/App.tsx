@@ -156,6 +156,8 @@ export default function App() {
   const outboxBusyRef = useRef(false);
   const flushOutboxRef = useRef<() => void>(() => {});
   const wsConnectedRef = useRef(wsConnected);
+  const messagesRef = useRef<Message[]>([]);
+  const reconcileActionsRef = useRef<() => void>(() => {});
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
@@ -164,6 +166,7 @@ export default function App() {
   const callStatusRef = useRef(voiceCall.call.status);
 
   useEffect(() => { peerRef.current = peer; }, [peer]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => {
     setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
   }, [locale]);
@@ -236,6 +239,12 @@ export default function App() {
     }, 200);
     return () => window.clearTimeout(timer);
   }, [outbox, authUser?.id]);
+  useEffect(() => {
+    if (!authUser || outbox.length === 0) return;
+    // While the app is open, keep retrying the local queue in the background.
+    const timer = window.setInterval(() => flushOutboxRef.current(), 15_000);
+    return () => window.clearInterval(timer);
+  }, [authUser?.id, outbox.length]);
   useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
   useEffect(() => {
     callStatusRef.current = voiceCall.call.status;
@@ -491,7 +500,7 @@ export default function App() {
         if (!active) return;
         const connected = event.payload === 'connected';
         setWsConnected(connected);
-        if (connected) { void refreshHistory(); void refreshPresence(); }
+        if (connected) { void refreshHistory(); void refreshPresence(); reconcileActionsRef.current(); }
       });
 
       if (active) {
@@ -625,6 +634,17 @@ export default function App() {
     } finally { outboxBusyRef.current = false; }
   };
   flushOutboxRef.current = () => { void flushOutbox(); };
+  const reconcileMessageActions = async () => {
+    const current = messagesRef.current.filter((message) => !message.pending && !message.deletedAt);
+    await Promise.all(current.map(async (message) => {
+      try {
+        const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+        const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
+        setMessages((list) => list.map((item) => item.id === message.id ? { ...item, reactions, receipts: message.mine ? receipts : item.receipts } : item));
+      } catch { /* Older servers or transient errors: keep the current projection. */ }
+    }));
+  };
+  reconcileActionsRef.current = () => { void reconcileMessageActions(); };
   const send = async () => {
     if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
