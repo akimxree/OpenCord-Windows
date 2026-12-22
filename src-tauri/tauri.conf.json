@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "opencord",
+  "productName": "OpenCord",
   "version": "0.1.0",
   "identifier": "com.opencord.desktop",
   "build": {
@@ -15,8 +15,8 @@
         "title": "OpenCord",
         "width": 1284,
         "height": 755,
-        "minWidth": 1284,
-        "minHeight": 755,
+        "minWidth": 960,
+        "minHeight": 640,
         "decorations": false,
         "resizable": true
       }

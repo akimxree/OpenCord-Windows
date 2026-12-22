@@ -21,3 +21,11 @@ Use server-generated timestamps and stable UUIDs. Mutating requests carry client
 
 ## Suggested repository layout
 `client/` contains the Tauri/React app; `server/` the Axum service; `migrations/` versioned SQL migrations; `docs/` product and engineering decisions; `infrastructure/` deployment examples. The current scaffold may keep client files at its existing root until an intentional restructuring is approved.
+
+## OpenCord 2.0 changes already in the tree (first Stage 1 package)
+- **Unified calls.** `src/hooks/useVoiceCall.ts` always negotiates audio first and reserves a `sendrecv` video transceiver plus a second audio transceiver (screen audio). `toggleCamera` acquires/releases the camera track on demand and uses `replaceTrack`; `remoteHasVideo` drives the call UI. `src/components/call/CallPanel.tsx` is the single call surface (replaces the deleted `VoiceCallPanel`/`VideoCallPanel` components); only the dedicated `<audio>` element plays call sound.
+- **In-call chat.** `src/features/call-chat/CallChatPanel.tsx` is rendered as a sidebar of the call stage and binds to the parent's existing `messages`, `draft`, reply/reaction handlers and Tauri commands. No second chat transport or store exists. Width/open state live in `localStorage` (`opencord.call.chatWidth`, `opencord.call.chatOpen`); on narrow windows the panel becomes a drawer.
+- **Clipboard images.** `App.tsx` reads an image file from the textarea `paste` event, previews it, and sends Base64 to the new Tauri command `attachments_upload_clipboard`. Rust validates Base64, 25 MiB limit, image magic bytes and MIME consistency, then uploads through the existing `/attachments` endpoint via the shared `upload_attachment_data` helper. The server still stores the file in private attachment storage; message rows never contain Base64 payloads.
+- **Shared client types.** `src/features/chat/types.ts` holds message/attachment types and pure formatting helpers used by both chat surfaces.
+- **Branding/assets.** `scripts/generate_icons.py` regenerates the OpenCord icon set; `public/opencord-icon.png` is the favicon and in-app mark. Product name is `OpenCord`; minimum window is 960×640.
+- **Still planned, not present:** locale dictionaries, local SQLite/outbox, device identity/keys, P2P DataChannels, E2EE, remote control, stickers, updater. See `docs/AUDIT_STAGE0.md`.

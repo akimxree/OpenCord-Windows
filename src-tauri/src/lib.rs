@@ -415,7 +415,6 @@ struct AttachmentUploadResult {
 
 #[tauri::command]
 async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> Result<Option<AttachmentUploadResult>, String> {
-    let api_base = api_base()?;
     let Some(path) = rfd::FileDialog::new().set_title("Выберите файл для OpenCord").pick_file() else {
         return Ok(None);
     };
@@ -433,6 +432,19 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
     let file_bytes = tokio::fs::read(&path).await
         .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    Ok(Some(upload_attachment_data(app, conversation_id, filename, mime_type, file_bytes).await?))
+}
+
+/// Uploads already-read file bytes through the existing authenticated attachment
+/// endpoint. Shared by the file picker and clipboard image flows.
+async fn upload_attachment_data(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    file_bytes: Vec<u8>,
+) -> Result<AttachmentUploadResult, String> {
+    let api_base = api_base()?;
     let total = file_bytes.len();
     let chunk_size = 64 * 1024;
     let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
@@ -466,7 +478,81 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let uploaded: AttachmentUploadResponse = response.json().await
         .map_err(|_| "Сервер вернул некорректный ответ при загрузке.".to_string())?;
     let _ = app.emit("attachment-upload-progress", 100u8);
-    Ok(Some(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment }))
+    Ok(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment })
+}
+
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
+
+fn clipboard_image_extension(mime_type: &str) -> Result<&'static str, String> {
+    match mime_type {
+        "image/png" => Ok("png"),
+        "image/jpeg" => Ok("jpg"),
+        "image/webp" => Ok("webp"),
+        "image/gif" => Ok("gif"),
+        "image/bmp" => Ok("bmp"),
+        _ => Err("Поддерживаются только изображения PNG, JPEG, WebP, GIF и BMP.".to_string()),
+    }
+}
+
+fn clipboard_image_matches_mime(mime_type: &str, bytes: &[u8]) -> bool {
+    match mime_type {
+        "image/png" => bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "image/jpeg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/bmp" => bytes.starts_with(b"BM"),
+        _ => false,
+    }
+}
+
+fn sanitize_clipboard_filename(filename: &str, extension: &str) -> String {
+    let sanitized: String = filename
+        .replace('\\', "/")
+        .rsplit('/').next().unwrap_or("").trim()
+        .chars().filter(|ch| !ch.is_control()).take(180).collect();
+    let sanitized = sanitized.trim().trim_matches('.').to_string();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        format!("clipboard.{extension}")
+    } else if sanitized.to_ascii_lowercase().ends_with(extension) {
+        sanitized
+    } else {
+        format!("{}.{extension}", sanitized.trim_end_matches('.'))
+    }
+}
+
+/// Validates and uploads an image pasted from the Windows clipboard. The image
+/// is stored as a normal attachment message (never as base64 inside message
+/// text); magic bytes must match the declared image MIME type.
+#[tauri::command]
+async fn attachments_upload_clipboard(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    data_base64: String,
+) -> Result<AttachmentUploadResult, String> {
+    use base64::Engine;
+    let mime_type = mime_type.to_ascii_lowercase();
+    let extension = clipboard_image_extension(&mime_type)?;
+    // Reject obviously oversized payloads before allocating the decoded buffer
+    // (base64 expands the binary payload by roughly 4/3).
+    if data_base64.len() > (MAX_CLIPBOARD_IMAGE_BYTES / 3) * 4 + 8 {
+        return Err("Изображение превышает лимит 25 МиБ.".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|_| "Изображение из буфера обмена повреждено и не может быть декодировано.".to_string())?;
+    if bytes.is_empty() {
+        return Err("Изображение из буфера обмена пустое.".to_string());
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("Изображение превышает лимит 25 МиБ.".to_string());
+    }
+    if !clipboard_image_matches_mime(&mime_type, &bytes) {
+        return Err("Содержимое файла не соответствует заявленному формату изображения.".to_string());
+    }
+    let filename = sanitize_clipboard_filename(&filename, extension);
+    upload_attachment_data(app, conversation_id, filename, mime_type, bytes).await
 }
 
 #[tauri::command]
@@ -735,7 +821,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -770,5 +856,49 @@ mod api_config_tests {
     fn rejects_api_paths_and_credentials() {
         assert!(validate_api_base("https://chat.example.com/api", false).is_err());
         assert!(validate_api_base("https://user:pass@chat.example.com", false).is_err());
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::{clipboard_image_extension, clipboard_image_matches_mime, sanitize_clipboard_filename};
+
+    #[test]
+    fn accepts_supported_clipboard_image_types() {
+        assert_eq!(clipboard_image_extension("image/png").unwrap(), "png");
+        assert_eq!(clipboard_image_extension("image/jpeg").unwrap(), "jpg");
+        assert_eq!(clipboard_image_extension("image/webp").unwrap(), "webp");
+        assert_eq!(clipboard_image_extension("image/gif").unwrap(), "gif");
+        assert_eq!(clipboard_image_extension("image/bmp").unwrap(), "bmp");
+        assert!(clipboard_image_extension("image/svg+xml").is_err());
+        assert!(clipboard_image_extension("text/html").is_err());
+    }
+
+    #[test]
+    fn matches_image_magic_bytes() {
+        assert!(clipboard_image_matches_mime("image/png", &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0]));
+        assert!(clipboard_image_matches_mime("image/jpeg", &[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(clipboard_image_matches_mime("image/gif", b"GIF89a..."));
+        assert!(clipboard_image_matches_mime("image/webp", b"RIFF\0\0\0\0WEBPVP8 "));
+        assert!(clipboard_image_matches_mime("image/bmp", b"BM...."));
+    }
+
+    #[test]
+    fn rejects_mime_spoofing_and_short_payloads() {
+        assert!(!clipboard_image_matches_mime("image/png", b"<svg onload=alert(1)>"));
+        assert!(!clipboard_image_matches_mime("image/jpeg", b"GIF89a..."));
+        assert!(!clipboard_image_matches_mime("image/webp", b"RIFF"));
+        assert!(!clipboard_image_matches_mime("image/bmp", b""));
+        assert!(!clipboard_image_matches_mime("image/svg+xml", b"<svg/>"));
+    }
+
+    #[test]
+    fn clipboard_filename_is_sanitized_and_keeps_extension() {
+        assert_eq!(sanitize_clipboard_filename("clipboard-123.png", "png"), "clipboard-123.png");
+        assert_eq!(sanitize_clipboard_filename("..\\..\\evil.png", "png"), "evil.png");
+        assert_eq!(sanitize_clipboard_filename("image", "jpg"), "image.jpg");
+        assert_eq!(sanitize_clipboard_filename("my.image.svg", "png"), "my.image.svg.png");
+        assert_eq!(sanitize_clipboard_filename("...", "png"), "clipboard.png");
+        assert_eq!(sanitize_clipboard_filename("", "webp"), "clipboard.webp");
     }
 }

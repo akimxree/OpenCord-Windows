@@ -1,44 +1,75 @@
-# OpenCord Stage 13B — migration package preparation
+# OpenCord
 
-Adds `deploy/migration/prepare_migration.ps1`.
+OpenCord — приватное self-hosted приложение для общения двух человек: личная переписка, вложения, реакции, ответы, статусы доставки/прочтения, присутствие, аудио- и видеосвязь с демонстрацией экрана и системным звуком. Клиент — Windows 10/11 (Tauri 2 + React 19 + TypeScript + Vite), сервер — Rust (Axum + SQLx) + PostgreSQL 17, медиа — WebRTC (STUN/TURN/Coturn).
 
-## What it does
+> **Статус.** Репозиторий находится в начале перехода OpenCord 1.x → 2.0. Первый пакет Stage 1 реализован (см. [docs/PACKAGE-2.0-STAGE1.md](docs/PACKAGE-2.0-STAGE1.md)): единая система звонков, переписка во время звонка, вставка изображений из буфера, иконки, удаление фиктивных кнопок, рабочий выбор эмодзи. Аудит и план остальных этапов — в [docs/AUDIT_STAGE0.md](docs/AUDIT_STAGE0.md). E2EE, P2P-доставка сообщений/файлов, удалённое управление, стикеры, обновления, локализация, локальная БД и друзья **пока не реализованы**; не заявляйте о них как о готовых.
 
-- Reads the existing local `opencord-postgres` container.
-- Refuses to run if TCP port 3000 has a listener. Stop the local OpenCord backend with Ctrl+C first; the script never kills a process.
-- Reads only the database name and username from the container (not the password).
-- Inventories users, messages, attachments, conversations, members, sessions, and SQLx migrations.
-- Verifies every attachment row maps to exactly one file in `storage/`, with matching size; rejects extra files, missing files, nested paths, and unsafe storage keys.
-- Creates a PostgreSQL 17 custom-format dump and a gzip storage archive.
-- Writes `MIGRATION-MANIFEST.json` and SHA-256 checksums.
-- Stores the package under `migration-out/<UTC timestamp>/`.
+## Возможности (фактически в коде)
 
-It does not stop or modify PostgreSQL, alter the source database, revoke source sessions, upload anything, or contact the VPS. It does not include `.env` files, passwords, tokens, Caddy state, or TLS certificates. The output contains private messages and attachments and must be treated as sensitive.
+- Административно создаваемые аккаунты, вход по паролю (Argon2id), сессии с хешированными токенами, токен в Windows Credential Manager, выход и отзыв сессии.
+- Одна direct-переписка для двух аккаунтов: история, WebSocket-события, ответы, редактирование/удаление, реакции, квитанции «Отправлено / Доставлено / Прочитано», вложения до 100 MiB.
+- Присутствие (Online / DND / Offline), heartbeat и переподключение с сверкой снимка присутствия.
+- Звонки WebRTC 1:1: единый аудио-старт и включение камеры в любой момент, микрофон/камера/выбор устройств, громкость собеседника, шумо-/эхоподавление, автоусиление, ICE restart, TURN REST-кредиты с backend, демонстрация экрана с адаптивным качеством и передачей системного звука, звуковые сигналы звонка.
+- **Переписка во время звонка** — боковая панель с той же историей, отправкой, ответами и реакциями; ширина меняется перетаскиванием (280–620 px) или клавишами, состояние панели сохраняется, при закрытии звонок продолжается.
+- **Вставка изображения из буфера обмена (Ctrl+V)** в поле сообщения: предпросмотр до отправки, удаление, повтор при ошибке, лимит 25 MiB, поддерживаются PNG/JPEG/WebP/GIF/BMP; на стороне Tauri проверяются сигнатура файла и MIME, на сервер уходит обычное вложение, а не Base64 в тексте сообщения.
+- Единый набор иконок OpenCord (PNG/ICO/ICNS/Windows Store), favicon и логотип в интерфейсе.
 
-## Run (Windows PowerShell 5.1)
+## Структура репозитория
 
-From the project root:
+| Путь | Назначение |
+|---|---|
+| `src/` | React-клиент. `App.tsx` — состояние и разметка; `hooks/useVoiceCall.ts` — WebRTC; `components/call/` — панель звонка и настройки; `features/chat/` — общие типы сообщений; `features/call-chat/` — переписка во время звонка; `styles/` — дизайн-токены и переопределения |
+| `src-tauri/` | Rust-хост Tauri: команды REST/WSS, keyring, диалоги файлов, загрузка вложений и буфера, сбор/загрузка/предпросмотр, конфигурация и иконки |
+| `server/` | Axum-сервер, SQLx, миграции PostgreSQL в `server/migrations`, `opencord-admin` |
+| `deploy/` | Подготовка production-развёртывания (Docker/Caddy/Coturn/backup) — **не инструкция к немедленному деплою** |
+| `docs/` | Аудит, архитектура, API, безопасность, заметки пакетов |
+| `scripts/generate_icons.py` | Воспроизводимая генерация комплекта иконок (нужен Pillow) |
+
+## Локальный запуск (кратко)
+
+Требования: Windows 10/11 с WebView2, Node.js 20+, Rust stable (edition 2024), PostgreSQL 17 (или Docker), Visual Studio Build Tools для Tauri.
+
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\migration\prepare_migration.ps1
+# 1. Зависимости фронтенда
+npm install
+
+# 2. Конфигурация: скопируйте шаблон и заполните своими значениями
+Copy-Item .env.example .env
+
+# 3. PostgreSQL (локальный Compose) и сервер
+docker compose up -d postgres
+cd server
+cargo run --locked
+# в отдельном терминале — создать два аккаунта (интерактивно, пароль ≥ 12 символов):
+cargo run --locked --bin opencord-admin
+cd ..
+
+# 4. Клиент в режиме разработки (Vite + Tauri)
+npm run tauri dev
 ```
 
-Requirements:
-- Docker Desktop running;
-- `opencord-postgres` running;
-- `storage/` present;
-- Windows `tar.exe`;
-- PowerShell permission to query local TCP listeners.
+Адрес API для обычной (не release) сборки задаётся переменной окружения `OPENCORD_API_BASE` (см. `docs/REMOTE_CONNECTIVITY_STAGE7.md`); release-сборка требует HTTPS для не-local адресов. **Не подключайтесь к production `akimx.duckdns.org` из тестов и не меняйте production без отдельного согласования и резервной копии.**
 
-If the script reports a listener on port 3000, stop the OpenCord backend in its terminal with Ctrl+C, then rerun. Close the client too so no user-facing activity is in progress.
+## Проверки
 
-## Output
+```powershell
+npm run build                                         # tsc + vite build (production)
+cd src-tauri; cargo check --locked; cargo test --locked; cd ..
+cd server;    cargo check --locked; cargo test --locked; cd ..
+npm run tauri build                                   # Windows-пакет (если установлены инструменты Tauri)
+```
 
-The generated `migration-out/<timestamp>/` folder contains:
-- `opencord-postgres.dump`
-- `opencord-storage.tar.gz`
-- `MIGRATION-MANIFEST.json`
-- `SHA256SUMS`
+Результаты последнего прогона и ограничения проверок зафиксированы в конце [docs/PACKAGE-2.0-STAGE1.md](docs/PACKAGE-2.0-STAGE1.md). Unit-тесты не заменяют проверку на двух устройствах/сетях и реальном TURN.
 
-The script intentionally does not create a ZIP or upload the data. The next stage will add destination-side restore/verification instructions after the VPS operating system, SSH access, firewall, and target paths are confirmed.
+## Документация
 
-Do not send the generated bundle here; it contains private conversations and attachments. Share only the printed counts and success/error messages.
+- [docs/AUDIT_STAGE0.md](docs/AUDIT_STAGE0.md) — обязательный аудит по ТЗ: карта архитектуры, таблица состояния функций, дефекты, план этапов 0–10 и откат.
+- [docs/PACKAGE-2.0-STAGE1.md](docs/PACKAGE-2.0-STAGE1.md) — что именно изменено в первом пакете Stage 1, файлы, тесты, ограничения.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
+
+## Правила работы с данными и секретами
+
+- `/.env`, production-секреты, `node_modules`, `target`, `storage/`, `backups/`, `migration-out/` не коммитятся (см. `.gitignore`).
+- Все изменения PostgreSQL — только новыми миграциями в `server/migrations`; существующие данные и аккаунты сохраняются.
+- Перед любыми работами с production — резервная копия PostgreSQL и `storage/`, проверенный план отката.
+- Для E2EE нужны отдельные модель угроз, идентичность устройств и управление ключами; до этого честная формулировка — «TLS до сервера», а не «сквозное шифрование».

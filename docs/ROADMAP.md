@@ -55,3 +55,30 @@ Each phase requires review of existing code, documented behavior, compilation an
 ## Stage 8 — Deployment Preparation
 
 Prepared a production Dockerfile, Compose stack (PostgreSQL, Axum backend, Caddy, opt-in Coturn), production environment template, health checks, bind-mounted persistent data, and backup script. This is preparation only; DNS, firewall, TLS, TURN TLS, VPS deployment, and two-network validation remain pending. See `deploy/DEPLOYMENT_STAGE8.md`.
+
+
+## OpenCord 2.0 — Stage 0 (audit)
+- [x] Actual architecture, feature-state table, defects, conflicts, migration/rollback plan and stage dependencies documented in `docs/AUDIT_STAGE0.md`
+- [x] Git baseline created (`main`) and integration branch (`develop`); Rust build artifacts removed from git history
+- [x] Product decision flagged as required before public registration/directory/friends work (current product: two admin-provisioned accounts)
+- [ ] Owner approval of the audit and the product/E2EE boundary
+
+
+## OpenCord 2.0 — Stage 1, first package (implemented)
+See `docs/PACKAGE-2.0-STAGE1.md` for files, constraints and actual validation results.
+- [x] In-call chat sidebar on the existing message state/API: send, live receive, replies, reactions, history, unread badge
+- [x] Call chat sidebar can be resized (pointer + keyboard, 280–620 px), closed without ending the call, persisted, responsive drawer ≤1150 px
+- [x] Unified call model: one call button, one `CallPanel`, audio-first call, camera on/off at any moment via reserved video transceiver and `replaceTrack`
+- [x] Screen sharing available in any connected call; restores camera on failure; video element muted so participant volume/sink/mute stay authoritative
+- [x] Outgoing call timeout (45 s), `reject` on failed accept, call teardown/reset on peer change/logout
+- [x] Clipboard image paste: preview, remove-before-send, retry on error, 25 MiB limit, PNG/JPEG/WebP/GIF/BMP magic-byte validation in Tauri, upload as regular attachment (no Base64 in message DB)
+- [x] Unified OpenCord icon set (PNG/ICO/ICNS/Store), favicon and in-app mark, `scripts/generate_icons.py`
+- [x] Removed announce-only placeholders; working emoji picker inserted into the draft
+- [x] Product name `OpenCord`, minimum window size 960×640
+- [x] TypeScript, production frontend build, `cargo check`/`cargo test` for server and Tauri host pass
+- [ ] Two-device manual verification of the new call/camera/screen-share flows, real clipboard paste in WebView2 and installer smoke test
+- [ ] Remaining Stage 1 items: friends/contacts/profiles (blocked on product decision), unified UI sound system with categories, further button audit on all screens
+
+
+## OpenCord 2.0 — Stages 2–10
+Planned in `docs/AUDIT_STAGE0.md` sections 8–9 with dependencies and exit criteria. Not implemented yet: ru/en localization, local DB/outbox, P2P messaging/files, device identity, E2EE, remote control, stickers, signed updates, load testing, 2.0 release migration. Do not claim these capabilities until implemented and verified.

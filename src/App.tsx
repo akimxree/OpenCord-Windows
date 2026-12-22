@@ -1,38 +1,52 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  Bell, Check, ChevronDown, CirclePlus, FileText,
-  Image as ImageIcon, Info, LayoutGrid, MessageCircle, MoreHorizontal,
-  Paperclip, Phone, Search, Send, Settings2, ShieldCheck, Smile, Video, Download, File, FileImage, Film, LoaderCircle,
+  Bell, Check, ChevronDown, FileText,
+  Image as ImageIcon, Info, MessageCircle,
+  Paperclip, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
   X, LogOut, LockKeyhole, Moon, Circle, Volume2, BellRing, Pencil, Trash2, Minus, Reply,
 } from 'lucide-react';
 import { Avatar } from './components/ui';
 import './App.css';
 import './styles/designer-overrides.css';
-import { VoiceCallPanel } from './components/call/VoiceCallPanel';
-import { VideoCallPanel } from './components/call/VideoCallPanel';
+import { CallPanel } from './components/call/CallPanel';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
-import './components/call/VideoCallPanel.css';
+import { CallChatPanel } from './features/call-chat/CallChatPanel';
+import {
+  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, messagePreviewText,
+  type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
+  type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
+  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt,
+} from './features/chat/types';
+import './components/call/CallPanel.css';
 
-type ApiMessage = { id: string; senderId: string; content: string; createdAt: string; editedAt?: string | null; deletedAt?: string | null; replyToMessageId?: string | null; replyToAuthor?: string | null; replyToContent?: string | null };
-type Reaction = { userId: string; emoji: string; createdAt: string };
-type Receipt = { recipientId: string; deliveredAt?: string | null; readAt?: string | null };
-type Message = { id: string; text: string; time: string; mine: boolean; createdAt: string; editedAt?: string | null; deletedAt?: string | null; replyToMessageId?: string | null; replyToAuthor?: string | null; replyToContent?: string | null; reactions: Reaction[]; receipts: Receipt[] };
-type AuthUser = { id: string; username: string; displayName: string; status: string };
-type Peer = { id: string; username: string; displayName: string; status: string };
-type DirectConversation = { conversationId: string; peer: Peer; messages: ApiMessage[] };
-type MessageCreatedEvent = { event: string; conversationId: string; message: ApiMessage };
-type PresenceUpdatedEvent = { event: 'presence.updated'; userId: string; status: string; lastSeenAt?: string | null };
-type PresenceSnapshot = { userId: string; status: string; lastSeenAt?: string | null };
-type MessageActionEvent = { event: string; messageId: string; userId?: string; recipientId?: string; emoji?: string; createdAt?: string; deliveredAt?: string | null; readAt?: string | null };
-type InboxNotification = { id: string; conversationId: string; senderName: string; preview: string; createdAt: string; read: boolean };
-type Attachment = { id: string; messageId: string; originalFilename: string; mimeType: string; sizeBytes: number; createdAt: string };
-type AttachmentUploadResult = { message: ApiMessage; attachment: Attachment };
-const formatBytes = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-const formatMessageTime = (value: string) => new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
+const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
+
+function clipboardExtension(mimeType: string) {
+  if (mimeType === 'image/jpeg') return 'jpg';
+  if (mimeType === 'image/webp') return 'webp';
+  if (mimeType === 'image/gif') return 'gif';
+  if (mimeType === 'image/bmp') return 'bmp';
+  return 'png';
+}
+
+function readFileAsBase64(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Не удалось прочитать изображение из буфера обмена.'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      if (comma < 0) reject(new Error('Буфер обмена вернул некорректные данные изображения.'));
+      else resolve(result.slice(comma + 1));
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 
 function WindowChrome() {
@@ -86,16 +100,35 @@ export default function App() {
   const [notifyCalls, setNotifyCalls] = useState(() => localStorage.getItem('opencord-notify-calls') !== 'false');
   const [notifySounds, setNotifySounds] = useState(() => localStorage.getItem('opencord-notify-sounds') !== 'false');
   const [query, setQuery] = useState('');
-  const [activeFilter, setActiveFilter] = useState('All');
+  const [callChatOpen, setCallChatOpen] = useState(() => localStorage.getItem(CALL_CHAT_SETTINGS.open) === 'true');
+  const [callChatWidth, setCallChatWidth] = useState(() => {
+    const saved = Number(localStorage.getItem(CALL_CHAT_SETTINGS.width));
+    return Number.isFinite(saved) && saved >= 280 && saved <= 640 ? saved : 360;
+  });
+  const [callChatUnread, setCallChatUnread] = useState(0);
+  const [callChatResizing, setCallChatResizing] = useState(false);
+  const [clipboardImage, setClipboardImage] = useState<PendingClipboardImage | null>(null);
+  const [sendingClipboardImage, setSendingClipboardImage] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageIdsRef = useRef<Set<string>>(new Set());
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence });
+  const callChatOpenRef = useRef(callChatOpen);
+  const callStatusRef = useRef(voiceCall.call.status);
 
   useEffect(() => { peerRef.current = peer; }, [peer]);
   useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence }; }, [notifyMessages, presence]);
+  useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
+  useEffect(() => {
+    callStatusRef.current = voiceCall.call.status;
+    if (voiceCall.call.status === 'idle') { setCallChatOpen(false); setCallChatUnread(0); }
+  }, [voiceCall.call.status]);
+  useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.width, String(callChatWidth)); } catch { /* Layout preference stays in memory. */ } }, [callChatWidth]);
+  useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.open, String(callChatOpen)); } catch { /* Layout preference stays in memory. */ } }, [callChatOpen]);
+  useEffect(() => () => { if (clipboardImage) URL.revokeObjectURL(clipboardImage.previewUrl); }, [clipboardImage]);
 
   const loadAttachmentsForMessage = async (messageId: string) => {
     try {
@@ -226,13 +259,16 @@ export default function App() {
         const payload = event.payload;
         if (!active) return;
         if (payload.event === 'message.updated' || payload.event === 'message.deleted') {
-          setMessages((current) => current.map((item) => item.id === payload.message.id ? { ...item, text: payload.message.content, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt } : item));
+          setMessages((current) => current.map((item) => item.id === payload.message.id ? { ...item, text: payload.message.content, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent } : item));
           if (payload.event === 'message.deleted') setAttachmentsByMessage((current) => { const next = { ...current }; delete next[payload.message.id]; return next; });
           return;
         }
         if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id)) return;
 
         messageIdsRef.current.add(payload.message.id);
+        if (payload.message.senderId !== authUser.id && callStatusRef.current !== 'idle' && !callChatOpenRef.current) {
+          setCallChatUnread((count) => Math.min(999, count + 1));
+        }
         if (payload.message.senderId !== authUser.id && notificationPrefsRef.current.notifyMessages && notificationPrefsRef.current.presence !== 'busy') {
           const currentPeer = peerRef.current;
           const senderName = currentPeer?.displayName || currentPeer?.username || 'Новое сообщение';
@@ -252,7 +288,7 @@ export default function App() {
           text: payload.message.content,
           time: formatMessageTime(payload.message.createdAt),
           mine: payload.message.senderId === authUser.id,
-          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, reactions: [], receipts: [],
+          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: [], receipts: [],
         }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
         if (payload.message.senderId !== authUser.id) {
           void invoke('messages_mark_delivered', { messageId: payload.message.id }).then(() => {
@@ -319,7 +355,7 @@ export default function App() {
 
   useEffect(() => {
     if (messages.length) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, callChatOpen]);
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -344,6 +380,8 @@ export default function App() {
       await invoke('auth_logout');
       setAuthUser(null);
       setPassword('');
+      setClipboardImage(null);
+      setEmojiPickerOpen(false);
     } catch (error) {
       setAuthError(String(error));
     } finally {
@@ -351,9 +389,9 @@ export default function App() {
     }
   };
 
-  if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><div className="auth-card"><div className="auth-brand">O</div><span className="auth-eyebrow">PRIVATE COMMUNICATION</span><h1>OpenCord<span>.</span></h1><p>Проверяем защищённую сессию…</p><div className="auth-loader" /></div></main>;
+  if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">PRIVATE COMMUNICATION</span><h1>OpenCord<span>.</span></h1><p>Проверяем защищённую сессию…</p><div className="auth-loader" /></div></main>;
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" onSubmit={submitLogin}>
-    <div className="auth-brand">O</div><span className="auth-eyebrow">PRIVATE COMMUNICATION / 01</span>
+    <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">PRIVATE COMMUNICATION / 01</span>
     <h1>Welcome <em>back.</em></h1><p>Войдите в своё приватное пространство.</p>
     <label className="auth-field"><span>USERNAME</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Ваш логин" required maxLength={64} /></label>
     <label className="auth-field"><span>PASSWORD</span><input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Ваш пароль" required /></label>
@@ -377,8 +415,10 @@ export default function App() {
     if (key === 'sounds') { setNotifySounds(value); localStorage.setItem('opencord-notify-sounds', String(value)); }
   };
   const send = async () => {
+    if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
-    if (!text || !conversationId || sending) return;
+    if (!text && clipboardImage) { await sendClipboardImage(); return; }
+    if (!text || !conversationId) return;
     setSending(true);
     setMessagesError('');
     try {
@@ -433,7 +473,122 @@ export default function App() {
     } catch (error) { announce(`Не удалось изменить реакцию: ${String(error)}`); }
   };
   const beginReply = (message: Message) => { setReplyTarget(message); setMessageMenu(null); requestAnimationFrame(() => inputRef.current?.focus()); };
-  const messagePreview = (message: Message) => message.deletedAt ? 'Сообщение удалено' : message.text.slice(0, 120);
+  const messagePreview = (message: Message) => messagePreviewText(message);
+  const clearClipboardImage = () => { if (!sendingClipboardImage) setClipboardImage(null); };
+  const insertEmoji = (emoji: string) => {
+    setDraft((current) => current + emoji);
+    setEmojiPickerOpen(false);
+    requestAnimationFrame(() => inputRef.current?.focus());
+  };
+  const handleClipboardPaste = async (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(event.clipboardData?.items ?? []);
+    const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
+    if (!imageItem) return; // Regular text paste is handled by the textarea.
+    event.preventDefault();
+    if (sendingClipboardImage) { announce('Дождитесь завершения отправки изображения.'); return; }
+    const file = imageItem.getAsFile();
+    if (!file) { announce('Не удалось прочитать изображение из буфера обмена.'); return; }
+    if (!(CLIPBOARD_IMAGE_TYPES as readonly string[]).includes(file.type)) {
+      announce(`Формат ${file.type || 'изображения'} не поддерживается. Используйте PNG, JPEG, WebP, GIF или BMP.`);
+      return;
+    }
+    if (file.size === 0) { announce('Изображение из буфера обмена пустое.'); return; }
+    if (file.size > MAX_CLIPBOARD_IMAGE_BYTES) {
+      announce(`Изображение слишком большое: ${formatBytes(file.size)}. Лимит — 25 МБ.`);
+      return;
+    }
+    try {
+      const dataBase64 = await readFileAsBase64(file);
+      const name = `clipboard-${new Date().toISOString().replace(/[:.]/g, '-')}.${clipboardExtension(file.type)}`;
+      setClipboardImage({ name, mimeType: file.type, sizeBytes: file.size, dataBase64, previewUrl: URL.createObjectURL(file) });
+      setEmojiPickerOpen(false);
+      announce('Изображение вставлено. Проверьте предпросмотр и отправьте его.');
+    } catch (error) {
+      announce(error instanceof Error ? error.message : 'Не удалось вставить изображение.');
+    }
+  };
+
+  const applyUploadedAttachment = async (result: AttachmentUploadResult) => {
+    const item = result.message;
+    if (!messageIdsRef.current.has(item.id)) {
+      messageIdsRef.current.add(item.id);
+      setMessages((current) => [...current, {
+        id: item.id,
+        text: item.content,
+        time: formatMessageTime(item.createdAt),
+        mine: true,
+        createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, reactions: [], receipts: [],
+      }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+    }
+    setAttachmentsByMessage((current) => ({ ...current, [item.id]: [result.attachment] }));
+    if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
+      try {
+        const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType });
+        setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
+      } catch {
+        // Keep the downloadable attachment card if preview generation is unavailable.
+      }
+    }
+    announce(`Файл ${result.attachment.originalFilename} отправлен`);
+  };
+
+  const sendClipboardImage = async () => {
+    if (!clipboardImage || !conversationId || sendingClipboardImage) return;
+    setSendingClipboardImage(true);
+    setMessagesError('');
+    try {
+      const result = await invoke<AttachmentUploadResult>('attachments_upload_clipboard', {
+        conversationId,
+        filename: clipboardImage.name,
+        mimeType: clipboardImage.mimeType,
+        dataBase64: clipboardImage.dataBase64,
+      });
+      await applyUploadedAttachment(result);
+      setClipboardImage(null);
+    } catch (error) {
+      announce(`Не удалось отправить изображение: ${String(error)}`);
+    } finally {
+      setSendingClipboardImage(false);
+    }
+  };
+
+  const toggleCallChat = () => {
+    setCallChatOpen((open) => {
+      const next = !open;
+      if (next) setCallChatUnread(0);
+      return next;
+    });
+    setPreferencesOpen(false); setNotificationsOpen(false); setEmojiPickerOpen(false);
+  };
+
+  const beginCallChatResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = callChatWidth;
+    setCallChatResizing(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      setCallChatWidth(Math.min(620, Math.max(280, Math.round(startWidth + (startX - moveEvent.clientX)))));
+    };
+    const onUp = () => {
+      setCallChatResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.classList.remove('oc-call-chat-resizing');
+    };
+    document.body.classList.add('oc-call-chat-resizing');
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const onCallChatResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft') { event.preventDefault(); setCallChatWidth((width) => Math.min(620, width + 16)); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); setCallChatWidth((width) => Math.max(280, width - 16)); }
+    else if (event.key === 'Home') { event.preventDefault(); setCallChatWidth(280); }
+    else if (event.key === 'End') { event.preventDefault(); setCallChatWidth(620); }
+  };
 
   const uploadAttachment = async () => {
     if (!conversationId || uploading) return;
@@ -444,27 +599,7 @@ export default function App() {
       unlistenProgress = await listen<number>('attachment-upload-progress', (event) => setUploadProgress(event.payload));
       const result = await invoke<AttachmentUploadResult | null>('attachments_upload', { conversationId });
       if (!result) return;
-      const item = result.message;
-      if (!messageIdsRef.current.has(item.id)) {
-        messageIdsRef.current.add(item.id);
-        setMessages((current) => [...current, {
-          id: item.id,
-          text: item.content,
-          time: formatMessageTime(item.createdAt),
-          mine: true,
-          createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, reactions: [], receipts: [],
-        }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
-      }
-      setAttachmentsByMessage((current) => ({ ...current, [item.id]: [result.attachment] }));
-      if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
-        try {
-          const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType });
-          setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
-        } catch {
-          // Keep the downloadable attachment card if preview generation is unavailable.
-        }
-      }
-      announce(`Файл ${result.attachment.originalFilename} отправлен`);
+      await applyUploadedAttachment(result);
     } catch (error) {
       announce(String(error));
     } finally {
@@ -487,23 +622,49 @@ export default function App() {
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); }
+    if (event.key === 'Escape') { setEmojiPickerOpen(false); return; }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void send(); }
   };
   const peerName = peer?.displayName || peer?.username || 'Connecting…';
   const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
   const peerStatusLabel = peerStatus === 'do-not-disturb' ? 'Do not disturb' : peerStatus === 'playing' ? 'Playing' : peerStatus === 'online' ? 'Online' : 'Offline';
   const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
   const lastMessage = messages[messages.length - 1];
-  const filtered = peerName.toLowerCase().includes(query.toLowerCase()) && (activeFilter === 'All' || activeFilter === 'Unread');
+  const filtered = peerName.toLowerCase().includes(query.toLowerCase());
 
-  return <main className={`oc-workspace${infoOpen ? ' oc-workspace--with-context' : ''}`} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => messageMenu && setMessageMenu(null)}>
+  const renderChatComposer = () => <div className="composer-zone">
+    {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>Ответ на сообщение</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label="Отменить ответ" onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
+    {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label="Изображение из буфера обмена">
+      <img src={clipboardImage.previewUrl} alt="Предпросмотр изображения из буфера обмена" />
+      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>
+      <div className="composer-clipboard-preview-actions">
+        <button type="button" className="is-send" title="Отправить изображение" aria-label="Отправить изображение" disabled={!conversationId || sendingClipboardImage || uploading} onClick={() => void sendClipboardImage()}>{sendingClipboardImage ? <LoaderCircle size={15} className="attachment-spinner" /> : <Send size={15} />}</button>
+        <button type="button" title="Удалить изображение" aria-label="Удалить изображение до отправки" disabled={sendingClipboardImage} onClick={clearClipboardImage}><X size={15} /></button>
+      </div>
+    </div>}
+    <div className="composer-shell">
+      <div className="composer-tools">
+        <button type="button" className="composer-tool" aria-label="Прикрепить файл" title="Прикрепить файл" onClick={() => void uploadAttachment()} disabled={!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
+        <span className="composer-emoji-wrap">
+          <button type="button" className="composer-tool" aria-label="Выбрать эмодзи" title="Эмодзи" aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen((open) => !open)}><Smile size={17} /></button>
+          {emojiPickerOpen && <div className="composer-emoji-picker" role="dialog" aria-label="Выбор эмодзи">{EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={`Эмодзи ${emoji}`} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}</div>}
+        </span>
+      </div>
+      <textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} onPaste={(event) => void handleClipboardPaste(event)} placeholder="Напишите сообщение… Ctrl+V вставит изображение" rows={1} aria-label="Написать сообщение" />
+      <button type="button" className="composer-send" disabled={(!draft.trim() && !clipboardImage) || sending || sendingClipboardImage || uploading || !conversationId} aria-label="Отправить сообщение" onClick={() => void send()}><Send size={16} /><span>{sending || sendingClipboardImage ? 'Отправка…' : 'Отправить'}</span></button>
+    </div>
+    {uploading && <div className="attachment-upload-progress" role="status"><div><span>Загрузка файла</span><strong>{uploadProgress}%</strong></div><i><b style={{ width: `${uploadProgress}%` }} /></i></div>}
+    <div className="composer-footnote"><span>ENTER — ОТПРАВИТЬ</span><span>SHIFT + ENTER — НОВАЯ СТРОКА</span><span className="composer-lock"><ShieldCheck size={12} /> ПРИВАТНОСТЬ ПО УМОЛЧАНИЮ</span></div>
+  </div>;
+
+  const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
+  return <main className={`oc-workspace${infoOpen && !callChatVisible ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}`} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => messageMenu && setMessageMenu(null)}>
     <WindowChrome />
     {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
     <nav className="icon-rail" aria-label="Main navigation">
-      <button className="rail-brand" aria-label="OpenCord home" onClick={() => announce('OpenCord · private space')}><span>O</span></button>
+      <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
       <div className="rail-group">
         <button className="rail-item rail-item--active" aria-label="Messages" title="Messages"><MessageCircle size={19} /><i /></button>
-        <button className="rail-item" aria-label="Contacts" title="Contacts" onClick={() => announce('Contacts are coming soon')}><LayoutGrid size={19} /></button>
         <button className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label="Notifications" title="Notifications" onClick={() => { setNotificationsOpen((value) => !value); setPreferencesOpen(false); setNotifications((items) => items.map((item) => ({ ...item, read: true }))); }}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
       </div>
       <div className="rail-bottom">
@@ -513,15 +674,14 @@ export default function App() {
     </nav>
 
     <aside className="inbox-panel" aria-label="Conversations">
-      <div className="inbox-topline"><span>PRIVATE SPACE <b>01</b></span><button className="plain-icon" aria-label="New conversation" onClick={() => announce('Your private space is ready for another conversation')}><CirclePlus size={18} /></button></div>
-      <div className="inbox-heading"><div><p>YOUR MESSAGES</p><h1>Inbox<span>.</span></h1></div><button className="inbox-more" aria-label="More inbox options" onClick={() => announce('Inbox options')}><MoreHorizontal size={19} /></button></div>
-      <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" aria-label="Search conversations" /><kbd>⌘ K</kbd></label>
-      <div className="inbox-filters" role="group" aria-label="Conversation filter">{['All', 'Unread'].map((filter) => <button key={filter} className={activeFilter === filter ? 'filter-chip filter-chip--active' : 'filter-chip'} onClick={() => setActiveFilter(filter)}>{filter}</button>)}</div>
+      <div className="inbox-topline"><span>PRIVATE SPACE <b>01</b></span></div>
+      <div className="inbox-heading"><div><p>YOUR MESSAGES</p><h1>Inbox<span>.</span></h1></div></div>
+      <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search conversations" aria-label="Search conversations" /></label>
       <div className="conversation-list-label"><span>RECENT</span><span>01</span></div>
       {filtered ? <button className="conversation-card conversation-card--active" aria-current="page">
         <div className="conversation-card-avatar"><Avatar name={peerName} size="md" status={peerStatus} /></div>
         <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || "No messages yet"}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
-        <span className="conversation-unread" />
+        
       </button> : <div className="inbox-empty"><Search size={18} /><span>No conversations found</span></div>}
       <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? "Live connection" : "Reconnecting…"}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><div className="footer-user"><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{presence === 'online' ? 'В сети' : presence === 'busy' ? 'Не беспокоить' : 'Невидимый'}</span></div><ChevronDown size={15} /></div></div>
     </aside>
@@ -529,9 +689,17 @@ export default function App() {
     <section className="conversation-stage" aria-label={`Conversation with ${peerName}`}>
       <header className="stage-header">
         <div className="stage-identity"><div className="stage-avatar"><Avatar name={peerName} size="md" status={peerStatus} /></div><div><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel} <span className="presence-separator">·</span> {peer?.username || "Private contact"}</div></div></div>
-        <div className="stage-actions"><button className="stage-action" aria-label="Start voice call" title="Voice call" onClick={() => void voiceCall.start('audio')}><Phone size={17} /></button><button className="stage-action" aria-label="Start video call" title="Video call" onClick={() => void voiceCall.start('video')}><Video size={18} /></button><span className="stage-action-divider" /><button className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label="Toggle contact details" title="Contact details" onClick={() => setInfoOpen((value) => !value)}><Info size={18} /></button></div>
+        <div className="stage-actions"><button className="stage-action" aria-label="Начать звонок" title="Начать звонок" disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label="Toggle contact details" title="Contact details" onClick={() => setInfoOpen((value) => !value)}><Info size={18} /></button></div>
       </header>
-      {voiceCall.call.status !== 'idle' ? <div className={`call-stage${voiceCall.call.media === 'video' ? '' : ' call-stage--voice'}`}>{voiceCall.call.media === 'video' ? <VideoCallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={voiceCall.toggleCamera} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onEndCall={() => void voiceCall.end()} /> : <VoiceCallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} speakerEnabled={voiceCall.speakerEnabled} remoteAudioRef={voiceCall.remoteAudioRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleSpeaker={voiceCall.toggleSpeaker} onEndCall={() => void voiceCall.end()} />}</div> : <>
+      {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
+        <div className="call-stage-main">
+          <CallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} />
+        </div>
+        {callChatOpen && <>
+          <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label="Изменить ширину панели переписки" aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
+          <CallChatPanel contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={messagesError} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={scrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+        </>}
+      </div> : <>
         <div className="stage-scroll" ref={scrollRef} aria-live="polite">
           <div className="day-marker"><span /> <b>{messages.length ? new Intl.DateTimeFormat([], { day: "2-digit", month: "long", year: "numeric" }).format(new Date(messages[0].createdAt)).toUpperCase() : "PRIVATE CONVERSATION"}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">A PRIVATE CONVERSATION <span>— MADE FOR TWO</span></div><h2>{messages.length ? <>A space for<br /><em>your conversations.</em></> : <>Good conversations<br /><em>start somewhere.</em></>}</h2><p>{messages.length ? `You and ${peerName} are connected.` : `You and ${peerName} are connected. Send the first message.`}</p></div>
@@ -554,7 +722,7 @@ export default function App() {
               <div className="stream-meta"><time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">изменено</span>}{message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? 'Прочитано' : message.receipts.some((receipt) => receipt.deliveredAt) ? 'Доставлено' : 'Отправлено'}</span>}</div></div>
           </article>)}</div>
         </div>
-        <div className="composer-zone">{replyTarget && <div className="composer-reply-banner"><Reply size={14}/><span><b>Ответ на сообщение</b><small>{messagePreview(replyTarget)}</small></span><button aria-label="Отменить ответ" onClick={() => setReplyTarget(null)}><X size={14}/></button></div>}<div className="composer-shell"><div className="composer-tools"><button className="composer-tool" aria-label="Attach file" onClick={uploadAttachment} disabled={!conversationId || uploading}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button><button className="composer-tool composer-tool--optional" aria-label="Add emoji" onClick={() => announce('Emoji picker is coming soon')}><Smile size={17} /></button></div><textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} placeholder="Write something thoughtful…" rows={1} aria-label="Write a message" /><button className="composer-send" disabled={!draft.trim() || sending || !conversationId} aria-label="Send message" onClick={send}><Send size={16} /><span>{sending ? "Sending…" : "Send"}</span></button></div>{uploading && <div className="attachment-upload-progress" role="status"><div><span>Загрузка файла</span><strong>{uploadProgress}%</strong></div><i><b style={{ width: `${uploadProgress}%` }} /></i></div>}<div className="composer-footnote"><span>ENTER TO SEND</span><span>SHIFT + ENTER FOR A NEW LINE</span><span className="composer-lock"><ShieldCheck size={12} /> PRIVATE BY DESIGN</span></div></div>
+        {renderChatComposer()}
       </>}
     </section>
 
@@ -563,7 +731,7 @@ export default function App() {
     <aside className={`context-panel${infoOpen ? ' context-panel--open' : ''}`} aria-hidden={!infoOpen}>
       <div className="context-header"><span>DETAILS</span><button className="plain-icon" aria-label="Close details" onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
       <div className="context-profile"><div className="context-profile-orbit"><Avatar name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || "Private contact"}</div></div>
-      <div className="context-section"><div className="context-section-heading"><span>SHARED SPACE</span><button className="plain-icon" aria-label="Shared space options" onClick={() => announce('Shared space options')}><MoreHorizontal size={17} /></button></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>Files</strong><small>{Object.values(attachmentsByMessage).flat().length} items shared</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>Media</strong><small>Images and videos</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
+      <div className="context-section"><div className="context-section-heading"><span>SHARED SPACE</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>Files</strong><small>{Object.values(attachmentsByMessage).flat().length} items shared</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>Media</strong><small>Images and videos</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>CONNECTION</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>Private connection</strong><small>Your conversations stay between you two.</small></div></div></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
     </aside>

@@ -74,7 +74,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [call, setCall] = useState<CallState>({ callId: '', status: 'idle', error: '', media: 'audio' });
   const [muted, setMuted] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
-  const [cameraEnabled, setCameraEnabled] = useState(true);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [remoteHasVideo, setRemoteHasVideo] = useState(false);
+  const [cameraError, setCameraError] = useState('');
   const [screenSharing, setScreenSharing] = useState(false);
   const [screenAudioEnabled, setScreenAudioEnabled] = useState(true);
   const [screenAudioVolume, setScreenAudioVolume] = useState(0.8);
@@ -103,6 +105,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const screenSenderParametersRef = useRef<RTCRtpSendParameters | null>(null);
   const screenStatsPreviousRef = useRef<{ timestamp: number; bytesSent: number } | null>(null);
   const screenAudioSenderRef = useRef<RTCRtpSender | null>(null);
+  const cameraVideoSenderRef = useRef<RTCRtpSender | null>(null);
   const screenAudioContextRef = useRef<AudioContext | null>(null);
   const screenAudioGainRef = useRef<GainNode | null>(null);
   const screenQualityLevelRef = useRef(0);
@@ -111,6 +114,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const screenAdaptationBusyRef = useRef(false);
   const remoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const callRef = useRef(call);
+  const cameraEnabledRef = useRef(cameraEnabled);
+  cameraEnabledRef.current = cameraEnabled;
   const callSoundsEnabledRef = useRef(callSoundsEnabled);
   const callSoundsVolumeRef = useRef(callSoundsVolume);
   callSoundsEnabledRef.current = callSoundsEnabled;
@@ -155,6 +160,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenStatsPreviousRef.current = null;
     screenSenderParametersRef.current = null;
     screenAudioSenderRef.current = null;
+    cameraVideoSenderRef.current = null;
     screenAudioGainRef.current = null;
     if (screenAudioContextRef.current) void screenAudioContextRef.current.close().catch(() => undefined);
     screenAudioContextRef.current = null;
@@ -167,7 +173,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setLocalStream(null);
     setMuted(false);
     setSpeakerEnabled(true);
-    setCameraEnabled(true);
+    setCameraEnabled(false);
+    setRemoteHasVideo(false);
+    setCameraError('');
     setScreenSharing(false);
     setScreenAudioAvailable(false);
     setScreenAudioWarning('');
@@ -221,12 +229,18 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   const createPeerConnection = useCallback(async (callId: string) => {
     if (peerConnectionRef.current) return peerConnectionRef.current;
-    const media = callRef.current.media;
-    const stream = await acquireMedia(media);
+    // Every call starts as an audio call. A reserved video transceiver lets
+    // either side add or remove its camera later without a second call mode.
+    const stream = await acquireMedia('audio');
     const iceServers = await loadIceServers();
     const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
     peerConnectionRef.current = pc;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
+    let videoSender = pc.getSenders().find((sender) => sender.track?.kind === 'video');
+    if (!videoSender) {
+      videoSender = pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
+    }
+    cameraVideoSenderRef.current = videoSender;
     // Reserve a second audio m-line during initial negotiation. This lets us
     // attach captured system audio later without renegotiating an active call.
     screenAudioSenderRef.current = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
@@ -303,19 +317,23 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (mountedRef.current) setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
   }, [callSoundsEnabled, callSoundsVolume, closeMedia, peerId, sendSignal]);
 
-  const start = useCallback(async (media: CallMedia = 'audio') => {
+  const start = useCallback(async () => {
     if (!peerId || !conversationId || callRef.current.status !== 'idle') return;
     const callId = crypto.randomUUID();
     remoteCandidatesRef.current = [];
     reconnectAttemptsRef.current = 0;
-    setCall({ callId, status: 'connecting', error: '', media });
+    setCameraEnabled(false);
+    setRemoteHasVideo(false);
+    setCameraError('');
+    // Unified call model: always negotiate audio first; camera is optional.
+    setCall({ callId, status: 'connecting', error: '', media: 'audio' });
     try {
-      await acquireMedia(media);
-      await sendSignal(peerId, callId, 'invite', { media });
+      await acquireMedia('audio');
+      await sendSignal(peerId, callId, 'invite', { media: 'audio', unified: true });
       setStatus('outgoing');
     } catch (error) {
       closeMedia();
-      setCall({ callId: '', status: 'error', error: error instanceof Error ? error.message : String(error), media });
+      setCall({ callId: '', status: 'error', error: error instanceof Error ? error.message : String(error), media: 'audio' });
     }
   }, [acquireMedia, closeMedia, conversationId, peerId, sendSignal]);
 
@@ -324,11 +342,15 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (!current.callId || !peerId) return;
     if (callSoundsEnabled) playCallTone('accepted', callSoundsVolume);
     try {
-      await acquireMedia(current.media);
+      // Legacy video invites are accepted as a unified call too: the remote
+      // video track arrives on the reserved transceiver.
+      await acquireMedia('audio');
       await createPeerConnection(current.callId);
       setStatus('connecting');
       await sendSignal(peerId, current.callId, 'accept');
     } catch (error) {
+      // Let the caller stop ringing even when local media acquisition failed.
+      if (current.callId) await sendSignal(peerId, current.callId, 'reject').catch(() => undefined);
       setStatus('error', error instanceof Error ? error.message : String(error));
     }
   }, [acquireMedia, callSoundsEnabled, callSoundsVolume, createPeerConnection, peerId, sendSignal]);
@@ -440,11 +462,49 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [muted]);
 
   const toggleSpeaker = useCallback(() => setSpeakerEnabled((enabled) => !enabled), []);
-  const toggleCamera = useCallback(() => {
-    const next = !cameraEnabled;
-    localStreamRef.current?.getVideoTracks().forEach((track) => { track.enabled = next; });
-    setCameraEnabled(next);
-  }, [cameraEnabled]);
+  const toggleCamera = useCallback(async () => {
+    if (callRef.current.status === 'idle') return;
+    const current = localStreamRef.current;
+    if (!current) return;
+    if (cameraEnabled) {
+      // Stop the capture track to release the camera device; the negotiated
+      // transceiver stays alive so the camera can be enabled again later.
+      current.getVideoTracks().forEach((track) => { track.enabled = false; track.stop(); current.removeTrack(track); });
+      if (!screenStreamRef.current && cameraVideoSenderRef.current) {
+        await cameraVideoSenderRef.current.replaceTrack(null).catch(() => undefined);
+      }
+      setLocalStream(new MediaStream(current.getTracks()));
+      setCameraEnabled(false);
+      setCameraError('');
+      return;
+    }
+    let acquiredTrack: MediaStreamTrack | null = null;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Доступ к камере недоступен в текущем WebView.');
+      const fresh = await navigator.mediaDevices.getUserMedia({ audio: false, video: videoConstraints() });
+      const track = fresh.getVideoTracks()[0];
+      if (!track) { fresh.getTracks().forEach((item) => item.stop()); throw new Error('Камера не вернула видеопоток.'); }
+      acquiredTrack = track;
+      current.addTrack(track);
+      setLocalStream(new MediaStream(current.getTracks()));
+      if (!screenStreamRef.current) {
+        if (cameraVideoSenderRef.current) await cameraVideoSenderRef.current.replaceTrack(track);
+        else if (peerConnectionRef.current) peerConnectionRef.current.addTrack(track, current);
+      }
+      setCameraEnabled(true);
+      setCameraError('');
+      await refreshDevices();
+    } catch (error) {
+      // A missing/busy camera must not drop the audio connection.
+      if (acquiredTrack) {
+        acquiredTrack.stop();
+        current.removeTrack(acquiredTrack);
+        setLocalStream(new MediaStream(current.getTracks()));
+        if (!screenStreamRef.current) await cameraVideoSenderRef.current?.replaceTrack(null).catch(() => undefined);
+      }
+      setCameraError(error instanceof Error ? error.message : String(error));
+    }
+  }, [cameraEnabled, refreshDevices, videoConstraints]);
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;
@@ -455,9 +515,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
     screenStreamRef.current = null;
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
-    const videoSender = peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
+    const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (videoSender) {
-      await videoSender.replaceTrack(cameraEnabled ? cameraTrack : null);
+      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null);
       const previous = screenSenderParametersRef.current;
       if (previous) {
         try { await videoSender.setParameters(previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
@@ -479,16 +539,16 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       localVideoRef.current.srcObject = localStreamRef.current;
       void localVideoRef.current.play().catch(() => undefined);
     }
-  }, [cameraEnabled]);
+  }, []);
 
   const startScreenShare = useCallback(async () => {
-    if (callRef.current.media !== 'video' || callRef.current.status !== 'connected') {
-      throw new Error('Демонстрация экрана доступна во время активного видеозвонка.');
+    if (callRef.current.status !== 'connected') {
+      throw new Error('Демонстрация экрана доступна во время активного звонка.');
     }
     if (!navigator.mediaDevices?.getDisplayMedia) {
       throw new Error('Захват экрана недоступен в текущей версии WebView2.');
     }
-    const videoSender = peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
+    const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (!videoSender) throw new Error('Видеоканал ещё не готов. Попробуйте через несколько секунд.');
     const displayStream = await navigator.mediaDevices.getDisplayMedia({
       video: {
@@ -669,6 +729,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       setScreenAudioWarning('');
       screenSenderParametersRef.current = null;
       displayStream.getTracks().forEach((track) => track.stop());
+      // A failure after replaceTrack must not leave the peer looking at a
+      // stopped screen track: restore the camera track (or silence) first.
+      const cameraTrack = cameraEnabledRef.current ? localStreamRef.current?.getVideoTracks()[0] ?? null : null;
+      try { await videoSender.replaceTrack(cameraTrack); } catch (restoreError) { console.warn('OpenCord could not restore camera after failed screen share.', restoreError); }
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = localStreamRef.current;
+        void localVideoRef.current.play().catch(() => undefined);
+      }
       throw error;
     }
   }, [screenAudioEnabled, screenAudioVolume, stopScreenShare]);
@@ -773,7 +841,19 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }).then((stop) => { unlisten = stop; }).catch((error) => {
       setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
     });
-    return () => { mountedRef.current = false; unlisten?.(); closeMedia(); };
+    return () => {
+      unlisten?.();
+      const current = callRef.current;
+      if (current.status !== 'idle') {
+        if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+        closeMedia();
+        // Reset even when the peer/conversation changes without a component
+        // unmount (logout, switching a private conversation, etc.).
+        setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
+        callRef.current = { callId: '', status: 'idle', error: '', media: 'audio' };
+      }
+      mountedRef.current = false;
+    };
   }, [closeMedia, conversationId, createPeerConnection, flushRemoteCandidates, peerId, sendSignal]);
 
   useEffect(() => {
@@ -789,6 +869,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }
     if (remoteVideoRef.current) {
       remoteVideoRef.current.srcObject = remoteStream;
+      // The dedicated <audio> element owns playback and volume; the video
+      // element must stay muted to avoid double audio and ignored mute.
+      remoteVideoRef.current.muted = true;
       if (remoteStream?.getVideoTracks().length) void remoteVideoRef.current.play().catch(() => undefined);
     }
     if (localVideoRef.current) {
@@ -797,10 +880,39 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }
   }, [audioOutputId, localStream, remoteStream, remoteVolume, speakerEnabled]);
 
+  useEffect(() => {
+    const tracks = remoteStream?.getVideoTracks() ?? [];
+    const update = () => setRemoteHasVideo(tracks.some((track) => track.readyState === 'live' && !track.muted));
+    update();
+    tracks.forEach((track) => {
+      track.addEventListener('mute', update);
+      track.addEventListener('unmute', update);
+      track.addEventListener('ended', update);
+    });
+    return () => tracks.forEach((track) => {
+      track.removeEventListener('mute', update);
+      track.removeEventListener('unmute', update);
+      track.removeEventListener('ended', update);
+    });
+  }, [remoteStream]);
+
   useEffect(() => () => { closeMedia(); disposeCallAudio(); }, [closeMedia]);
 
+  // Do not ring forever: an unanswered outgoing invitation ends after 45 s.
+  useEffect(() => {
+    if (call.status !== 'outgoing') return;
+    const timer = window.setTimeout(() => {
+      const current = callRef.current;
+      if (current.status !== 'outgoing') return;
+      if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+      closeMedia();
+      if (mountedRef.current) setCall({ callId: '', status: 'error', error: 'Собеседник не ответил. Вызов отменён.', media: 'audio' });
+    }, 45_000);
+    return () => window.clearTimeout(timer);
+  }, [call.status, closeMedia, peerId, sendSignal]);
+
   return {
-    call, muted, speakerEnabled, cameraEnabled, remoteAudioRef, remoteVideoRef, localVideoRef,
+    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,

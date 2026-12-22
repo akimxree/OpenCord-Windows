@@ -1,0 +1,103 @@
+import type { ReactNode, RefObject } from 'react';
+import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
+import { Avatar } from '../../components/ui';
+import type { Attachment, Message } from '../chat/types';
+import { formatBytes } from '../chat/types';
+
+export interface CallChatPanelProps {
+  contactName: string;
+  width: number;
+  messages: Message[];
+  messagesLoading: boolean;
+  messagesError: string;
+  currentUserId: string;
+  attachmentsByMessage: Record<string, Attachment[]>;
+  attachmentPreviews: Record<string, string>;
+  scrollRef: RefObject<HTMLDivElement | null>;
+  composer: ReactNode;
+  onClose: () => void;
+  onReply: (message: Message) => void;
+  onReaction: (message: Message, emoji: string) => void;
+  onDownloadAttachment: (attachment: Attachment) => void;
+  onPreviewAttachment: (url: string, name: string) => void;
+}
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂'];
+
+/**
+ * In-call chat sidebar. It renders the very same `messages` state, reply target,
+ * reactions and composer handlers as the main conversation surface; call state
+ * lives in the parent hook and is never touched when this panel opens/closes.
+ */
+export function CallChatPanel({
+  contactName, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
+  attachmentPreviews, scrollRef, composer, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+}: CallChatPanelProps) {
+  return (
+    <aside className="call-chat-panel" style={{ width }} aria-label={`Переписка с ${contactName} во время звонка`}>
+      <header className="call-chat-header">
+        <div className="call-chat-header-title">
+          <strong>Переписка · {contactName}</strong>
+          <span><i className="call-chat-typing-dot" />Звонок продолжается</span>
+        </div>
+        <div className="call-chat-header-actions">
+          <button type="button" className="call-chat-close" aria-label="Закрыть переписку" title="Закрыть переписку (звонок продолжится)" onClick={onClose}><X size={16} /></button>
+        </div>
+      </header>
+      <div className="call-chat-scroll" ref={scrollRef} aria-live="polite">
+        <div className="message-stream">
+          {messagesLoading && <div className="message-state">Загружаем историю…</div>}
+          {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
+          {!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">Сообщений пока нет. Напишите первое — звонок не прервётся.</div>}
+          {messages.map((message, index) => {
+            const attachments = attachmentsByMessage[message.id] ?? [];
+            const reactionSummary = Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => {
+              const item = acc[reaction.emoji] || { count: 0, mine: false };
+              item.count += 1;
+              item.mine = item.mine || reaction.userId === currentUserId;
+              acc[reaction.emoji] = item;
+              return acc;
+            }, {}));
+            const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
+            const replyAuthor = message.replyToAuthor || (original ? (original.mine ? 'Вы' : contactName) : 'Исходное сообщение');
+            const replyText = message.replyToContent ?? (original ? (original.deletedAt ? 'Сообщение удалено' : original.text.slice(0, 120)) : 'Исходное сообщение недоступно');
+            return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`}>
+              {!message.mine && <Avatar name={contactName} size="sm" className="stream-avatar" />}
+              <div className="stream-message-body">
+                {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
+                {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
+                {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
+                  const isImage = attachment.mimeType.startsWith('image/');
+                  const isVideo = attachment.mimeType.startsWith('video/');
+                  const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
+                  const preview = attachmentPreviews[attachment.id];
+                  return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
+                    {preview && isImage
+                      ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title="Открыть изображение"><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
+                      : preview && isVideo
+                        ? <video className="attachment-video-preview" src={preview} controls preload="metadata" />
+                        : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                    <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
+                    <button type="button" className="attachment-download" title="Скачать файл" aria-label={`Скачать ${attachment.originalFilename}`} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
+                  </div>;
+                })}</div>}
+                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{message.text}</div>}
+                {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title="Убрать или добавить реакцию">{emoji}<span>{data.count}</span></button>)}</div>}
+                <div className="message-hover-actions">
+                  <button type="button" title="Ответить" aria-label="Ответить" onClick={() => onReply(message)}><Reply size={12} /></button>
+                  {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={`Реакция ${emoji}`} aria-label={`Реакция ${emoji}`} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
+                </div>
+                <div className="stream-meta">
+                  <time>{message.time}</time>
+                  {message.editedAt && !message.deletedAt && <span className="message-edited-label">изменено</span>}
+                  {message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? 'Прочитано' : message.receipts.some((receipt) => receipt.deliveredAt) ? 'Доставлено' : 'Отправлено'}</span>}
+                </div>
+              </div>
+            </article>;
+          })}
+        </div>
+      </div>
+      {composer}
+    </aside>
+  );
+}
