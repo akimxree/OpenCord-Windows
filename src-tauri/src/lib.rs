@@ -4,6 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::Emitter;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
@@ -432,35 +433,40 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let filename = path.file_name().and_then(|name| name.to_str())
         .ok_or_else(|| "Не удалось определить имя файла.".to_string())?.to_string();
     let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
-    let file_bytes = tokio::fs::read(&path).await
+    // Stream the file from disk in bounded 64 KiB chunks instead of reading up
+    // to 100 MiB into memory before the upload starts.
+    let total = metadata.len();
+    let file = tokio::fs::File::open(&path).await
         .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
-    Ok(Some(upload_attachment_data(app, conversation_id, filename, mime_type, file_bytes).await?))
+    const CHUNK_SIZE: usize = 64 * 1024;
+    let chunks = futures_util::stream::unfold((file, 0u64, app.clone()), move |(mut file, offset, app_handle)| async move {
+        let mut buffer = vec![0u8; CHUNK_SIZE];
+        match file.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(read) => {
+                let next = offset + read as u64;
+                let percent = ((next.min(total) * 100) / total.max(1)) as u8;
+                let _ = app_handle.emit("attachment-upload-progress", percent);
+                Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::copy_from_slice(&buffer[..read])), (file, next, app_handle)))
+            }
+            Err(error) => Some((Err(error), (file, offset, app_handle))),
+        }
+    });
+    let body = reqwest::Body::wrap_stream(chunks);
+    upload_attachment_body(app, conversation_id, filename, mime_type, total, body).await.map(Some)
 }
 
-/// Uploads already-read file bytes through the existing authenticated attachment
-/// endpoint. Shared by the file picker and clipboard image flows.
-async fn upload_attachment_data(
+/// Uploads a streaming body through the existing authenticated attachment
+/// endpoint. The caller owns how bytes are produced (file stream or memory).
+async fn upload_attachment_body(
     app: tauri::AppHandle,
     conversation_id: String,
     filename: String,
     mime_type: String,
-    file_bytes: Vec<u8>,
+    total: u64,
+    body: reqwest::Body,
 ) -> Result<AttachmentUploadResult, String> {
     let api_base = api_base()?;
-    let total = file_bytes.len();
-    let chunk_size = 64 * 1024;
-    let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
-        if offset >= data.len() {
-            return None;
-        }
-        let end = (offset + chunk_size).min(data.len());
-        let next = offset + chunk_size;
-        let percent = ((end * 100) / total) as u8;
-        let _ = app_handle.emit("attachment-upload-progress", percent);
-        let chunk = bytes::Bytes::copy_from_slice(&data[offset..end]);
-        Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
-    });
-    let body = reqwest::Body::wrap_stream(chunks);
     let token = read_session_token()?;
     let response = reqwest::Client::new()
         .post(format!("{api_base}/attachments"))
@@ -481,6 +487,32 @@ async fn upload_attachment_data(
         .map_err(|_| "Сервер вернул некорректный ответ при загрузке.".to_string())?;
     let _ = app.emit("attachment-upload-progress", 100u8);
     Ok(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment })
+}
+
+/// Uploads already-read in-memory bytes (used by the clipboard image flow,
+/// which is capped at 25 MiB) through the shared attachment upload helper.
+async fn upload_attachment_data(
+    app: tauri::AppHandle,
+    conversation_id: String,
+    filename: String,
+    mime_type: String,
+    file_bytes: Vec<u8>,
+) -> Result<AttachmentUploadResult, String> {
+    let total = file_bytes.len();
+    let chunk_size = 64 * 1024;
+    let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
+        if offset >= data.len() {
+            return None;
+        }
+        let end = (offset + chunk_size).min(data.len());
+        let next = offset + chunk_size;
+        let percent = ((end * 100) / total) as u8;
+        let _ = app_handle.emit("attachment-upload-progress", percent);
+        let chunk = bytes::Bytes::copy_from_slice(&data[offset..end]);
+        Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
+    });
+    let body = reqwest::Body::wrap_stream(chunks);
+    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, body).await
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
@@ -604,10 +636,24 @@ async fn attachments_download(attachment_id: String, filename: String) -> Result
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
-    let bytes = response.bytes().await
-        .map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
-    tokio::fs::write(&path, &bytes).await
+    // Stream the response to disk with a bounded buffer instead of loading the
+    // entire attachment into RAM via response.bytes().
+    let mut file = tokio::fs::File::create(&path).await
         .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+        if let Err(error) = file.write_all(&chunk).await {
+            drop(file);
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(format!("Не удалось сохранить файл в выбранное место: {error}"));
+        }
+    }
+    if file.flush().await.is_err() {
+        drop(file);
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err("Не удалось сохранить файл в выбранное место.".to_string());
+    }
     Ok(true)
 }
 

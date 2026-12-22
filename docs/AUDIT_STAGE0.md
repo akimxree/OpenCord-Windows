@@ -355,3 +355,13 @@
 - **Ограничения:** звонковые тоны остаются в `callSounds.ts` (отдельный контекст, не смешивается); системных уведомлений ОС/трея нет; автотест вывода звука невозможен без аудиоустройства — проверены `tsc` и `npm run build`.
 - **Проверки:** `npx tsc --noEmit` — 0 ошибок, `npm run build` — успешно; Rust-код не менялся с пакета 1.3 (сервер 9 passed, Tauri 8 passed).
 - **Следующее:** D12–D13 (потоковые вложения/GC), D16 (CSP/rate limit), этап 2 — локализация ru/en.
+
+## 16. Пакет 1.5 — D12–D13 (вложения и очистка файлов)
+
+Подробности — в [PACKAGE-2.0-STAGE1.5.md](PACKAGE-2.0-STAGE1.5.md).
+
+- **D12:** Tauri `attachments_upload` больше не читает файл целиком (`tokio::fs::read`) — потоковый `File::read` блоками 64 КиБ через `stream::unfold` с прогрессом по байтам; общий помощник `upload_attachment_body`. `attachments_download` пишет `response.bytes_stream()` на диск потоково и удаляет частичный файл при ошибке. `attachments_preview` (≤20 МиБ Base64) и clipboard-вставка (≤25 МиБ) остаются ограниченными буферными путями — документировано.
+- **D13:** серверный `delete` в транзакции soft-delete’ит сообщение и удаляет строки `attachments` (`RETURNING storage_key`), после commit удаляет файлы из `storage_dir` только при UUID-ключе (`attachment_storage_path`, unit-тест). Ошибка unlink логируется, но не ломает ответ. Фоновый GC уже существующих orphan-файлов/квоты storage не входил в пакет.
+- **Проверки:** сервер `cargo check` OK, `cargo test` — **10 passed** (8 unit + 2 main), Tauri `cargo check` OK, `cargo test` — **8 passed**; Tauri release пересобран (exit 0). Реальная загрузка 100 МиБ не запускалась (нужен клиент+сервер).
+- **VPS:** бэкап `/opt/opencord/backups/20261222T210630Z`, откат-образ `opencord-backend:pre-d13-20261222` (`sha256:a0181b60db32…`); обновлён `messages.rs` (без миграций), образ пересобран и выложен: `opencord-backend-1` healthy, `/health/ready` = ready, `migrations are up to date`, новый образ `sha256:6821cf13b5a9…`; staging удалён.
+- **Далее:** D16 (CSP/rate limit, глобальная обработка 401), затем этап 2 — локализация.

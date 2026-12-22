@@ -368,13 +368,31 @@ pub async fn delete(
     headers: HeaderMap,
 ) -> Result<Json<MessageDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
+    let mut tx = state.db.begin().await.map_err(|e| { tracing::error!(error=%e, "message delete transaction failed"); AppError::Internal })?;
     let row = sqlx::query(
         "UPDATE messages SET deleted_at=now(), content='Сообщение удалено' WHERE id=$1 AND sender_id=$2 AND deleted_at IS NULL \
          RETURNING conversation_id"
-    ).bind(message_id).bind(user_id).fetch_optional(&state.db).await
+    ).bind(message_id).bind(user_id).fetch_optional(&mut *tx).await
       .map_err(|e| { tracing::error!(error=%e, "message delete failed"); AppError::Internal })?
       .ok_or(AppError::BadRequest)?;
     let conversation_id: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
+    // Deleting a message also removes its attachment rows in the same
+    // transaction; physical files are unlinked only after the commit succeeds.
+    let storage_keys = sqlx::query_scalar::<_, String>("DELETE FROM attachments WHERE message_id=$1 RETURNING storage_key")
+        .bind(message_id).fetch_all(&mut *tx).await
+        .map_err(|e| { tracing::error!(error=%e, "message attachment cleanup failed"); AppError::Internal })?;
+    tx.commit().await.map_err(|e| { tracing::error!(error=%e, "message delete commit failed"); AppError::Internal })?;
+    for key in storage_keys {
+        if let Some(path) = attachment_storage_path(&state.storage_dir, &key) {
+            if let Err(error) = tokio::fs::remove_file(&path).await {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(error=%error, "attachment file cleanup failed");
+                }
+            }
+        } else {
+            tracing::warn!("attachment storage key is not a UUID; file was not removed");
+        }
+    }
     let message = fetch_message(&state.db, message_id).await?;
     let members = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1")
         .bind(conversation_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
@@ -383,10 +401,18 @@ pub async fn delete(
     Ok(Json(message))
 }
 
+/// Only a server-generated UUID storage key maps to a file inside storage_dir;
+/// anything else (path separators, relative segments) is rejected.
+fn attachment_storage_path(storage_dir: &std::path::Path, storage_key: &str) -> Option<std::path::PathBuf> {
+    let id = Uuid::parse_str(storage_key).ok()?;
+    Some(storage_dir.join(id.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fanout_to_self, SendMessageRequest};
+    use super::{attachment_storage_path, fanout_to_self, SendMessageRequest};
     use axum::http::{HeaderMap, HeaderValue};
+    use std::path::Path;
     use uuid::Uuid;
 
     #[test]
@@ -416,5 +442,15 @@ mod tests {
         });
         let current: SendMessageRequest = serde_json::from_value(current).unwrap();
         assert_eq!(current.client_id, Some(client_id));
+    }
+
+    #[test]
+    fn attachment_storage_path_only_accepts_uuid_keys() {
+        let id = Uuid::new_v4();
+        let path = attachment_storage_path(Path::new("storage"), &id.to_string()).unwrap();
+        assert_eq!(path, Path::new("storage").join(id.to_string()));
+        assert!(attachment_storage_path(Path::new("storage"), "../secret").is_none());
+        assert!(attachment_storage_path(Path::new("storage"), "nested/file").is_none());
+        assert!(attachment_storage_path(Path::new("storage"), "").is_none());
     }
 }
