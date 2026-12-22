@@ -35,6 +35,9 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     }
     let payload_size = serde_json::to_vec(&input.payload).map_err(|_| AppError::BadRequest)?.len();
     if payload_size > 64 * 1024 { return Err(AppError::PayloadTooLarge); }
+    if input.signal_type == "sticker" && !state.sticker_limiter.try_acquire(&sender_id.to_string()) {
+        return Err(AppError::TooManyRequests);
+    }
 
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM conversation_members a JOIN conversation_members b \
