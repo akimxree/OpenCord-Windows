@@ -3,6 +3,7 @@ import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import type { Attachment, Message } from '../chat/types';
 import { formatBytes } from '../chat/types';
+import { t, useLocale } from '../../localization';
 
 export interface CallChatPanelProps {
   contactName: string;
@@ -33,22 +34,23 @@ export function CallChatPanel({
   contactName, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
   attachmentPreviews, scrollRef, composer, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
+  useLocale();
   return (
-    <aside className="call-chat-panel" style={{ width }} aria-label={`Переписка с ${contactName} во время звонка`}>
+    <aside className="call-chat-panel" style={{ width }} aria-label={t('callChat.aria', { name: contactName })}>
       <header className="call-chat-header">
         <div className="call-chat-header-title">
-          <strong>Переписка · {contactName}</strong>
-          <span><i className="call-chat-typing-dot" />Звонок продолжается</span>
+          <strong>{t('callChat.title', { name: contactName })}</strong>
+          <span><i className="call-chat-typing-dot" />{t('callChat.callContinues')}</span>
         </div>
         <div className="call-chat-header-actions">
-          <button type="button" className="call-chat-close" aria-label="Закрыть переписку" title="Закрыть переписку (звонок продолжится)" onClick={onClose}><X size={16} /></button>
+          <button type="button" className="call-chat-close" aria-label={t('callChat.close')} title={t('callChat.closeTitle')} onClick={onClose}><X size={16} /></button>
         </div>
       </header>
       <div className="call-chat-scroll" ref={scrollRef} aria-live="polite">
         <div className="message-stream">
-          {messagesLoading && <div className="message-state">Загружаем историю…</div>}
+          {messagesLoading && <div className="message-state">{t('chat.loading')}</div>}
           {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
-          {!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">Сообщений пока нет. Напишите первое — звонок не прервётся.</div>}
+          {!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.empty')}</div>}
           {messages.map((message, index) => {
             const attachments = attachmentsByMessage[message.id] ?? [];
             const reactionSummary = Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => {
@@ -59,8 +61,8 @@ export function CallChatPanel({
               return acc;
             }, {}));
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
-            const replyAuthor = message.replyToAuthor || (original ? (original.mine ? 'Вы' : contactName) : 'Исходное сообщение');
-            const replyText = message.replyToContent ?? (original ? (original.deletedAt ? 'Сообщение удалено' : original.text.slice(0, 120)) : 'Исходное сообщение недоступно');
+            const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
+            const replyText = message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable'));
             return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`}>
               {!message.mine && <Avatar name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
@@ -73,24 +75,24 @@ export function CallChatPanel({
                   const preview = attachmentPreviews[attachment.id];
                   return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                     {preview && isImage
-                      ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title="Открыть изображение"><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
+                      ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
                         ? <video className="attachment-video-preview" src={preview} controls preload="metadata" />
                         : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
-                    <button type="button" className="attachment-download" title="Скачать файл" aria-label={`Скачать ${attachment.originalFilename}`} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
+                    <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;
                 })}</div>}
                 {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{message.text}</div>}
-                {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title="Убрать или добавить реакцию">{emoji}<span>{data.count}</span></button>)}</div>}
+                {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
                 <div className="message-hover-actions">
-                  <button type="button" title="Ответить" aria-label="Ответить" onClick={() => onReply(message)}><Reply size={12} /></button>
-                  {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={`Реакция ${emoji}`} aria-label={`Реакция ${emoji}`} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
+                  <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>
+                  {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
                 </div>
                 <div className="stream-meta">
                   <time>{message.time}</time>
-                  {message.editedAt && !message.deletedAt && <span className="message-edited-label">изменено</span>}
-                  {message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? 'Прочитано' : message.receipts.some((receipt) => receipt.deliveredAt) ? 'Доставлено' : 'Отправлено'}</span>}
+                  {message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}
+                  {message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>}
                 </div>
               </div>
             </article>;

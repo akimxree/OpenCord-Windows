@@ -151,3 +151,12 @@ See `docs/PACKAGE-2.0-STAGE1.6.md`.
 - [x] Проверки: сервер — 12 passed (10 unit + 2 main), Tauri — 8 passed; tsc/build; Tauri release собран; release-клиент под CSP открывает UI/IPC
 - [x] VPS: бэкап `20261222T211831Z`, откат-образ `pre-d16-20261222`; после неудачной первой сборки (устаревший VPS `server/src` без `presence::revoke_session`) синхронизирован весь `server/src`, образ пересобран и выложен — healthy, `/health/ready` = ready, логин-лимитер вживую даёт 429 после 10 неудач, новый образ `sha256:2e7d507409ff…`
 - [ ] Распределённый rate-limit store, WAF и ручная проверка CSP на всех сценариях — вне пакета. Далее: этап 2 — локализация ru/en
+
+
+## OpenCord 2.0 — этап 2, пакет 2.1 (основа локализации ru/en)
+See `docs/PACKAGE-2.0-STAGE2.1.md`.
+- [x] Централизованный типизированный словарь `ru`/`en`, `t(key, vars)`, `useLocale()` (мгновенное переключение без перезагрузки), выбор языка в `localStorage['opencord.locale']`, автоопределение по `navigator.language`, обновление `<html lang>`
+- [x] `LanguageSwitch` на экране входа и в popover профиля
+- [x] Полностью переведены: `CallPanel`, `CallChatPanel`, `AudioVideoSettings`, экран входа, окно/навигация, присутствие, уведомления/звуки, композер, основные подписи чата
+- [x] `npx tsc --noEmit` — 0 ошибок, `npm run build` успешно, полнота `en`-словаря проверяется компилятором
+- [ ] Stage 2.2: тосты/`announce`, ошибки Tauri/Rust, оставшиеся декоративные подписи/подтверждение удаления, локализация `Intl` дат и `formatBytes`

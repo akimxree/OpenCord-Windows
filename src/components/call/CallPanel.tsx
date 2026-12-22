@@ -6,6 +6,7 @@ import {
 import './VideoCallPanel.css';
 import './VoiceCallPanel.css';
 import './CallPanel.css';
+import { t, useLocale } from '../../localization';
 
 export interface CallPanelProps {
   contactName: string;
@@ -57,6 +58,7 @@ export function CallPanel({
   onAccept, onReject, onToggleMute, onToggleCamera, onToggleScreenShare, onToggleChat,
   onScreenAudioEnabledChange, onScreenAudioVolumeChange, onRemoteScreenVolumeChange, onEndCall,
 }: CallPanelProps) {
+  useLocale();
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     if (status !== 'connected') {
@@ -68,16 +70,16 @@ export function CallPanel({
   }, [status]);
 
   const initials = contactName.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toLocaleUpperCase()).join('') || '?';
-  const statusLabel = status === 'incoming' ? 'ВХОДЯЩИЙ ЗВОНОК'
-    : status === 'outgoing' ? 'ВЫЗЫВАЕМ…'
-      : status === 'connected' ? 'СОЕДИНЕНИЕ УСТАНОВЛЕНО'
-        : status === 'error' ? 'ОШИБКА СОЕДИНЕНИЯ' : 'СОЕДИНЯЕМ…';
+  const statusLabel = status === 'incoming' ? t('call.incomingRing')
+    : status === 'outgoing' ? t('call.calling')
+      : status === 'connected' ? t('call.connectedCaps')
+        : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps');
   const isPending = status === 'incoming' || status === 'outgoing' || status === 'connecting';
   const isVideoSurface = (status === 'connected' || status === 'error') && (remoteHasVideo || cameraEnabled || screenSharing);
   const selfTileVisible = cameraEnabled || screenSharing;
 
   return (
-    <section className={`video-call-panel call-panel${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label="Звонок OpenCord">
+    <section className={`video-call-panel call-panel${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
       <audio ref={remoteAudioRef} autoPlay playsInline />
       {/* Separate playback path for captured system audio from the remote share. */}
       <audio ref={remoteScreenAudioRef} autoPlay playsInline />
@@ -97,57 +99,57 @@ export function CallPanel({
             <div className="video-call-scene-glow" />
             <div className="video-call-placeholder-avatar">{initials}</div>
             <strong>{contactName}</strong>
-            <span>{status === 'incoming' ? 'Входящий звонок' : status === 'outgoing' ? 'Ожидаем ответа собеседника' : 'Устанавливаем соединение…'}</span>
+            <span>{status === 'incoming' ? t('call.incoming') : status === 'outgoing' ? t('call.waitingPeer') : t('call.connecting')}</span>
             <div className="video-call-pending-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: `${(index % 8) * -0.12}s` }} />)}</div>
           </div>}
-          {status === 'error' && <div className="video-call-error-overlay"><strong>Не удалось подключиться</strong><span>{error || 'Проверьте соединение и попробуйте ещё раз.'}</span></div>}
+          {status === 'error' && <div className="video-call-error-overlay"><strong>{t('call.connectErrorTitle')}</strong><span>{error || t('call.connectErrorBody')}</span></div>}
           {status === 'connected' && !remoteHasVideo && <div className="video-call-placeholder call-panel-audio-stage">
             <div className="video-call-placeholder-avatar">{initials}</div>
             <strong>{contactName}</strong>
-            <span>{screenSharing ? 'Вы демонстрируете экран' : cameraEnabled ? 'Ожидаем видео собеседника' : 'Аудиосвязь активна'}</span>
+            <span>{screenSharing ? t('call.youSharing') : cameraEnabled ? t('call.waitingVideo') : t('call.audioActive')}</span>
             <div className="video-call-pending-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: `${(index % 8) * -0.12}s` }} />)}</div>
-            <div className="call-panel-audio-caption"><Mic size={13} /> {muted ? 'Ваш микрофон выключен' : 'Ваш микрофон активен'}</div>
+            <div className="call-panel-audio-caption"><Mic size={13} /> {muted ? t('call.micOff') : t('call.micOn')}</div>
           </div>}
-          {status === 'connected' && <span className="video-call-name-tag">{contactName}{!remoteHasVideo && cameraEnabled ? ' · ваша камера включена' : ''}</span>}
-          <div className="video-call-scene-status"><i />{screenSharing ? 'Демонстрация экрана активна' : status === 'connected' ? (remoteHasVideo ? 'Защищённое соединение' : 'Голосовая связь · камера по желанию') : 'P2P · WebRTC'}</div>
+          {status === 'connected' && <span className="video-call-name-tag">{contactName}{!remoteHasVideo && cameraEnabled ? t('call.cameraOnSuffix') : ''}</span>}
+          <div className="video-call-scene-status"><i />{screenSharing ? t('call.screenSharingActive') : status === 'connected' ? (remoteHasVideo ? t('call.secureConnection') : t('call.voiceOptionalCamera')) : 'P2P · WebRTC'}</div>
         </div>
         {selfTileVisible && <div className={`video-call-self-tile${!cameraEnabled && !screenSharing ? ' is-camera-off' : ''}`}>
           <video ref={localVideoRef} className="video-call-local-video" autoPlay muted playsInline />
           {!cameraEnabled && !screenSharing && <div className="video-call-self-avatar"><VideoOff size={20} /></div>}
-          <div className="video-call-self-meta"><span>{screenSharing ? 'Ваш экран' : 'Вы'}</span>{muted && <MicOff size={12} />}</div>
+          <div className="video-call-self-meta"><span>{screenSharing ? t('call.yourScreen') : t('call.you')}</span>{muted && <MicOff size={12} />}</div>
         </div>}
-        {remoteHasVideo && <button type="button" className="video-call-expand" aria-label="Развернуть видео" title="Развернуть видео" onClick={() => {
+        {remoteHasVideo && <button type="button" className="video-call-expand" aria-label={t('call.expandVideo')} title={t('call.expandVideo')} onClick={() => {
           const video = remoteVideoRef.current;
           if (video?.requestFullscreen) void video.requestFullscreen().catch(() => undefined);
         }}><Maximize2 size={16} /></button>}
       </div>
 
       <div className="video-call-bottom">
-        <div className="video-call-bottom-meta"><span>{contactName}</span><span>{error || (screenSharing ? 'Вы демонстрируете экран' : status === 'connected' ? `На связи · ${formatCallDuration(elapsed)}` : status === 'incoming' ? 'Ожидает вашего ответа' : 'Ожидание соединения')}</span>{cameraWarning && <span className="call-panel-camera-warning" role="alert">{cameraWarning}</span>}</div>
-        {status === 'incoming' ? <div className="video-call-dock video-call-dock--incoming" aria-label="Входящий звонок">
-          <button type="button" className="call-control call-control--incoming-reject" aria-label="Отклонить звонок" onClick={onReject}><PhoneOff size={17} />Отклонить</button>
-          <button type="button" className="call-control call-control--incoming-accept" aria-label="Принять звонок" onClick={onAccept}><Phone size={17} />Принять</button>
+        <div className="video-call-bottom-meta"><span>{contactName}</span><span>{error || (screenSharing ? t('call.youSharing') : status === 'connected' ? t('call.onCall', { duration: formatCallDuration(elapsed) }) : status === 'incoming' ? t('call.awaitingYou') : t('call.waitingConnection'))}</span>{cameraWarning && <span className="call-panel-camera-warning" role="alert">{cameraWarning}</span>}</div>
+        {status === 'incoming' ? <div className="video-call-dock video-call-dock--incoming" aria-label={t('call.incoming')}>
+          <button type="button" className="call-control call-control--incoming-reject" aria-label={t('call.decline')} onClick={onReject}><PhoneOff size={17} />{t('call.declineShort')}</button>
+          <button type="button" className="call-control call-control--incoming-accept" aria-label={t('call.accept')} onClick={onAccept}><Phone size={17} />{t('call.acceptShort')}</button>
         </div> : <div className="video-call-dock-wrap">
           <div className="screen-share-audio-controls">
-            <label className="screen-share-audio-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} />Передавать системный звук</label>
-            {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>Громкость вашего звука</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
-            {remoteScreenAudioActive && <label className="screen-share-audio-volume screen-share-remote-volume" title="Громкость системного звука из демонстрации собеседника"><span><Volume2 size={12} /> Звук демонстрации</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label="Громкость звука демонстрации экрана" onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
-            {screenSharing && <span className="screen-share-quality">Качество: {screenQualityLabel}</span>}
+            <label className="screen-share-audio-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} />{t('call.shareSystemAudio')}</label>
+            {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
+            {remoteScreenAudioActive && <label className="screen-share-audio-volume screen-share-remote-volume" title={t('call.remoteScreenVolumeTitle')}><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenVolumeAria')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
+            {screenSharing && <span className="screen-share-quality">{t('call.screenQuality', { label: screenQualityLabel })}</span>}
             {screenSharing && screenAudioWarning && <span className="screen-share-audio-warning">{screenAudioWarning}</span>}
           </div>
-          <div className="video-call-dock" aria-label="Управление звонком">
-            <button type="button" className={`call-control${muted ? ' is-off' : ''}`} aria-pressed={!muted} aria-label={muted ? 'Включить микрофон' : 'Выключить микрофон'} title={muted ? 'Включить микрофон' : 'Выключить микрофон'} onClick={onToggleMute}>{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>
-            <button type="button" className={`call-control${cameraEnabled ? ' is-active' : ' is-off'}`} aria-pressed={cameraEnabled} aria-label={cameraEnabled ? 'Выключить камеру' : 'Включить камеру'} title={cameraEnabled ? 'Выключить камеру' : 'Включить камеру'} onClick={onToggleCamera}>{cameraEnabled ? <Video size={19} /> : <VideoOff size={19} />}</button>
-            <button type="button" className={`call-control${screenSharing ? ' is-active' : ''}`} aria-pressed={screenSharing} aria-label={screenSharing ? 'Остановить демонстрацию экрана' : 'Начать демонстрацию экрана'} title={screenSharing ? 'Остановить демонстрацию' : 'Демонстрация экрана'} onClick={onToggleScreenShare} disabled={status !== 'connected'}>{screenSharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}</button>
-            <button type="button" className={`call-control call-control--chat${chatOpen ? ' is-active' : ''}`} aria-pressed={chatOpen} aria-label={chatOpen ? 'Скрыть переписку' : 'Открыть переписку'} title={chatOpen ? 'Скрыть переписку' : 'Переписка во время звонка'} onClick={onToggleChat}>
+          <div className="video-call-dock" aria-label={t('call.controls')}>
+            <button type="button" className={`call-control${muted ? ' is-off' : ''}`} aria-pressed={!muted} aria-label={muted ? t('call.unmute') : t('call.mute')} title={muted ? t('call.unmute') : t('call.mute')} onClick={onToggleMute}>{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>
+            <button type="button" className={`call-control${cameraEnabled ? ' is-active' : ' is-off'}`} aria-pressed={cameraEnabled} aria-label={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} title={cameraEnabled ? t('call.cameraOff') : t('call.cameraOn')} onClick={onToggleCamera}>{cameraEnabled ? <Video size={19} /> : <VideoOff size={19} />}</button>
+            <button type="button" className={`call-control${screenSharing ? ' is-active' : ''}`} aria-pressed={screenSharing} aria-label={screenSharing ? t('call.stopShare') : t('call.startShare')} title={screenSharing ? t('call.stopShareTitle') : t('call.shareTitle')} onClick={onToggleScreenShare} disabled={status !== 'connected'}>{screenSharing ? <ScreenShareOff size={19} /> : <ScreenShare size={19} />}</button>
+            <button type="button" className={`call-control call-control--chat${chatOpen ? ' is-active' : ''}`} aria-pressed={chatOpen} aria-label={chatOpen ? t('call.hideChat') : t('call.showChat')} title={chatOpen ? t('call.hideChat') : t('call.chatTitle')} onClick={onToggleChat}>
               <MessageSquare size={19} />
-              {!chatOpen && unreadChatCount > 0 && <span className="call-chat-badge" aria-label={`Новых сообщений: ${unreadChatCount}`}>{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}
+              {!chatOpen && unreadChatCount > 0 && <span className="call-chat-badge" aria-label={t('call.newMessages', { count: unreadChatCount })}>{unreadChatCount > 99 ? '99+' : unreadChatCount}</span>}
             </button>
             <span className="call-dock-divider" />
-            <button type="button" className="call-control call-control--hangup" aria-label="Завершить звонок" title="Завершить звонок" onClick={onEndCall}><PhoneOff size={19} /></button>
+            <button type="button" className="call-control call-control--hangup" aria-label={t('call.end')} title={t('call.end')} onClick={onEndCall}><PhoneOff size={19} /></button>
           </div>
         </div>}
-        <span className="video-call-footnote">OpenCord · единая система звонков</span>
+        <span className="video-call-footnote">{t('call.footnote')}</span>
       </div>
     </section>
   );

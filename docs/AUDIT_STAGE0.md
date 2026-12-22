@@ -376,3 +376,13 @@
 - **Сервер:** `server/src/rate_limit.rs` (sliding-window `RateLimiter` + 2 unit-теста); `AppState.login_limiter` (10/60 с на username, reset после успеха) и `upload_limiter` (30/300 с на user id); `AppError::TooManyRequests` → 429. WebSocket принимает токен только из `Authorization: Bearer`, query `?token=` удалён (Tauri-хост уже слал заголовок).
 - **Проверки:** сервер `cargo check` OK, `cargo test` — **12 passed** (10 unit + 2 main); Tauri `cargo check` OK, `cargo test` — **8 passed**; `tsc --noEmit` 0 ошибок, `npm run build` OK, `npm run tauri build -- --no-bundle` exit 0. Ограничения: rate-limit in-memory на один процесс; ручная проверка CSP-сценариев (вложения, все экраны) не исчерпывающая.
 - **VPS-выкладка (успешно):** бэкап `/opt/opencord/backups/20261222T211831Z`, откат-образ `opencord-backend:pre-d16-20261222` (`sha256:6821cf13b5a9…`), архив исходников. Первая сборка D16 упала (exit 101): локальный `auth.rs` требовал `presence::revoke_session`, а `/opt/opencord/app/server/src` на VPS был старее локального репозитория (БД уже содержала миграцию `20261222180000`). Рабочий контейнер не пересоздавался. После синхронизации всего `server/src` образ пересобран и выложен: `opencord-backend-1` healthy, `/health/ready` = ready, `migrations are up to date`, новый образ `sha256:2e7d507409ff…`. Живой тест лимитера: 12 неверных логинов несуществующего username → `401 × 10`, затем `429 × 2`.
+
+## 18. Этап 2, пакет 2.1 — основа локализации ru/en
+
+Подробности — в [PACKAGE-2.0-STAGE2.1.md](PACKAGE-2.0-STAGE2.1.md).
+
+- Добавлен `src/localization/index.ts`: словари `ru`/`en` с общим `MessageKey` (полнота en проверяется компилятором), `t(key, vars)`, `useLocale()` на `useSyncExternalStore`, сохранение в `opencord.locale`, автоопределение по `navigator.language`, обновление `<html lang>`. `LanguageSwitch` добавлен на экран входа и в popover профиля.
+- Полностью локализованы `CallPanel`, `CallChatPanel`, `AudioVideoSettings`, экран входа/окно/навигация, присутствие, уведомления/звуки, композер и основные подписи чата (реакции, ответы, скачивание, статусы прочтения и т.п.).
+- **Остаток Stage 2.2:** тосты/`announce`, ошибки Tauri/Rust, декоративные/часть aria-подписей, подтверждение удаления, форматирование дат и размеров по выбранной локали; `CallDeviceSettings` (не используется) не переводился.
+- **Проверки:** `npx tsc --noEmit` — 0 ошибок, `npm run build` — успешно; Rust-код не менялся (сервер 12 passed, Tauri 8 passed); серверный деплой не требовался. Автотест/скриншоты английской раскладки не выполнялись.
+- **Следующее:** завершить Stage 2.2 (остаточные строки, локализация ошибок/форматов), затем этап 3 — локальное хранилище и синхронизация.
