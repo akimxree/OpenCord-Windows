@@ -111,6 +111,7 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
         .set_password(&login.token)
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
 
+    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
     Ok(login.user)
 }
 
@@ -131,8 +132,19 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
         .send()
-        .await
-        .map_err(|_| "Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string())?;
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(_) => {
+            // Offline start: the session token exists in Windows Credential
+            // Manager, so fall back to the last cached profile. Server-side
+            // data (history/outbox) comes from the local caches separately.
+            return match storage::load_json::<UserDto>(&app, "user-cache.json").await {
+                Ok(Some(cached)) => Ok(Some(cached)),
+                _ => Err("Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string()),
+            };
+        }
+    };
 
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
         let _ = entry.delete_credential();
@@ -142,11 +154,12 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         return Err(format!("Сервер вернул ошибку: HTTP {}", response.status()));
     }
 
-    response
+    let user = response
         .json::<UserDto>()
         .await
-        .map(Some)
-        .map_err(|_| "Сервер вернул некорректный профиль.".to_string())
+        .map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
+    let _ = storage::save_json(&app, "user-cache.json", &user).await;
+    Ok(Some(user))
 }
 
 #[tauri::command]

@@ -427,6 +427,12 @@
 - Миграция `20261224000000_device_identity`: `devices(id,user_id,device_key,name,created_at,last_seen_at,revoked_at)` + `sessions.device_id`. Login upsert’ит устройство по заголовкам `x-opencord-device-id`/`x-opencord-device-name` и привязывает новую сессию к нему; старые клиенты без заголовков работают с `device_id=NULL`.
 - `GET /devices` — устройства пользователя с `current`; `DELETE /devices/{id}` — `revoked_at`, удаление presence-соединений и отзыв всех сессий устройства в транзакции. Tauri хранит `device.json` (UUID установки) и получил команды `device_identity_get`/`devices_list`/`device_revoke`; React-UI списка устройств ещё не добавлен.
 - Сервер: **13 passed** (11 unit + 2 main; тест `device_headers_are_validated_and_sanitized`); Tauri: 8 passed, Cargo.lock обновлён (uuid). Миграция проверена на production-БД в rolled-back транзакции. Данные устройства — идентификатор, не секрет; криптографические ключи/attestation — Stage 5.
+
+## 26. Этап 3, пакет 3.4 — офлайн-запуск (кэш профиля)
+
+- `src-tauri/src/lib.rs`: `user-cache.json` сохраняется после успешных `auth_login`/`auth_restore`; при сетевой ошибке `GET /auth/me` в `auth_restore` возвращается последний кэшированный `UserDto`. Токен всё ещё обязателен в Windows Credential Manager; `401` при доступном сервере удаляет токен и не использует кэш.
+- После офлайн-входа срабатывает уже реализованный fallback `messages_direct` → `history-cache.json` (пакет 3.1); outbox повторяется при reconnect (3.2/3.3).
+- Ограничения: кэш профиля/истории/очереди не шифруется at-rest; при 5xx fallback не применяется; офлайн-сценарий вживую не проверялся. Tauri 8 passed, сервер не менялся (13 passed), Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
 ## 24. Этап 4, пакет 4.2 — UI устройств и привязка текущей сессии
