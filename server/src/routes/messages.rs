@@ -60,6 +60,15 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
     value.strip_prefix("Bearer ").filter(|v| !v.is_empty()).ok_or(AppError::Unauthorized)
 }
 
+/// New clients opt in to receiving their own message events on other devices
+/// via a request header. Older clients keep the previous recipient behavior
+/// and therefore cannot double-insert their own messages.
+fn fanout_to_self(headers: &HeaderMap) -> bool {
+    headers.get("x-opencord-fanout")
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.eq_ignore_ascii_case("self"))
+}
+
 pub(crate) async fn authenticated_user(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
     let token_hash = hash_session_token(bearer(headers)?);
     sqlx::query_scalar(
@@ -70,6 +79,37 @@ pub(crate) async fn authenticated_user(state: &AppState, headers: &HeaderMap) ->
     .await
     .map_err(|e| { tracing::error!(error = %e, "message auth lookup failed"); AppError::Internal })?
     .ok_or(AppError::Unauthorized)
+}
+
+/// Complete message projection including resolved reply preview. Every message
+/// returned to a client (history, send, edit, delete, live events) must use
+/// this projection so reply fields never disappear between code paths.
+const MESSAGE_SELECT: &str = "SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, \
+    (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, \
+    (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content \
+    FROM messages m WHERE m.id = $1";
+
+fn message_from_row(row: &sqlx::postgres::PgRow) -> Result<MessageDto, AppError> {
+    Ok(MessageDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
+        content: row.try_get("content").map_err(|_| AppError::Internal)?,
+        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
+        edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
+        deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
+        reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
+        reply_to_author: row.try_get("reply_to_author").map_err(|_| AppError::Internal)?,
+        reply_to_content: row.try_get("reply_to_content").map_err(|_| AppError::Internal)?,
+    })
+}
+
+async fn fetch_message(db: &sqlx::PgPool, id: Uuid) -> Result<MessageDto, AppError> {
+    let row = sqlx::query(MESSAGE_SELECT)
+        .bind(id)
+        .fetch_one(db)
+        .await
+        .map_err(|e| { tracing::error!(error = %e, "message projection query failed"); AppError::Internal })?;
+    message_from_row(&row)
 }
 
 // There are exactly two provisioned accounts. This endpoint creates their one
@@ -214,33 +254,23 @@ pub async fn send(
     }
 
     let id = Uuid::new_v4();
-    let row = sqlx::query(
-        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id) VALUES ($1, $2, $3, $4, $5) \
-         RETURNING id, sender_id, content, created_at, edited_at, deleted_at, reply_to_message_id"
+    sqlx::query(
+        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id) VALUES ($1, $2, $3, $4, $5)"
     )
     .bind(id).bind(input.conversation_id).bind(user_id).bind(content).bind(input.reply_to_message_id)
-    .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
+    .execute(&state.db).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
 
     sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
         .bind(input.conversation_id).execute(&state.db).await.map_err(|_| AppError::Internal)?;
 
-    let message = MessageDto {
-        id: row.try_get("id").map_err(|_| AppError::Internal)?,
-        sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
-        content: row.try_get("content").map_err(|_| AppError::Internal)?,
-        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
-        edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
-        deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
-        reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
-        reply_to_author: row.try_get("reply_to_author").unwrap_or(None),
-        reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
-    };
+    let message = fetch_message(&state.db, id).await?;
 
-    let recipients = sqlx::query_scalar::<_, Uuid>(
-        "SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2"
+    let members = sqlx::query_scalar::<_, Uuid>(
+        "SELECT user_id FROM conversation_members WHERE conversation_id = $1"
     )
-    .bind(input.conversation_id).bind(user_id).fetch_all(&state.db).await
+    .bind(input.conversation_id).fetch_all(&state.db).await
     .map_err(|e| { tracing::error!(error = %e, "message recipient lookup failed"); AppError::Internal })?;
+    let recipients: Vec<Uuid> = members.iter().copied().filter(|id| *id != user_id).collect();
 
     // Create one durable receipt per recipient before publishing the message.
     for recipient_id in &recipients {
@@ -249,7 +279,10 @@ pub async fn send(
             .map_err(|e| { tracing::error!(error = %e, "message receipt initialization failed"); AppError::Internal })?;
     }
 
-    for recipient_id in recipients {
+    // New clients opt in to receiving their own events on other devices; old
+    // clients keep the previous recipients-only behavior.
+    let event_recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { recipients };
+    for recipient_id in event_recipients {
         let _ = state.message_events.send(crate::state::MessageEvent {
             recipient_id,
             conversation_id: input.conversation_id,
@@ -276,24 +309,15 @@ pub async fn edit(
     if content.is_empty() || content.chars().count() > 10_000 { return Err(AppError::BadRequest); }
     let row = sqlx::query(
         "UPDATE messages SET content=$1, edited_at=now() WHERE id=$2 AND sender_id=$3 AND deleted_at IS NULL \
-         RETURNING id, sender_id, content, created_at, edited_at, deleted_at, reply_to_message_id, conversation_id"
+         RETURNING conversation_id"
     ).bind(content).bind(message_id).bind(user_id).fetch_optional(&state.db).await
       .map_err(|e| { tracing::error!(error=%e, "message edit failed"); AppError::Internal })?
       .ok_or(AppError::BadRequest)?;
-    let message = MessageDto {
-        id: row.try_get("id").map_err(|_| AppError::Internal)?,
-        sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
-        content: row.try_get("content").map_err(|_| AppError::Internal)?,
-        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
-        edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
-        deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
-        reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
-        reply_to_author: None,
-        reply_to_content: None,
-    };
     let conversation_id: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
-    let recipients = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1 AND user_id<>$2")
-        .bind(conversation_id).bind(user_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let message = fetch_message(&state.db, message_id).await?;
+    let members = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1")
+        .bind(conversation_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { members.into_iter().filter(|id| *id != user_id).collect() };
     for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.updated" }); }
     Ok(Json(message))
 }
@@ -306,24 +330,33 @@ pub async fn delete(
     let user_id = authenticated_user(&state, &headers).await?;
     let row = sqlx::query(
         "UPDATE messages SET deleted_at=now(), content='Сообщение удалено' WHERE id=$1 AND sender_id=$2 AND deleted_at IS NULL \
-         RETURNING id, sender_id, content, created_at, edited_at, deleted_at, reply_to_message_id, conversation_id"
+         RETURNING conversation_id"
     ).bind(message_id).bind(user_id).fetch_optional(&state.db).await
       .map_err(|e| { tracing::error!(error=%e, "message delete failed"); AppError::Internal })?
       .ok_or(AppError::BadRequest)?;
-    let message = MessageDto {
-        id: row.try_get("id").map_err(|_| AppError::Internal)?,
-        sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
-        content: row.try_get("content").map_err(|_| AppError::Internal)?,
-        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
-        edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
-        deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
-        reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
-        reply_to_author: None,
-        reply_to_content: None,
-    };
     let conversation_id: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
-    let recipients = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1 AND user_id<>$2")
-        .bind(conversation_id).bind(user_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let message = fetch_message(&state.db, message_id).await?;
+    let members = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1")
+        .bind(conversation_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { members.into_iter().filter(|id| *id != user_id).collect() };
     for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.deleted" }); }
     Ok(Json(message))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fanout_to_self;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    #[test]
+    fn self_fanout_is_opt_in_via_header() {
+        let mut headers = HeaderMap::new();
+        assert!(!fanout_to_self(&headers));
+        headers.insert("x-opencord-fanout", HeaderValue::from_static("self"));
+        assert!(fanout_to_self(&headers));
+        headers.insert("x-opencord-fanout", HeaderValue::from_static("SELF"));
+        assert!(fanout_to_self(&headers));
+        headers.insert("x-opencord-fanout", HeaderValue::from_static("all"));
+        assert!(!fanout_to_self(&headers));
+    }
 }

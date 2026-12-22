@@ -79,6 +79,44 @@ fn encoded_filename(filename: &str) -> String {
     encoded
 }
 
+/// Detects common image formats by their real signature (magic bytes).
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        None
+    }
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}').trim_start().to_ascii_lowercase();
+    text.starts_with("<svg")
+        || (text.starts_with("<?xml") && text.contains("<svg"))
+}
+
+/// A client-declared image MIME type must agree with the file signature.
+/// Other application/file types keep the existing behavior; they are always
+/// served with `Content-Disposition: attachment` and `nosniff`.
+fn declared_mime_matches_content(mime_type: &str, head: &[u8]) -> bool {
+    let base = mime_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    match base.as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" => {
+            sniff_image_mime(head) == Some(base.as_str())
+        }
+        "image/svg+xml" => looks_like_svg(head),
+        _ => true,
+    }
+}
+
 pub async fn upload(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -144,6 +182,8 @@ pub async fn upload(
 
     let mut stream = body.into_data_stream();
     let mut total_size = 0_u64;
+    // Keep the first bytes for signature validation after the body is stored.
+    let mut head: Vec<u8> = Vec::with_capacity(64);
     while let Some(chunk) = stream.next().await {
         let chunk: Bytes = match chunk {
             Ok(chunk) => chunk,
@@ -159,6 +199,10 @@ pub async fn upload(
             let _ = fs::remove_file(&temp_path).await;
             return Err(AppError::PayloadTooLarge);
         }
+        if head.len() < 64 {
+            let take = (64 - head.len()).min(chunk.len());
+            head.extend_from_slice(&chunk[..take]);
+        }
         if let Err(error) = file.write_all(&chunk).await {
             drop(file);
             let _ = fs::remove_file(&temp_path).await;
@@ -168,6 +212,12 @@ pub async fn upload(
     }
 
     if total_size == 0 {
+        drop(file);
+        let _ = fs::remove_file(&temp_path).await;
+        return Err(AppError::BadRequest);
+    }
+
+    if !declared_mime_matches_content(&mime_type, &head) {
         drop(file);
         let _ = fs::remove_file(&temp_path).await;
         return Err(AppError::BadRequest);
@@ -435,5 +485,20 @@ mod tests {
     fn download_filename_is_utf8_percent_encoded() {
         assert_eq!(encoded_filename("hello world.txt"), "hello%20world.txt");
         assert_eq!(encoded_filename("файл.txt"), "%D1%84%D0%B0%D0%B9%D0%BB.txt");
+    }
+
+    #[test]
+    fn image_upload_mime_must_match_magic_bytes() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+        assert!(declared_mime_matches_content("image/png", &png));
+        assert!(declared_mime_matches_content("image/jpeg; charset=binary", &jpeg));
+        assert!(!declared_mime_matches_content("image/png", &jpeg));
+        assert!(!declared_mime_matches_content("image/jpeg", b"<html><script>alert(1)</script>"));
+        assert!(!declared_mime_matches_content("image/svg+xml", b"<html><script>alert(1)</script>"));
+        assert!(declared_mime_matches_content("image/svg+xml", b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"));
+        // Non-image files keep the existing generic-upload behavior.
+        assert!(declared_mime_matches_content("application/pdf", b"%PDF-1.7"));
+        assert!(declared_mime_matches_content("application/octet-stream", b"anything"));
     }
 }

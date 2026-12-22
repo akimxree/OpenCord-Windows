@@ -19,7 +19,15 @@ export function AudioVideoSettings(p: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number>(0);
-  const stopPreview = () => { streamRef.current?.getTracks().forEach(t => t.stop()); streamRef.current = null; cancelAnimationFrame(rafRef.current); if (videoRef.current) videoRef.current.srcObject = null; setMicLevel(0); };
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const stopPreview = () => {
+    streamRef.current?.getTracks().forEach(t => t.stop());
+    streamRef.current = null;
+    cancelAnimationFrame(rafRef.current);
+    if (videoRef.current) videoRef.current.srcObject = null;
+    if (audioContextRef.current) { const ctx = audioContextRef.current; audioContextRef.current = null; void ctx.close().catch(() => undefined); }
+    setMicLevel(0);
+  };
   const startPreview = async () => {
     stopPreview(); setPreviewError('');
     try {
@@ -29,11 +37,15 @@ export function AudioVideoSettings(p: Props) {
       const AudioContextCtor = window.AudioContext;
       if (AudioContextCtor) {
         const ctx = new AudioContextCtor(); const analyser = ctx.createAnalyser(); analyser.fftSize = 256;
+        audioContextRef.current = ctx;
         ctx.createMediaStreamSource(stream).connect(analyser); const data = new Uint8Array(analyser.frequencyBinCount);
         const tick = () => { analyser.getByteTimeDomainData(data); let sum = 0; for (const n of data) sum += (n - 128) ** 2; setMicLevel(Math.min(100, Math.sqrt(sum / data.length) * 2.2)); rafRef.current = requestAnimationFrame(tick); };
-        tick(); stream.getTracks().forEach(t => t.addEventListener('ended', () => { void ctx.close(); }, { once: true }));
+        tick(); stream.getTracks().forEach(t => t.addEventListener('ended', () => {
+          if (audioContextRef.current === ctx) audioContextRef.current = null;
+          void ctx.close().catch(() => undefined);
+        }, { once: true }));
       }
-    } catch (e) { setPreviewError(e instanceof Error ? e.message : 'Не удалось получить доступ к устройствам.'); }
+    } catch (e) { stopPreview(); setPreviewError(e instanceof Error ? e.message : 'Не удалось получить доступ к устройствам.'); }
   };
   useEffect(() => { void p.onRefresh(); return stopPreview; }, []);
   const options = (items: Device[], fallback: string) => items.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `${fallback} ${i + 1}`}</option>);

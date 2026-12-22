@@ -320,3 +320,16 @@
 - **Проверка:** tsc и `npm run build` — успешно; WebRTC-стенд на двух `RTCPeerConnection` (headless Edge, fake-микрофон) — **PASS**: оба аудиопотока доставлены (inbound bytes > 0), у микрофона `streams.length=1`, у системного звука `0`, трек `muted=false`, `AudioContext.state=running`, отдельный `<audio>` играет; результат `docs/webrtc-screen-audio-smoke.json`, стенд `scripts/tests/webrtc-screen-audio.html`. Пересобраны Rust-тесты и `tauri build --no-bundle` (см. `docs/PACKAGE-2.0-STAGE1.1.md`).
 - **VPS (только чтение):** контейнеры OpenCord запущены и healthy, `/health/ready` → ready, образ `opencord-backend:16.1-candidate`, ошибок в последних 200 строках логов backend нет. Изменений на VPS не выполнялось; серверная часть для исправления не менялась.
 - **Остаётся проверить вживую:** захват системного звука реальным WebView2-пикером на двух машинах и слышимость в динамиках; при отсутствии системного звука в пикере — отдельный fallback WASAPI loopback в Rust.
+
+## 13. Пакет 1.2 — P1-исправления после аудита
+
+Подробности и результаты выкладки — в [PACKAGE-2.0-STAGE1.2.md](PACKAGE-2.0-STAGE1.2.md).
+
+- **D2 исправлен:** серверный `MESSAGE_SELECT` (`fetch_message`) возвращает reply-поля в `send`/`edit`/`delete`; клиентский `refreshHistory` больше не теряет `replyToAuthor`/`replyToContent`.
+- **D7 исправлен:** сервер сверяет заявленный image-MIME с magic bytes (PNG/JPEG/GIF/WebP/BMP) и проверяет начало SVG; несоответствие → 400 без файла и записи в БД. Не-image типы по-прежнему отдаются как `attachment` + `nosniff`.
+- **D6 исправлен:** начальная загрузка и live-события помечают read только при `visibilityState === 'visible' && document.hasFocus()`; при возврате фокуса/видимости непрочитанные входящие добираются через `readReportedRef`.
+- **D10 исправлен (совместимо):** self-fan-out `message.created/updated/deleted` включается заголовком `x-opencord-fanout: self`, который шлёт новый Tauri-хост; старые клиенты сохраняют прежнее поведение. Клиент дедуплицирует сообщение, если WS-событие пришло раньше ответа `messages_send`.
+- **D14 исправлен:** AudioContext настроек закрывается в `stopPreview`, при ошибке `startPreview` и по `ended` (идемпотентно); добавлен `audioContextRef`.
+- **Проверки:** `tsc --noEmit` — 0 ошибок, `npm run build` — успешно, `server` — `cargo check` OK и 8 passed (6 unit + 2 main), `src-tauri` — `cargo check` OK и 8 passed. Новые тесты: `image_upload_mime_matches_magic_bytes`, `self_fanout_is_opt_in_via_header`.
+- **VPS:** перед выкладкой выполнен `backup.sh` → `/opt/opencord/backups/20261222T203132Z`; затегирован откат-образ `opencord-backend:pre-p1-20261222` (sha256 `81fdc4dced0b…`). Первая попытка выкладки выявила отсутствие в VPS-каталоге миграции `20261222180000` (в БД она уже была применена) → `VersionMissing`/502 → немедленный откат на pre-p1 восстановил health 200. Checksum `up`-файла совпал с production `_sqlx_migrations`; недостающие up/down-файлы миграции добавлены в `/opt/opencord/app/server/migrations/` (схема не менялась), `messages.rs`/`attachments.rs` обновлены, образ пересобран и выложен: контейнер healthy, `/health/ready` = ready, новый образ `sha256:14831b1c4180…`, откат-образ сохранён.
+- **Остаётся:** D5 (idempotency), D8, D12–D13, D16, локализация, локальная БД/P2P/E2EE и остальные этапы 2–10.

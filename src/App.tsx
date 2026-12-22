@@ -113,6 +113,7 @@ export default function App() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageIdsRef = useRef<Set<string>>(new Set());
+  const readReportedRef = useRef<Set<string>>(new Set());
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence });
@@ -165,6 +166,7 @@ export default function App() {
       setPeer(null);
       setConversationId(null);
       messageIdsRef.current.clear();
+      readReportedRef.current.clear();
       return;
     }
     let active = true;
@@ -191,8 +193,12 @@ export default function App() {
             setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
           } catch { /* Older servers may not expose message actions yet. */ }
         }));
+        const focused = document.visibilityState === 'visible' && document.hasFocus();
         void Promise.all(mapped.filter((message) => !message.mine).map(async (message) => {
-          try { await invoke('messages_mark_delivered', { messageId: message.id }); await invoke('messages_mark_read', { messageId: message.id }); } catch { /* Receipt updates retry on the next live event/history refresh. */ }
+          try {
+            await invoke('messages_mark_delivered', { messageId: message.id });
+            if (focused) { await invoke('messages_mark_read', { messageId: message.id }); readReportedRef.current.add(message.id); }
+          } catch { /* Receipt updates retry on focus or history refresh. */ }
         }));
         setAttachmentsByMessage({});
         setAttachmentPreviews({});
@@ -229,6 +235,7 @@ export default function App() {
             id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
             mine: item.senderId === authUser.id, createdAt: item.createdAt,
             editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
             reactions: byId.get(item.id)?.reactions ?? [], receipts: byId.get(item.id)?.receipts ?? [],
           });
           return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -292,7 +299,9 @@ export default function App() {
         }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
         if (payload.message.senderId !== authUser.id) {
           void invoke('messages_mark_delivered', { messageId: payload.message.id }).then(() => {
-            if (document.visibilityState === 'visible' && document.hasFocus()) return invoke('messages_mark_read', { messageId: payload.message.id });
+            if (document.visibilityState === 'visible' && document.hasFocus()) {
+              return invoke('messages_mark_read', { messageId: payload.message.id }).then(() => { readReportedRef.current.add(payload.message.id); });
+            }
             return undefined;
           }).catch(() => {});
         }
@@ -356,6 +365,26 @@ export default function App() {
   useEffect(() => {
     if (messages.length) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages.length, callChatOpen]);
+
+  // A message is "read" only while the window is visible and focused. Pending
+  // incoming messages are acknowledged when the user returns to the window.
+  useEffect(() => {
+    if (!authUser) return;
+    const flushRead = () => {
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      for (const message of messages) {
+        if (message.mine || message.deletedAt || readReportedRef.current.has(message.id)) continue;
+        readReportedRef.current.add(message.id);
+        void invoke('messages_mark_read', { messageId: message.id }).catch(() => { readReportedRef.current.delete(message.id); });
+      }
+    };
+    window.addEventListener('focus', flushRead);
+    document.addEventListener('visibilitychange', flushRead);
+    return () => {
+      window.removeEventListener('focus', flushRead);
+      document.removeEventListener('visibilitychange', flushRead);
+    };
+  }, [messages, authUser?.id]);
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -424,7 +453,7 @@ export default function App() {
     try {
       const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyTarget?.id ?? null });
       messageIdsRef.current.add(sent.id);
-      setMessages((items) => [...items, {
+      setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
         id: sent.id,
         text: sent.content,
         time: formatMessageTime(sent.createdAt),

@@ -259,7 +259,7 @@ async fn messages_edit(message_id: String, content: String) -> Result<MessageDto
     if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
     let token = read_session_token()?;
     let response = reqwest::Client::new().put(format!("{api_base}/messages/{message_id}"))
-        .bearer_auth(token).json(&EditMessageBody { content }).send().await
+        .bearer_auth(token).header("x-opencord-fanout", "self").json(&EditMessageBody { content }).send().await
         .map_err(|_| "Не удалось изменить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректный ответ после редактирования.".into())
@@ -270,7 +270,7 @@ async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
     let response = reqwest::Client::new().delete(format!("{api_base}/messages/{message_id}"))
-        .bearer_auth(token).send().await
+        .bearer_auth(token).header("x-opencord-fanout", "self").send().await
         .map_err(|_| "Не удалось удалить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректный ответ после удаления.".into())
@@ -287,6 +287,7 @@ async fn messages_send(conversation_id: String, content: String, reply_to_messag
     let response = reqwest::Client::new()
         .post(format!("{api_base}/messages"))
         .bearer_auth(token)
+        .header("x-opencord-fanout", "self")
         .json(&SendMessageBody { conversation_id: &conversation_id, content, reply_to_message_id: reply_to_message_id.as_deref() })
         .send().await
         .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
