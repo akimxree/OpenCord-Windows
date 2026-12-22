@@ -1,0 +1,55 @@
+use axum::{extract::State, http::{header::AUTHORIZATION, HeaderMap, StatusCode}, Json};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+
+use crate::{auth::{generate_session_token, hash_session_token, verify_password}, error::AppError, state::AppState};
+
+const SESSION_DAYS: i64 = 30;
+
+#[derive(Deserialize)]
+pub struct LoginRequest { pub username: String, pub password: String }
+#[derive(Serialize)]
+pub struct UserDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String }
+#[derive(Serialize)]
+pub struct LoginResponse { pub token: String, pub expires_at: String, pub user: UserDto }
+
+fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
+    let value = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()).ok_or(AppError::Unauthorized)?;
+    value.strip_prefix("Bearer ").filter(|v| !v.is_empty()).ok_or(AppError::Unauthorized)
+}
+
+pub async fn login(State(state): State<AppState>, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
+    if input.username.trim().is_empty() || input.password.is_empty() || input.username.len() > 64 || input.password.len() > 1024 { return Err(AppError::BadRequest); }
+    let row = sqlx::query("SELECT id, username, display_name, password_hash, status_preference AS status FROM users WHERE lower(username) = lower($1)")
+        .bind(input.username.trim()).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "login query failed"); AppError::Internal })?;
+    let Some(row) = row else { return Err(AppError::Unauthorized); };
+    let password_hash: String = row.try_get("password_hash").map_err(|_| AppError::Internal)?;
+    if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
+
+    let token = generate_session_token();
+    let token_hash = hash_session_token(&token);
+    let session_id = Uuid::new_v4();
+    let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("INSERT INTO sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, now() + make_interval(days => $4)) RETURNING expires_at")
+        .bind(session_id).bind(row.try_get::<Uuid, _>("id").map_err(|_| AppError::Internal)?).bind(token_hash).bind(SESSION_DAYS as i32)
+        .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
+    let user = UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? };
+    Ok(Json(LoginResponse { token, expires_at: expires_at.to_rfc3339(), user }))
+}
+
+pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserDto>, AppError> {
+    let token_hash = hash_session_token(bearer(&headers)?);
+    let row = sqlx::query("SELECT u.id, u.username, u.display_name, u.status_preference AS status FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()")
+        .bind(token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
+        .ok_or(AppError::Unauthorized)?;
+    Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? }))
+}
+
+pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {
+    let token_hash = hash_session_token(bearer(&headers)?);
+    let revoked = super::presence::revoke_session(&state, &token_hash)
+        .await
+        .map_err(|error| { tracing::error!(error = %error, "session revocation failed"); AppError::Internal })?;
+    if !revoked { return Err(AppError::Unauthorized); }
+    Ok(StatusCode::NO_CONTENT)
+}

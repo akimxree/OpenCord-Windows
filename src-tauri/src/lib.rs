@@ -1,0 +1,774 @@
+use keyring::Entry;
+use serde::{Deserialize, Serialize};
+use futures_util::{SinkExt, StreamExt};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::Emitter;
+use tokio::sync::watch;
+use tokio_tungstenite::tungstenite::{
+    client::IntoClientRequest,
+    http::header::{AUTHORIZATION, HeaderValue},
+};
+
+const DEFAULT_API_BASE: &str = "https://akimx.duckdns.org";
+
+/// Reads the API endpoint from the process environment so one build can target
+/// local development or a remote installation.
+fn validate_api_base(raw: &str, require_https: bool) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/').to_string();
+    let parsed = reqwest::Url::parse(&trimmed)
+        .map_err(|_| "OPENCORD_API_BASE must be a valid absolute URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "" && parsed.path() != "/")
+    {
+        return Err("OPENCORD_API_BASE must be an http:// or https:// origin without credentials, path, query, or fragment.".to_string());
+    }
+    if require_https
+        && parsed.scheme() != "https"
+        && parsed.host_str() != Some("127.0.0.1")
+        && parsed.host_str() != Some("localhost")
+    {
+        return Err("Release builds require HTTPS for non-local OpenCord servers.".to_string());
+    }
+    Ok(trimmed)
+}
+
+fn api_base() -> Result<String, String> {
+    let raw = std::env::var("OPENCORD_API_BASE")
+        .unwrap_or_else(|_| DEFAULT_API_BASE.to_string());
+    validate_api_base(&raw, !cfg!(debug_assertions))
+}
+const KEYRING_SERVICE: &str = "com.opencord.desktop";
+const KEYRING_USER: &str = "session-token";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UserDto {
+    id: String,
+    username: String,
+    #[serde(alias = "display_name")]
+    display_name: String,
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct LoginResponse {
+    token: String,
+    user: UserDto,
+}
+
+fn token_entry() -> Result<Entry, String> {
+    Entry::new(KEYRING_SERVICE, KEYRING_USER)
+        .map_err(|error| format!("Windows Credential Manager: {error}"))
+}
+
+#[tauri::command]
+async fn auth_login(username: String, password: String) -> Result<UserDto, String> {
+    let api_base = api_base()?;
+    let client = reqwest::Client::new();
+    let response = client
+        .post(format!("{api_base}/auth/login"))
+        .json(&serde_json::json!({ "username": username, "password": password }))
+        .send()
+        .await
+        .map_err(|_| "Не удалось подключиться к серверу OpenCord.".to_string())?;
+
+    if !response.status().is_success() {
+        return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            "Неверный логин или пароль.".to_string()
+        } else {
+            format!("Сервер вернул ошибку: HTTP {}", response.status())
+        });
+    }
+
+    let login: LoginResponse = response
+        .json()
+        .await
+        .map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+
+    token_entry()?
+        .set_password(&login.token)
+        .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
+
+    Ok(login.user)
+}
+
+#[tauri::command]
+async fn auth_restore() -> Result<Option<UserDto>, String> {
+    let api_base = api_base()?;
+    let entry = token_entry()?;
+    let token = match entry.get_password() {
+        Ok(token) => token,
+        Err(keyring::Error::NoEntry) => return Ok(None),
+        Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
+    };
+
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/auth/me"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| "Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string())?;
+
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let _ = entry.delete_credential();
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!("Сервер вернул ошибку: HTTP {}", response.status()));
+    }
+
+    response
+        .json::<UserDto>()
+        .await
+        .map(Some)
+        .map_err(|_| "Сервер вернул некорректный профиль.".to_string())
+}
+
+#[tauri::command]
+async fn auth_logout() -> Result<(), String> {
+    let api_base = api_base()?;
+    let entry = token_entry()?;
+    let token = match entry.get_password() {
+        Ok(token) => token,
+        Err(keyring::Error::NoEntry) => return Ok(()),
+        Err(error) => return Err(format!("Не удалось прочитать сессию: {error}")),
+    };
+
+    let response = reqwest::Client::new()
+        .post(format!("{api_base}/auth/logout"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|_| "Не удалось связаться с сервером для завершения сессии.".to_string())?;
+
+    if !response.status().is_success() && response.status() != reqwest::StatusCode::UNAUTHORIZED {
+        return Err(format!("Не удалось завершить сессию: HTTP {}", response.status()));
+    }
+
+    entry.delete_credential()
+        .map_err(|error| format!("Сессия завершена на сервере, но не удалось удалить локальный токен: {error}"))?;
+    Ok(())
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageDto {
+    id: String,
+    #[serde(alias = "sender_id")]
+    sender_id: String,
+    content: String,
+    #[serde(alias = "created_at")]
+    created_at: String,
+    #[serde(default)]
+    edited_at: Option<String>,
+    #[serde(default)]
+    deleted_at: Option<String>,
+    #[serde(default)]
+    reply_to_message_id: Option<String>,
+    #[serde(default)]
+    reply_to_author: Option<String>,
+    #[serde(default)]
+    reply_to_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerDto {
+    id: String,
+    username: String,
+    #[serde(alias = "display_name")]
+    display_name: String,
+    status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectConversationDto {
+    #[serde(alias = "conversation_id")]
+    conversation_id: String,
+    peer: PeerDto,
+    messages: Vec<MessageDto>,
+}
+
+fn read_session_token() -> Result<String, String> {
+    token_entry()?.get_password()
+        .map_err(|error| format!("Не удалось прочитать сохранённую сессию: {error}"))
+}
+
+fn api_error(status: reqwest::StatusCode) -> String {
+    match status {
+        reqwest::StatusCode::UNAUTHORIZED => "Сессия истекла. Войдите в OpenCord снова.".to_string(),
+        reqwest::StatusCode::FORBIDDEN => "У вас нет доступа к этой переписке.".to_string(),
+        _ => format!("Сервер OpenCord вернул ошибку HTTP {status}."),
+    }
+}
+
+#[tauri::command]
+async fn messages_direct() -> Result<DirectConversationDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/messages/direct"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())
+}
+
+#[tauri::command]
+async fn messages_history() -> Result<Vec<MessageDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/messages?limit=100"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось обновить историю сообщений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректную историю сообщений.".to_string())
+}
+
+#[derive(Serialize)]
+struct SendMessageBody<'a> {
+    conversation_id: &'a str,
+    content: &'a str,
+    reply_to_message_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct EditMessageBody<'a> { content: &'a str }
+
+#[tauri::command]
+async fn messages_edit(message_id: String, content: String) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
+    let token = read_session_token()?;
+    let response = reqwest::Client::new().put(format!("{api_base}/messages/{message_id}"))
+        .bearer_auth(token).json(&EditMessageBody { content }).send().await
+        .map_err(|_| "Не удалось изменить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ после редактирования.".into())
+}
+
+#[tauri::command]
+async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new().delete(format!("{api_base}/messages/{message_id}"))
+        .bearer_auth(token).send().await
+        .map_err(|_| "Не удалось удалить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ после удаления.".into())
+}
+
+#[tauri::command]
+async fn messages_send(conversation_id: String, content: String, reply_to_message_id: Option<String>) -> Result<MessageDto, String> {
+    let api_base = api_base()?;
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 10_000 {
+        return Err("Сообщение должно содержать от 1 до 10 000 символов.".to_string());
+    }
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .post(format!("{api_base}/messages"))
+        .bearer_auth(token)
+        .json(&SendMessageBody { conversation_id: &conversation_id, content, reply_to_message_id: reply_to_message_id.as_deref() })
+        .send().await
+        .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())
+}
+
+
+
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentDto {
+    id: String,
+    message_id: String,
+    original_filename: String,
+    mime_type: String,
+    size_bytes: i64,
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct AttachmentUploadResponse {
+    message: MessageDto,
+    attachment: AttachmentDto,
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReactionDto {
+    user_id: String,
+    emoji: String,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceiptDto {
+    recipient_id: String,
+    delivered_at: Option<String>,
+    read_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ReactionBody<'a> { emoji: &'a str }
+
+async fn message_action_request<T: serde::de::DeserializeOwned>(
+    method: reqwest::Method,
+    path: String,
+    body: Option<serde_json::Value>,
+) -> Result<T, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let client = reqwest::Client::new();
+    let mut request = client.request(method, format!("{api_base}{path}")).bearer_auth(token);
+    if let Some(body) = body { request = request.json(&body); }
+    let response = request.send().await.map_err(|_| "Не удалось связаться с сервером сообщений.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())
+}
+
+#[tauri::command]
+async fn messages_reactions(message_id: String) -> Result<Vec<ReactionDto>, String> {
+    message_action_request(reqwest::Method::GET, format!("/messages/{message_id}/reactions"), None).await
+}
+
+#[tauri::command]
+async fn messages_reaction_add(message_id: String, emoji: String) -> Result<ReactionDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/reactions"), Some(serde_json::json!({"emoji": emoji}))).await
+}
+
+#[tauri::command]
+async fn messages_reaction_remove(message_id: String, emoji: String) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new().delete(format!("{api_base}/messages/{message_id}/reactions"))
+        .bearer_auth(token).json(&ReactionBody { emoji: &emoji }).send().await
+        .map_err(|_| "Не удалось удалить реакцию. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn messages_receipts(message_id: String) -> Result<Vec<ReceiptDto>, String> {
+    message_action_request(reqwest::Method::GET, format!("/messages/{message_id}/receipts"), None).await
+}
+
+#[tauri::command]
+async fn messages_mark_delivered(message_id: String) -> Result<ReceiptDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/delivered"), None).await
+}
+
+#[tauri::command]
+async fn messages_mark_read(message_id: String) -> Result<ReceiptDto, String> {
+    message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/read"), None).await
+}
+
+#[tauri::command]
+async fn attachments_list(message_id: String) -> Result<Vec<AttachmentDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/attachments"))
+        .query(&[("message_id", message_id)])
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось получить список вложений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректный список вложений.".to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentUploadResult {
+    message: MessageDto,
+    attachment: AttachmentDto,
+}
+
+#[tauri::command]
+async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> Result<Option<AttachmentUploadResult>, String> {
+    let api_base = api_base()?;
+    let Some(path) = rfd::FileDialog::new().set_title("Выберите файл для OpenCord").pick_file() else {
+        return Ok(None);
+    };
+    let metadata = tokio::fs::metadata(&path).await
+        .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
+    if metadata.len() == 0 {
+        return Err("Пустые файлы нельзя отправлять.".to_string());
+    }
+    if metadata.len() > MAX_FILE_SIZE {
+        return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string());
+    }
+    let filename = path.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| "Не удалось определить имя файла.".to_string())?.to_string();
+    let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    let file_bytes = tokio::fs::read(&path).await
+        .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let total = file_bytes.len();
+    let chunk_size = 64 * 1024;
+    let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
+        if offset >= data.len() {
+            return None;
+        }
+        let end = (offset + chunk_size).min(data.len());
+        let next = offset + chunk_size;
+        let percent = ((end * 100) / total) as u8;
+        let _ = app_handle.emit("attachment-upload-progress", percent);
+        let chunk = bytes::Bytes::copy_from_slice(&data[offset..end]);
+        Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
+    });
+    let body = reqwest::Body::wrap_stream(chunks);
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .post(format!("{api_base}/attachments"))
+        .query(&[("conversation_id", conversation_id), ("filename", filename)])
+        .bearer_auth(token)
+        .header(reqwest::header::CONTENT_TYPE, mime_type)
+        .header(reqwest::header::CONTENT_LENGTH, total)
+        .body(body)
+        .send().await
+        .map_err(|_| "Не удалось загрузить файл. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        if response.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string());
+        }
+        return Err(api_error(response.status()));
+    }
+    let uploaded: AttachmentUploadResponse = response.json().await
+        .map_err(|_| "Сервер вернул некорректный ответ при загрузке.".to_string())?;
+    let _ = app.emit("attachment-upload-progress", 100u8);
+    Ok(Some(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment }))
+}
+
+#[tauri::command]
+async fn attachments_preview(attachment_id: String, mime_type: String) -> Result<String, String> {
+    let api_base = api_base()?;
+    use base64::Engine;
+    const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
+    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/")) {
+        return Err("Предпросмотр доступен только для изображений и видео.".to_string());
+    }
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/attachments/{attachment_id}"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось загрузить предпросмотр.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    if response.content_length().unwrap_or(PREVIEW_LIMIT + 1) > PREVIEW_LIMIT {
+        return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
+    }
+    let bytes = response.bytes().await
+        .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
+    if bytes.len() as u64 > PREVIEW_LIMIT {
+        return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
+    }
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    Ok(format!("data:{mime_type};base64,{encoded}"))
+}
+
+#[tauri::command]
+async fn attachments_download(attachment_id: String, filename: String) -> Result<bool, String> {
+    let api_base = api_base()?;
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Сохранить вложение")
+        .set_file_name(&filename)
+        .save_file() else {
+            return Ok(false);
+        };
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/attachments/{attachment_id}"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось скачать файл. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    let bytes = response.bytes().await
+        .map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+    tokio::fs::write(&path, &bytes).await
+        .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+    Ok(true)
+}
+
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CallSignalRequest<'a> {
+    call_id: &'a str,
+    conversation_id: &'a str,
+    target_user_id: &'a str,
+    signal_type: &'a str,
+    payload: &'a serde_json::Value,
+}
+
+#[tauri::command]
+async fn call_signal(
+    call_id: String,
+    conversation_id: String,
+    target_user_id: String,
+    signal_type: String,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .post(format!("{api_base}/calls/signal"))
+        .bearer_auth(token)
+        .json(&CallSignalRequest {
+            call_id: &call_id,
+            conversation_id: &conversation_id,
+            target_user_id: &target_user_id,
+            signal_type: &signal_type,
+            payload: &payload,
+        })
+        .send().await
+        .map_err(|_| "Не удалось отправить сигнал звонка. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    Ok(())
+}
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PresenceSnapshotDto {
+    user_id: String,
+    status: String,
+}
+
+#[tauri::command]
+async fn presence_list() -> Result<Vec<PresenceSnapshotDto>, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/presence"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| "Не удалось восстановить статусы контактов.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректный список статусов.".to_string())
+}
+
+#[tauri::command]
+async fn presence_set(status: String) -> Result<serde_json::Value, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new().put(format!("{api_base}/presence")).bearer_auth(token)
+        .json(&serde_json::json!({"status": status})).send().await
+        .map_err(|_| "Не удалось обновить статус на сервере.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный статус.".to_string())
+}
+
+#[tauri::command]
+async fn call_ice_config() -> Result<serde_json::Value, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = reqwest::Client::new()
+        .get(format!("{api_base}/calls/ice-config"))
+        .bearer_auth(token)
+        .send().await
+        .map_err(|_| "Не удалось получить сетевую конфигурацию звонка.".to_string())?;
+    if !response.status().is_success() {
+        return Err(api_error(response.status()));
+    }
+    response.json().await
+        .map_err(|_| "Сервер вернул некорректную ICE-конфигурацию.".to_string())
+}
+
+#[derive(Default)]
+struct WsManager {
+    stop: Mutex<Option<watch::Sender<bool>>>,
+}
+
+#[tauri::command]
+async fn ws_start(app: tauri::AppHandle, manager: tauri::State<'_, WsManager>) -> Result<(), String> {
+    let token = read_session_token()?;
+    let api_base = api_base()?;
+    eprintln!("DEBUG: API base = {api_base}");
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    {
+        eprintln!("DEBUG: ws_start command invoked");
+        let mut current = manager.stop.lock().map_err(|_| "WebSocket manager is unavailable".to_string())?;
+        if let Some(previous) = current.replace(stop_tx) {
+            let _ = previous.send(true);
+        }
+    }
+
+    tauri::async_runtime::spawn(websocket_loop(app, token, api_base, stop_rx));
+    Ok(())
+}
+
+#[tauri::command]
+async fn ws_stop(manager: tauri::State<'_, WsManager>) -> Result<(), String> {
+    let previous = manager.stop.lock()
+        .map_err(|_| "WebSocket manager is unavailable".to_string())?
+        .take();
+    if let Some(stop) = previous {
+        let _ = stop.send(true);
+    }
+    Ok(())
+}
+
+async fn websocket_loop(
+    app: tauri::AppHandle,
+    token: String,
+    api_base: String,
+    mut stop: watch::Receiver<bool>,
+) {
+    let ws_url = api_base.replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1) + "/ws";
+    let mut retry_seconds = 1u64;
+
+    loop {
+        if *stop.borrow() { break; }
+        let _ = app.emit("ws-status", "connecting");
+
+        let connection = async {
+            let mut request = ws_url.as_str().into_client_request()
+                .map_err(|error| error.to_string())?;
+            let value = HeaderValue::from_str(&format!("Bearer {token}"))
+                .map_err(|error| error.to_string())?;
+            request.headers_mut().insert(AUTHORIZATION, value);
+            tokio_tungstenite::connect_async(request)
+                .await
+                .map_err(|error| error.to_string())
+        }.await;
+
+        match connection {
+            Ok((socket, _)) => {
+                retry_seconds = 1;
+                let _ = app.emit("ws-status", "connected");
+                let (mut sink, mut stream) = socket.split();
+                loop {
+                    tokio::select! {
+                        changed = stop.changed() => {
+                            if changed.is_err() || *stop.borrow() {
+                                let _ = sink.close().await;
+                                let _ = app.emit("ws-status", "disconnected");
+                                return;
+                            }
+                        }
+                        incoming = stream.next() => {
+                            match incoming {
+                                Some(Ok(frame)) if frame.is_text() => {
+                                    if let Ok(text) = frame.into_text() {
+                                        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&text) {
+                                            if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
+                                                let _ = app.emit("call-event", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
+                                                let _ = app.emit("presence-updated", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()).is_some_and(|event| event.starts_with("message.reaction_") || event == "message.receipt_updated") {
+                                                let _ = app.emit("message-action-event", payload);
+                                            } else {
+                                                let _ = app.emit("message-created", payload);
+                                            }
+                                        }
+                                    }
+                                }
+                                Some(Ok(frame)) if frame.is_close() => break,
+                                Some(Ok(_)) => {}
+                                Some(Err(_)) | None => break,
+                            }
+                        }
+                    }
+                }
+                let _ = app.emit("ws-status", "disconnected");
+            }
+            Err(error) => {
+                eprintln!("WebSocket connection failed: {error}");
+                let _ = app.emit("ws-status", "disconnected");
+            }
+        }
+
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(retry_seconds)) => {}
+            changed = stop.changed() => {
+                if changed.is_err() || *stop.borrow() { break; }
+            }
+        }
+        retry_seconds = (retry_seconds * 2).min(15);
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(WsManager::default())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+
+#[cfg(test)]
+mod api_config_tests {
+    use super::validate_api_base;
+
+    #[test]
+    fn accepts_local_development_origin() {
+        assert_eq!(
+            validate_api_base(" http://127.0.0.1:3000/ ", false).unwrap(),
+            "http://127.0.0.1:3000"
+        );
+    }
+
+    #[test]
+    fn accepts_https_remote_origin() {
+        assert_eq!(
+            validate_api_base("https://chat.example.com/", true).unwrap(),
+            "https://chat.example.com"
+        );
+    }
+
+    #[test]
+    fn rejects_remote_http_in_release_mode() {
+        assert!(validate_api_base("http://chat.example.com", true).is_err());
+    }
+
+    #[test]
+    fn rejects_api_paths_and_credentials() {
+        assert!(validate_api_base("https://chat.example.com/api", false).is_err());
+        assert!(validate_api_base("https://user:pass@chat.example.com", false).is_err());
+    }
+}

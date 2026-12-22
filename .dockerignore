@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+dist
+target
+**/target
+data
+backups
+storage
+postgres_data
+pgdata

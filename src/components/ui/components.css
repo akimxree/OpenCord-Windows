@@ -1,0 +1,178 @@
+/* Shared presentation primitives — behavior and component APIs unchanged. */
+.oc-button,
+.oc-icon-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-weight: 650;
+  white-space: nowrap;
+  transition: color var(--duration-normal) var(--ease-emphasized),
+    background var(--duration-normal) var(--ease-emphasized),
+    border-color var(--duration-normal) var(--ease-emphasized),
+    box-shadow var(--duration-normal) var(--ease-emphasized),
+    transform var(--duration-fast) var(--ease-standard);
+}
+
+.oc-button { padding: 0 16px; }
+.oc-button--sm { height: 34px; padding: 0 12px; font-size: var(--font-size-sm); }
+.oc-button--md { height: 41px; font-size: var(--font-size-md); }
+.oc-button--lg { height: 48px; padding: 0 20px; font-size: var(--font-size-lg); }
+
+.oc-button--primary {
+  border-color: rgba(255,255,255,.14);
+  background: var(--gradient-accent);
+  color: #08080a;
+  box-shadow: 0 0 24px rgba(255,0,122,.22);
+}
+.oc-button--primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  box-shadow: 0 0 24px rgba(255,0,122,.32);
+}
+.oc-button--secondary {
+  border-color: var(--color-border);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+}
+.oc-button--secondary:hover:not(:disabled),
+.oc-button--ghost:hover:not(:disabled) {
+  border-color: rgba(0,210,255,.22);
+  background: rgba(0,210,255,.075);
+  color: #a9efff;
+}
+.oc-button--ghost { background: transparent; color: var(--color-text-secondary); }
+.oc-button--danger {
+  border-color: rgba(255,59,92,.28);
+  background: linear-gradient(115deg,#ff3b5c,#d91c65);
+  color: #fff;
+  box-shadow: 0 6px 20px rgba(255,59,92,.16);
+}
+.oc-button:disabled,
+.oc-icon-button:disabled { opacity: .45; cursor: not-allowed; }
+
+.oc-icon-button {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+}
+.oc-icon-button--sm { width: 31px; height: 31px; }
+.oc-icon-button--lg { width: 46px; height: 46px; }
+.oc-icon-button:hover:not(:disabled) {
+  border-color: rgba(0,210,255,.24);
+  background: rgba(0,210,255,.075);
+  color: #b5f2ff;
+  box-shadow: var(--shadow-glow-cyan);
+}
+
+.oc-spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: oc-spin .7s linear infinite;
+}
+@keyframes oc-spin { to { transform: rotate(360deg); } }
+
+.oc-avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  border: 1px solid rgba(255,255,255,.09);
+  border-radius: 50%;
+  background: linear-gradient(145deg,#332018,#171319 70%);
+  color: #ffb18a;
+  font-weight: 700;
+  user-select: none;
+}
+.oc-avatar > img,
+.oc-avatar > span:first-child { width: 100%; height: 100%; border-radius: inherit; }
+.oc-avatar > img { object-fit: cover; }
+.oc-avatar > span:first-child { display: grid; place-items: center; }
+.oc-avatar--xs { width: 24px; height: 24px; font-size: 9px; }
+.oc-avatar--sm { width: 32px; height: 32px; font-size: 11px; }
+.oc-avatar--md { width: 40px; height: 40px; font-size: 13px; }
+.oc-avatar--lg { width: 52px; height: 52px; font-size: 16px; }
+.oc-avatar--xl { width: 72px; height: 72px; font-size: 22px; }
+.oc-avatar__status {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  border: 2px solid var(--color-surface);
+}
+
+.oc-status {
+  display: inline-grid;
+  width: 9px;
+  height: 9px;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: var(--color-status-offline);
+}
+.oc-status > span { display: block; width: 100%; height: 100%; border-radius: inherit; }
+.oc-status--online { background: var(--color-status-online); box-shadow: 0 0 10px rgba(0,230,118,.38); }
+.oc-status--do-not-disturb { background: var(--color-status-dnd); }
+.oc-status--do-not-disturb > span { width: 6px; height: 2px; border-radius: 1px; background: #21070d; }
+.oc-status--playing { background: #00d2ff; box-shadow: 0 0 9px rgba(0,210,255,.32); }
+.oc-status--offline { background: var(--color-status-offline); }
+
+.oc-panel {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+}
+.oc-panel--padded { padding: var(--space-4); }
+.oc-panel--raised { background: var(--color-surface-elevated); box-shadow: var(--shadow-sm); }
+.oc-panel--subtle { background: rgba(16,17,20,.58); }
+
+.oc-tooltip-anchor { position: relative; display: inline-flex; }
+.oc-tooltip {
+  position: absolute;
+  z-index: 1000;
+  max-width: 240px;
+  padding: 7px 10px;
+  border: 1px solid var(--color-border-glass-highlight);
+  border-radius: var(--radius-sm);
+  background: #17171b;
+  box-shadow: var(--shadow-md);
+  color: var(--color-text-primary);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.oc-tooltip--top { bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%); }
+.oc-tooltip--bottom { top: calc(100% + 8px); left: 50%; transform: translateX(-50%); }
+.oc-tooltip--left { top: 50%; right: calc(100% + 8px); transform: translateY(-50%); }
+.oc-tooltip--right { top: 50%; left: calc(100% + 8px); transform: translateY(-50%); }
+
+.oc-divider { flex: none; background: var(--color-border); }
+.oc-divider--horizontal { width: 100%; height: 1px; }
+.oc-divider--vertical { width: 1px; align-self: stretch; }
+.oc-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
+.oc-field__label { color: var(--color-text-secondary); font-size: var(--font-size-sm); font-weight: 600; }
+.oc-input {
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 13px;
+  border-color: var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-glass-soft);
+  color: var(--color-text-primary);
+}
+.oc-input:focus { border-color: rgba(0,210,255,.52); box-shadow: var(--shadow-focus); }
+.oc-input:disabled { opacity: .5; }
+.oc-input--error { border-color: var(--color-status-dnd); }
+.oc-field__message { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.oc-field__message--error { color: var(--color-status-dnd); }

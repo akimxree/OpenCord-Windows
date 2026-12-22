@@ -1,0 +1,80 @@
+/* OpenCord — designer UI Kit tokens. Dense surfaces, no glassmorphism. */
+@font-face {
+  font-family: "Golos Text";
+  src: url("../assets/fonts/GolosText-Cyrillic.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Golos Text";
+  src: url("../assets/fonts/GolosText-Latin.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+:root {
+  color-scheme: dark;
+  /* UI Kit palette */
+  --color-background: #030304;
+  --color-surface: #101114;
+  --color-surface-elevated: #141519;
+  --color-surface-hover: #1b1d22;
+  --color-primary: #ff5e00;
+  --color-secondary: #ff007a;
+  --color-accent: #ff5e00;
+  --color-accent-secondary: #00d2ff;
+  --color-accent-green: #7cffcb;
+  --color-success: #00e676;
+  --color-danger: #ff3b5c;
+  --color-text-primary: #f1f1f4;
+  --color-text-secondary: #c0c1c9;
+  --color-text-muted: #9a9ca8;
+  --color-text-subtle: #70727d;
+  --color-border: #25262d;
+  --color-border-strong: #343640;
+  --color-interactive-hover: rgba(255,94,0,.09);
+  --color-interactive-pressed: rgba(255,0,122,.14);
+  --color-interactive-focus: rgba(0,210,255,.28);
+  --color-status-online: #00e676;
+  --color-status-dnd: #ff3b5c;
+  --color-status-offline: #70727d;
+  /* Compatibility aliases for existing components. These are solid surfaces. */
+  --color-surface-glass: #141519;
+  --color-surface-glass-strong: #101114;
+  --color-surface-glass-soft: #1b1d22;
+  --color-border-glass: #25262d;
+  --color-border-glass-highlight: #343640;
+  --ember: #ff5e00;
+  --ember-light: #ff8a45;
+  --ember-dark: #b93600;
+  /* Spacing: 4 / 8 / 12 / 16 / 24 / 32 */
+  --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px;
+  --space-5: 20px; --space-6: 24px; --space-8: 32px; --space-10: 40px; --space-12: 48px;
+  /* Shapes */
+  --radius-xs: 6px; --radius-sm: 10px; --radius-md: 12px;
+  --radius-lg: 16px; --radius-xl: 20px; --radius-2xl: 24px; --radius-full: 999px;
+  /* Typography */
+  --font-size-xs: 12px; --font-size-sm: 12px; --font-size-md: 14px;
+  --font-size-lg: 18px; --font-size-xl: 22px; --font-size-2xl: 28px; --font-size-3xl: 36px;
+  --font-family: "Golos Text", "Segoe UI", sans-serif;
+  /* Motion */
+  --duration-fast: 140ms; --duration-normal: 220ms; --duration-slow: 360ms;
+  --ease-standard: cubic-bezier(.2,0,0,1); --ease-emphasized: cubic-bezier(.22,1,.36,1);
+  /* Elevation */
+  --shadow-sm: 0 2px 8px rgba(0,0,0,.22);
+  --shadow-md: 0 12px 32px rgba(0,0,0,.32);
+  --shadow-focus: 0 0 0 2px rgba(0,210,255,.28);
+  --shadow-glow-primary: 0 0 24px rgba(255,0,122,.22);
+  --shadow-glow-cyan: 0 0 20px rgba(0,210,255,.12);
+  --shadow-glass: none;
+  /* Action gradient only. Panels remain opaque. */
+  --gradient-app: #030304;
+  --gradient-accent: linear-gradient(135deg,#ff5e00,#ff007a);
+  --gradient-accent-soft: linear-gradient(135deg,rgba(255,94,0,.12),rgba(255,0,122,.10));
+  --gradient-cyan: linear-gradient(115deg,#7cffcb,#00d2ff);
+  --gradient-glass: #141519;
+  --blur-glass-light: 0px; --blur-glass-medium: 0px; --blur-glass-heavy: 0px;
+}

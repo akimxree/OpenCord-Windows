@@ -1,0 +1,187 @@
+use axum::{
+    extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Query, State},
+    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use uuid::Uuid;
+use std::time::Duration;
+use tokio::time::Instant;
+
+use crate::{auth::hash_session_token, state::AppState};
+
+#[derive(Deserialize)]
+pub struct WsQuery { token: Option<String> }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IncomingEvent<'a> {
+    event: &'static str,
+    conversation_id: Uuid,
+    message: &'a crate::routes::messages::MessageDto,
+}
+
+fn extract_token(headers: &HeaderMap, query: &WsQuery) -> Option<String> {
+    headers.get(AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_owned)
+        .or_else(|| query.token.clone())
+        .filter(|v| !v.is_empty())
+}
+
+pub async fn connect(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Query(query): Query<WsQuery>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    tracing::info!("WebSocket handshake request received");
+    let Some(token) = extract_token(&headers, &query) else {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"unauthorized"}))).into_response();
+    };
+    let token_hash = hash_session_token(&token);
+    let session = match sqlx::query(
+        "SELECT id,user_id FROM sessions WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()"
+    ).bind(token_hash).fetch_optional(&state.db).await {
+        Ok(Some(row)) => row,
+        _ => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":"unauthorized"}))).into_response(),
+    };
+    let session_id: Uuid = match session.try_get("id") {
+        Ok(id) => id,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let user_id: Uuid = match session.try_get("user_id") {
+        Ok(id) => id,
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    tracing::info!(%user_id, %session_id, "WebSocket authentication successful");
+    ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, session_id)).into_response()
+}
+
+async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, session_id: Uuid) {
+    let connection_id = Uuid::new_v4();
+    match super::presence::socket_connected(&state, user_id, session_id, connection_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+        Err(error) => {
+            tracing::error!(%user_id, error = %error, "failed to register presence connection");
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    }
+
+    let mut events = state.message_events.subscribe();
+    let mut message_action_events = state.message_action_events.subscribe();
+    let mut call_events = state.call_events.subscribe();
+    let mut presence_events = state.presence_events.subscribe();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_pong = Instant::now();
+    loop {
+        tokio::select! {
+            _ = heartbeat.tick() => {
+                if last_pong.elapsed() > Duration::from_secs(70) {
+                    tracing::debug!(%user_id, %session_id, "WebSocket heartbeat timed out");
+                    break;
+                }
+                let session_active = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at>now())"
+                )
+                .bind(session_id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(false);
+                if !session_active {
+                    tracing::debug!(%user_id, %session_id, "WebSocket session was revoked or expired");
+                    break;
+                }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() { break; }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(payload))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() { break; }
+                    }
+                    Some(Ok(Message::Pong(_))) => { last_pong = Instant::now(); }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+            call_event = call_events.recv() => {
+                match call_event {
+                    Ok(event) if event.recipient_id == user_id => {
+                        let payload = serde_json::json!({
+                            "event": "call.signal",
+                            "callId": event.call_id,
+                            "conversationId": event.conversation_id,
+                            "fromUserId": event.from_user_id,
+                            "signalType": event.signal_type,
+                            "payload": event.payload,
+                        });
+                        let Ok(json) = serde_json::to_string(&payload) else { continue; };
+                        if socket.send(Message::Text(json.into())).await.is_err() { break; }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            presence = presence_events.recv() => {
+                match presence {
+                    Ok(event) if event.user_id != user_id => {
+                        let can_see = sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=$2)"
+                        )
+                        .bind(user_id)
+                        .bind(event.user_id)
+                        .fetch_one(&state.db)
+                        .await
+                        .unwrap_or(false);
+                        if can_see {
+                            let payload = serde_json::json!({"event":"presence.updated","userId":event.user_id,"status":event.status,"lastSeenAt":event.last_seen_at});
+                            if let Ok(json) = serde_json::to_string(&payload) {
+                                if socket.send(Message::Text(json.into())).await.is_err() { break; }
+                            }
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            event = events.recv() => {
+                match event {
+                    Ok(event) if event.recipient_id == user_id => {
+                        let payload = IncomingEvent {
+                            event: event.event,
+                            conversation_id: event.conversation_id,
+                            message: &event.message,
+                        };
+                        let Ok(json) = serde_json::to_string(&payload) else { continue; };
+                        if socket.send(Message::Text(json.into())).await.is_err() { break; }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            action_event = message_action_events.recv() => {
+                match action_event {
+                    Ok(payload) if payload.get("recipientId").and_then(|v| v.as_str()).and_then(|v| Uuid::parse_str(v).ok()) == Some(user_id) => {
+                        let Ok(json) = serde_json::to_string(&payload) else { continue; };
+                        if socket.send(Message::Text(json.into())).await.is_err() { break; }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+
+    if let Err(error) = super::presence::socket_disconnected(&state, user_id, connection_id).await {
+        tracing::error!(%user_id, error = %error, "failed to unregister presence connection");
+    }
+}

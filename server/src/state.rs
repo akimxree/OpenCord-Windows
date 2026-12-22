@@ -1,0 +1,63 @@
+use sqlx::PgPool;
+use std::path::PathBuf;
+use tokio::sync::broadcast;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub service_name: &'static str,
+    pub version: &'static str,
+    pub db: PgPool,
+    pub storage_dir: PathBuf,
+    pub message_events: broadcast::Sender<MessageEvent>,
+    pub message_action_events: broadcast::Sender<serde_json::Value>,
+    pub call_events: broadcast::Sender<CallEvent>,
+    pub presence_events: broadcast::Sender<PresenceEvent>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CallEvent {
+    pub recipient_id: uuid::Uuid,
+    pub call_id: uuid::Uuid,
+    pub conversation_id: uuid::Uuid,
+    pub from_user_id: uuid::Uuid,
+    pub signal_type: String,
+    pub payload: serde_json::Value,
+}
+
+#[derive(Clone, Debug)]
+pub struct PresenceEvent {
+    pub user_id: uuid::Uuid,
+    pub status: String,
+    pub last_seen_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MessageEvent {
+    pub recipient_id: uuid::Uuid,
+    pub conversation_id: uuid::Uuid,
+    pub message: crate::routes::messages::MessageDto,
+    pub event: &'static str,
+}
+
+impl AppState {
+    pub fn new(db: PgPool) -> Self {
+        Self::with_storage_dir(db, PathBuf::from("storage"))
+    }
+
+    pub fn with_storage_dir(db: PgPool, storage_dir: PathBuf) -> Self {
+        let (message_events, _) = broadcast::channel(256);
+        let (message_action_events, _) = broadcast::channel(256);
+        let (call_events, _) = broadcast::channel(256);
+        let (presence_events, _) = broadcast::channel(256);
+        Self {
+            service_name: "OpenCord",
+            version: env!("CARGO_PKG_VERSION"),
+            db,
+            storage_dir,
+            message_events,
+            message_action_events,
+            call_events,
+            presence_events,
+        }
+    }
+}

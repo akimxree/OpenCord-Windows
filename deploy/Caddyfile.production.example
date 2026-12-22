@@ -1,0 +1,6 @@
+# Set OPENCORD_DOMAIN in deploy/.env.production to a real DNS name.
+# Caddy obtains and renews certificates automatically.
+{$OPENCORD_DOMAIN} {
+    encode zstd gzip
+    reverse_proxy backend:3000
+}

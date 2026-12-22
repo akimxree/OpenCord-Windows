@@ -1,0 +1,219 @@
+/* OpenCord — Dark Ambient / Neon: voice call presentation */
+.voice-call-panel{
+  --call-line:rgba(255,255,255,.085);
+  position:relative;isolation:isolate;display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;justify-content:space-between;overflow:hidden;
+  padding:clamp(22px,3vw,38px);border:1px solid var(--call-line);border-radius:24px;
+  background:linear-gradient(145deg,rgba(20,21,25,.96),rgba(8,8,10,.96) 68%),#08080a;color:var(--color-text-primary);
+  box-shadow:0 24px 70px rgba(0,0,0,.32),inset 0 1px rgba(255,255,255,.055);animation:call-surface-in .38s cubic-bezier(.22,1,.36,1) both;
+}
+.voice-call-panel:before{position:absolute;z-index:-2;inset:0;background:radial-gradient(ellipse at 18% 5%,rgba(124,255,203,.12),transparent 36%),radial-gradient(ellipse at 85% 12%,rgba(255,0,122,.13),transparent 38%),linear-gradient(180deg,rgba(255,255,255,.018),transparent 40%);content:"";pointer-events:none}
+.voice-call-panel:after{position:absolute;z-index:-1;inset:0;border-radius:inherit;background:radial-gradient(ellipse at center,transparent 35%,rgba(0,0,0,.38) 100%);content:"";pointer-events:none}
+.voice-call-ambient{position:absolute;z-index:-1;top:17%;left:50%;width:min(54vw,560px);aspect-ratio:1;border:1px solid rgba(255,94,0,.13);border-radius:50%;transform:translateX(-50%);box-shadow:0 0 0 38px rgba(255,94,0,.025),0 0 0 78px rgba(255,0,122,.018),0 0 90px rgba(255,0,122,.07)}
+.voice-call-topline,.video-call-topline{display:flex;align-items:center;justify-content:space-between;gap:14px;color:var(--color-text-muted);font-size:10px;letter-spacing:.11em}
+.call-live-indicator{display:inline-flex;align-items:center;gap:9px;color:#c5c6ce;font-size:9px;font-weight:800;letter-spacing:.15em}
+.call-live-indicator i{width:7px;height:7px;border-radius:50%;background:var(--color-accent-green);box-shadow:0 0 0 4px rgba(0,230,118,.09),0 0 14px rgba(0,230,118,.55)}
+.voice-call-encryption,.video-call-secure{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid rgba(0,210,255,.13);border-radius:999px;background:rgba(0,210,255,.045);color:#9aa8b2;font-size:10px;letter-spacing:.02em}
+.voice-call-encryption svg,.video-call-secure svg{color:#00d2ff}
+.voice-call-center{position:relative;display:flex;min-height:0;flex:1;flex-direction:column;align-items:center;justify-content:center;padding:24px 12px;text-align:center}
+.voice-call-orbit{position:absolute;top:50%;left:50%;width:clamp(240px,34vw,390px);aspect-ratio:1;border:1px solid rgba(255,94,0,.12);border-radius:50%;transform:translate(-50%,-58%);pointer-events:none;box-shadow:0 0 80px rgba(255,0,122,.045)}
+.voice-call-orbit:before,.voice-call-orbit:after{position:absolute;inset:12%;border:1px solid rgba(255,255,255,.055);border-radius:50%;content:""}
+.voice-call-orbit:after{inset:25%;border-color:rgba(0,210,255,.09)}
+.voice-call-orbit span{position:absolute;width:5px;height:5px;border-radius:50%;background:#ff8a45;box-shadow:0 0 14px #ff5e00}
+.voice-call-orbit span:nth-child(1){top:14%;left:23%}.voice-call-orbit span:nth-child(2){right:8%;top:48%;width:4px;height:4px;background:#00d2ff;box-shadow:0 0 12px #00d2ff}.voice-call-orbit span:nth-child(3){bottom:13%;left:28%;width:3px;height:3px;background:#ff007a;box-shadow:0 0 10px #ff007a}
+.voice-call-avatar{position:relative;display:grid;width:clamp(112px,15vw,154px);aspect-ratio:1;place-items:center;margin-bottom:26px;border:1px solid rgba(255,94,0,.55);border-radius:50%;background:radial-gradient(circle at 34% 24%,#3b2425,#1c171d 68%,#101014);box-shadow:0 0 0 7px rgba(255,94,0,.055),0 0 0 13px rgba(255,0,122,.035),0 0 52px rgba(255,0,122,.18),inset 0 1px rgba(255,255,255,.16);color:#fff;font-size:clamp(32px,5vw,46px);font-weight:750;letter-spacing:-.06em;animation:voice-avatar-breathe 4s ease-in-out infinite}
+.voice-call-avatar img{width:100%;height:100%;border-radius:inherit;object-fit:cover}
+.voice-call-avatar-presence{position:absolute;right:7px;bottom:8px;width:13px;height:13px;border:3px solid #171419;border-radius:50%;background:#00e676;box-shadow:0 0 12px rgba(0,230,118,.55)}
+.voice-call-center h2{margin:0;color:#fff;font-size:clamp(25px,3vw,36px);font-weight:760;letter-spacing:-.055em}
+.voice-call-status{margin:10px 0 0;color:#a0a1aa;font-size:12px}
+.voice-call-waveform{display:flex;height:48px;align-items:center;justify-content:center;gap:4px;margin:29px 0 15px;filter:drop-shadow(0 0 9px rgba(255,0,122,.28))}
+.voice-call-waveform span{width:3px;height:8px;border-radius:9px;background:linear-gradient(180deg,#ff9a54 0%,#ff5e00 48%,#ff007a 100%);opacity:.78;animation:voice-wave 1.15s ease-in-out infinite alternate}
+.voice-call-waveform span:nth-child(3n){height:18px}.voice-call-waveform span:nth-child(4n){height:27px}.voice-call-waveform span:nth-child(5n){height:34px}.voice-call-waveform span:nth-child(7n){height:13px}
+.voice-call-caption{color:#777984;font-size:10px;letter-spacing:.035em}
+.voice-call-bottom{display:flex;flex-direction:column;align-items:center;gap:14px}
+.voice-call-device-hint{display:flex;align-items:center;gap:7px;color:#8a8d98;font-size:10px}.voice-call-device-hint svg{color:#00d2ff}
+.voice-call-dock,.video-call-dock{display:flex;align-items:center;justify-content:center;gap:9px;padding:10px;border:1px solid rgba(255,255,255,.1);border-radius:20px;background:rgba(18,18,23,.82);box-shadow:0 18px 48px rgba(0,0,0,.42),inset 0 1px rgba(255,255,255,.07)}
+.call-control{display:grid;width:46px;height:46px;flex:none;place-items:center;border:1px solid rgba(255,255,255,.085);border-radius:15px;background:rgba(255,255,255,.045);color:#d2d2d8;transition:background .2s,border-color .2s,color .2s,transform .2s,box-shadow .2s;cursor:pointer}
+.call-control:hover{transform:translateY(-2px);border-color:rgba(255,94,0,.35);background:rgba(255,94,0,.1);color:#fff;box-shadow:0 0 22px rgba(255,94,0,.09)}
+.call-control:focus-visible,.video-call-expand:focus-visible,.call-device-settings button:focus-visible,.call-device-settings select:focus-visible,.call-device-settings input:focus-visible{outline:2px solid #00d2ff;outline-offset:3px}
+.call-control:active{transform:scale(.96)}.call-control.is-off{border-color:rgba(255,59,92,.28);background:rgba(255,59,92,.12);color:#ff8798}.call-control.is-active{border-color:rgba(0,230,118,.28);background:rgba(0,230,118,.12);color:#68f0ad}
+.call-control--chat{color:#00d2ff}.call-dock-divider{width:1px;height:25px;margin:0 3px;background:rgba(255,255,255,.13)}
+.call-control--hangup{width:54px;border-color:rgba(255,59,92,.38);background:linear-gradient(135deg,#ff5e00,#ff007a);color:#fff;box-shadow:0 7px 22px rgba(255,0,90,.25)}.call-control--hangup:hover{border-color:rgba(255,255,255,.45);background:linear-gradient(135deg,#ff7840,#ff238c);color:#fff;box-shadow:0 8px 28px rgba(255,0,90,.35)}
+.voice-call-footnote,.video-call-footnote{color:#666974;font-size:9px;letter-spacing:.07em}
+@keyframes call-surface-in{from{opacity:0;transform:translateY(9px) scale(.99)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes voice-avatar-breathe{0%,100%{box-shadow:0 0 0 7px rgba(255,94,0,.05),0 0 0 13px rgba(255,0,122,.03),0 0 42px rgba(255,0,122,.15),inset 0 1px rgba(255,255,255,.15)}50%{box-shadow:0 0 0 10px rgba(255,94,0,.075),0 0 0 17px rgba(255,0,122,.045),0 0 58px rgba(255,0,122,.23),inset 0 1px rgba(255,255,255,.18)}}
+@keyframes voice-wave{from{transform:scaleY(.38);opacity:.48}to{transform:scaleY(1);opacity:.96}}
+@media(max-width:620px){.voice-call-panel{padding:18px;border-radius:18px}.voice-call-topline{align-items:flex-start}.voice-call-encryption{font-size:9px}.voice-call-dock{gap:6px;padding:8px}.call-control{width:40px;height:40px}.call-control--hangup{width:46px}}
+@media(prefers-reduced-motion:reduce){.voice-call-panel,.voice-call-avatar,.voice-call-waveform span{animation:none}.call-control{transition:none}}
+
+/* PACKAGE 7 — incoming voice call follows the dedicated handoff screen.
+   Connected/outgoing controls and their existing behavior remain unchanged. */
+.voice-call-avatar-wrap {
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  border: 1px solid rgba(0, 210, 255, .72);
+  border-radius: 50%;
+  box-shadow: 0 0 0 8px rgba(0, 210, 255, .045), 0 0 64px rgba(0, 210, 255, .18);
+}
+.voice-call-panel--incoming .voice-call-avatar {
+  width: 104px;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #00d2ff;
+  box-shadow: none;
+  color: #08080a;
+  font-size: 42px;
+  animation: none;
+}
+.voice-call-panel--incoming .voice-call-avatar-presence {
+  display: none;
+}
+.voice-call-panel--incoming .voice-call-center h2 {
+  margin-top: 24px;
+  font-size: 28px;
+  letter-spacing: -.035em;
+}
+.voice-call-panel--incoming .voice-call-status {
+  margin-top: 6px;
+  font-size: 14px;
+}
+.voice-call-panel--incoming .voice-call-waveform {
+  height: 54px;
+  margin: 22px 0 8px;
+  gap: 5px;
+  filter: drop-shadow(0 0 10px rgba(0, 210, 255, .18));
+}
+.voice-call-panel--incoming .voice-call-waveform span {
+  width: 3px;
+  background: linear-gradient(180deg, #ff5e00 0%, #ff007a 52%, #00d2ff 100%);
+}
+.voice-call-panel--incoming .voice-call-caption {
+  font-size: 11px;
+}
+.voice-call-panel--incoming .voice-call-bottom {
+  gap: 12px;
+}
+.voice-call-panel--incoming .voice-call-device-hint,
+.voice-call-panel--incoming .voice-call-footnote {
+  display: none;
+}
+.voice-call-panel--incoming .voice-call-dock {
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 22px;
+  background: #0e0f13;
+  box-shadow: inset 0 1px 0 rgba(255, 150, 130, .16), 0 0 32px rgba(255, 0, 122, .08), 0 18px 40px rgba(0, 0, 0, .35);
+}
+.voice-call-panel--incoming .call-control--incoming-reject,
+.voice-call-panel--incoming .call-control--incoming-accept {
+  display: inline-flex;
+  width: auto;
+  min-width: 116px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.voice-call-panel--incoming .call-control--incoming-reject {
+  border: 1px solid #25262d;
+  background: #141519;
+  color: #ff3b5c;
+}
+.voice-call-panel--incoming .call-control--incoming-reject:hover {
+  border-color: rgba(255, 59, 92, .42);
+  background: rgba(255, 59, 92, .08);
+}
+.voice-call-panel--incoming .call-control--incoming-accept {
+  border: 0;
+  background: linear-gradient(135deg, #ff5e00, #ff007a);
+  color: #08080a;
+  box-shadow: 0 0 24px rgba(255, 0, 122, .32);
+}
+.voice-call-panel--incoming .call-control--incoming-accept:hover {
+  box-shadow: 0 0 30px rgba(255, 0, 122, .48);
+}
+@media (max-width: 620px) {
+  .voice-call-panel--incoming .voice-call-avatar { width: 88px; font-size: 36px; }
+  .voice-call-panel--incoming .voice-call-center h2 { margin-top: 20px; font-size: 24px; }
+  .voice-call-panel--incoming .voice-call-dock { gap: 8px; padding: 8px; }
+  .voice-call-panel--incoming .call-control--incoming-reject,
+  .voice-call-panel--incoming .call-control--incoming-accept { min-width: 0; height: 42px; padding: 0 13px; }
+}
+.voice-call-avatar-wrap { display: contents; }
+.voice-call-panel--incoming .voice-call-avatar-wrap {
+  display: grid;
+  padding: 8px;
+  border: 1px solid rgba(0, 210, 255, .72);
+  border-radius: 50%;
+  box-shadow: 0 0 0 8px rgba(0, 210, 255, .045), 0 0 64px rgba(0, 210, 255, .18);
+}
+.voice-call-panel--incoming .call-live-indicator i {
+  background: #00d2ff;
+  box-shadow: 0 0 0 4px rgba(0, 210, 255, .09), 0 0 14px rgba(0, 210, 255, .45);
+}
+
+
+/* PACKAGE 8 — connected voice call */
+.voice-call-panel--connected .call-live-indicator i {
+  background: #00e676;
+  box-shadow: 0 0 0 4px rgba(0, 230, 118, .11), 0 0 16px rgba(0, 230, 118, .62);
+  animation: call-connected-pulse 2s ease-in-out infinite;
+}
+.voice-call-panel--connected .voice-call-encryption {
+  border-color: rgba(0, 230, 118, .2);
+  background: rgba(0, 230, 118, .055);
+}
+.voice-call-panel--connected .voice-call-encryption svg { color: #00e676; }
+.voice-call-duration {
+  margin-left: 5px;
+  padding-left: 9px;
+  border-left: 1px solid rgba(255,255,255,.13);
+  color: #e8f7ef;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.voice-call-panel--connected .voice-call-avatar-wrap {
+  display: grid;
+  place-items: center;
+  padding: 9px;
+  border: 1px solid rgba(0, 230, 118, .48);
+  border-radius: 50%;
+  box-shadow: 0 0 0 9px rgba(0, 230, 118, .045), 0 0 58px rgba(0, 230, 118, .13);
+}
+.voice-call-panel--connected .voice-call-avatar {
+  margin: 0;
+  border-color: rgba(0, 230, 118, .55);
+  box-shadow: 0 0 0 6px rgba(0, 230, 118, .055), 0 0 44px rgba(0, 230, 118, .16), inset 0 1px rgba(255,255,255,.16);
+}
+.voice-call-panel--connected .voice-call-waveform {
+  filter: drop-shadow(0 0 12px rgba(0, 230, 118, .22));
+}
+.voice-call-panel--connected .voice-call-waveform span {
+  background: linear-gradient(180deg, #7cffcb 0%, #00e676 48%, #00d2ff 100%);
+  animation-duration: .82s;
+}
+.voice-call-panel--connected .voice-call-caption { color: #8bc9aa; }
+.voice-call-panel--connected .voice-call-device-hint svg { color: #00e676; }
+.voice-call-panel--connected .call-control--hangup {
+  border-color: rgba(255, 59, 92, .48);
+  background: linear-gradient(135deg, #ff3b5c, #e71968);
+}
+@keyframes call-connected-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .58; }
+}
+@media (max-width: 620px) {
+  .voice-call-panel--connected .voice-call-encryption { gap: 5px; padding: 6px 8px; }
+  .voice-call-duration { margin-left: 2px; padding-left: 6px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-call-panel--connected .call-live-indicator i { animation: none; }
+}

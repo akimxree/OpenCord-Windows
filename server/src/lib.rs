@@ -1,0 +1,35 @@
+pub mod auth;
+pub mod config;
+pub mod db;
+pub mod error;
+pub mod routes;
+pub mod state;
+
+use axum::{routing::{get, post}, Router};
+use tower_http::trace::TraceLayer;
+use state::AppState;
+
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/", get(routes::root::root))
+        .route("/health", get(routes::health::health))
+        .route("/health/ready", get(routes::health::readiness))
+        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/me", get(routes::auth::me))
+        .route("/auth/logout", post(routes::auth::logout))
+        .route("/messages/direct", get(routes::messages::direct_conversation))
+        .route("/messages", get(routes::messages::history).post(routes::messages::send))
+        .route("/messages/{id}", axum::routing::put(routes::messages::edit).delete(routes::messages::delete))
+        .route("/messages/{id}/reactions", get(routes::message_actions::list_reactions).post(routes::message_actions::add_reaction).delete(routes::message_actions::remove_reaction))
+        .route("/messages/{id}/receipts", get(routes::message_actions::list_receipts))
+        .route("/messages/{id}/delivered", post(routes::message_actions::mark_delivered))
+        .route("/messages/{id}/read", post(routes::message_actions::mark_read))
+        .route("/attachments", get(routes::attachments::list).post(routes::attachments::upload))
+        .route("/attachments/{id}", get(routes::attachments::download))
+        .route("/presence", get(routes::presence::list).put(routes::presence::update))
+        .route("/calls/signal", post(routes::calls::signal))
+        .route("/calls/ice-config", get(routes::calls::ice_config))
+        .route("/ws", get(routes::ws::connect))
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}

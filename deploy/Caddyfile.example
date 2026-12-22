@@ -1,0 +1,6 @@
+# Replace chat.example.com with a domain whose A/AAAA records point to this VPS.
+# Run Caddy on the VPS host. OpenCord's Axum server should remain bound to 127.0.0.1:3000.
+chat.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:3000
+}
