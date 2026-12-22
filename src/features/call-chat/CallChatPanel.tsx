@@ -63,7 +63,7 @@ export function CallChatPanel({
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable'));
-            return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`}>
+            return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {!message.mine && <Avatar name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
@@ -92,7 +92,7 @@ export function CallChatPanel({
                 <div className="stream-meta">
                   <time>{message.time}</time>
                   {message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}
-                  {message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>}
+                  {message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}
                 </div>
               </div>
             </article>;

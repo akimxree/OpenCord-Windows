@@ -26,7 +26,7 @@ import {
   CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText,
   type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
   type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
-  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt,
+  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt, type OutboxEntry,
 } from './features/chat/types';
 import './components/call/CallPanel.css';
 
@@ -53,6 +53,31 @@ function readFileAsBase64(file: File) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+function isOfflineError(error: unknown) {
+  const text = String(error);
+  return text.includes('Проверьте соединение')
+    || text.includes('Не удалось связаться')
+    || text.includes('Не удалось отправить сообщение')
+    || text.includes('Не удалось подключиться')
+    || text.includes('Network') || text.includes('network');
+}
+
+function outboxToMessage(entry: OutboxEntry): Message {
+  return {
+    id: entry.clientId, text: entry.content, time: formatMessageTime(entry.createdAt), mine: true,
+    createdAt: entry.createdAt, replyToMessageId: entry.replyToMessageId ?? null,
+    replyToAuthor: entry.replyToAuthor ?? null, replyToContent: entry.replyToContent ?? null,
+    reactions: [], receipts: [], pending: true,
+  };
+}
+
+function mergeOutboxMessages(current: Message[], entries: OutboxEntry[]): Message[] {
+  const ids = new Set(current.map((item) => item.id));
+  const missing = entries.filter((entry) => !ids.has(entry.clientId)).map(outboxToMessage);
+  if (missing.length === 0) return current;
+  return [...current, ...missing].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
 
@@ -125,6 +150,12 @@ export default function App() {
   const messageIdsRef = useRef<Set<string>>(new Set());
   const readReportedRef = useRef<Set<string>>(new Set());
   const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
+  const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
+  const outboxRef = useRef<OutboxEntry[]>([]);
+  const outboxLoadedRef = useRef(false);
+  const outboxBusyRef = useRef(false);
+  const flushOutboxRef = useRef<() => void>(() => {});
+  const wsConnectedRef = useRef(wsConnected);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
@@ -146,7 +177,7 @@ export default function App() {
       const cache: DirectConversation = {
         conversationId: cacheConversationId,
         peer: cachePeer,
-        messages: cacheMessages.map((item) => ({
+        messages: cacheMessages.filter((item) => !item.pending).map((item) => ({
           id: item.id,
           senderId: item.mine ? userId : cachePeer.id,
           content: item.text,
@@ -174,6 +205,37 @@ export default function App() {
     // «Входящие звонки» off also silences the existing call ringtone loop.
     if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
   }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
+  useEffect(() => { wsConnectedRef.current = wsConnected; if (wsConnected) flushOutboxRef.current(); }, [wsConnected]);
+  useEffect(() => {
+    const retry = () => flushOutboxRef.current();
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    return () => { window.removeEventListener('online', retry); window.removeEventListener('focus', retry); };
+  }, []);
+  useEffect(() => {
+    outboxLoadedRef.current = false;
+    if (!authUser) { outboxRef.current = []; setOutbox([]); return; }
+    let active = true;
+    invoke<OutboxEntry[]>('local_outbox_load')
+      .then((entries) => {
+        if (!active) return;
+        const valid = (entries ?? []).filter((entry) => entry && entry.clientId && entry.content && entry.conversationId);
+        outboxRef.current = valid;
+        outboxLoadedRef.current = true;
+        setOutbox(valid);
+        if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid));
+        if (wsConnectedRef.current) flushOutboxRef.current();
+      })
+      .catch(() => { outboxLoadedRef.current = true; });
+    return () => { active = false; };
+  }, [authUser?.id]);
+  useEffect(() => {
+    if (!authUser || !outboxLoadedRef.current) return;
+    const timer = window.setTimeout(() => {
+      void invoke('local_outbox_save', { entries: outbox }).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [outbox, authUser?.id]);
   useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
   useEffect(() => {
     callStatusRef.current = voiceCall.call.status;
@@ -255,6 +317,7 @@ export default function App() {
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
         void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
         void Promise.all(mapped.map(async (message) => {
           try {
             const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
@@ -537,6 +600,31 @@ export default function App() {
     if (key === 'calls') { setNotifyCalls(value); localStorage.setItem('opencord-notify-calls', String(value)); }
     if (key === 'sounds') { setNotifySounds(value); localStorage.setItem('opencord-notify-sounds', String(value)); }
   };
+  const flushOutbox = async () => {
+    if (!authUser || !wsConnectedRef.current || outboxBusyRef.current || outboxRef.current.length === 0) return;
+    outboxBusyRef.current = true;
+    try {
+      for (const entry of [...outboxRef.current]) {
+        try {
+          const sent = await invoke<ApiMessage>('messages_send', { conversationId: entry.conversationId, content: entry.content, replyToMessageId: entry.replyToMessageId ?? null, clientId: entry.clientId });
+          messageIdsRef.current.delete(entry.clientId);
+          messageIdsRef.current.add(sent.id);
+          setMessages((current) => {
+            const withoutPending = current.filter((item) => item.id !== entry.clientId);
+            if (withoutPending.some((item) => item.id === sent.id)) return withoutPending;
+            return [...withoutPending, { id: sent.id, text: sent.content, time: formatMessageTime(sent.createdAt), mine: true, createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor, replyToContent: sent.replyToContent, reactions: [], receipts: [] }].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          });
+          const remaining = outboxRef.current.filter((item) => item.clientId !== entry.clientId);
+          outboxRef.current = remaining;
+          setOutbox(remaining);
+        } catch (error) {
+          if (!isOfflineError(error)) setMessagesError(String(error));
+          break;
+        }
+      }
+    } finally { outboxBusyRef.current = false; }
+  };
+  flushOutboxRef.current = () => { void flushOutbox(); };
   const send = async () => {
     if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
@@ -568,8 +656,25 @@ export default function App() {
       playSound('messageOutgoing');
       requestAnimationFrame(() => { inputRef.current?.focus(); });
     } catch (error) {
-      playSound('sendError');
-      setMessagesError(String(error));
+      if (isOfflineError(error)) {
+        // Offline queue: persist the logical message keyed by clientId and show
+        // it as pending; it will be retried idempotently after reconnect.
+        const entry: OutboxEntry = {
+          clientId, conversationId, content: text, replyToMessageId: replyId,
+          replyToAuthor: replyId ? (replyTarget ? (replyTarget.mine ? authUser.displayName : peerName) : null) : null,
+          replyToContent: replyId ? (replyTarget ? messagePreview(replyTarget) : null) : null,
+          createdAt: new Date().toISOString(),
+        };
+        const next = [...outboxRef.current.filter((item) => item.clientId !== clientId), entry];
+        outboxRef.current = next;
+        setOutbox(next);
+        messageIdsRef.current.add(clientId);
+        setMessages((current) => mergeOutboxMessages(current, [entry]));
+        setDraft(''); setReplyTarget(null); pendingSendRef.current = null;
+      } else {
+        playSound('sendError');
+        setMessagesError(String(error));
+      }
     } finally {
       setSending(false);
     }
@@ -840,7 +945,7 @@ export default function App() {
         <div className="stage-scroll" ref={scrollRef} aria-live="polite">
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">A PRIVATE CONVERSATION <span>— MADE FOR TWO</span></div><h2>{messages.length ? <>A space for<br /><em>your conversations.</em></> : <>Good conversations<br /><em>start somewhere.</em></>}</h2><p>{messages.length ? `You and ${peerName} are connected.` : `You and ${peerName} are connected. Send the first message.`}</p></div>
-          <div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
+          <div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
             {!message.mine && <Avatar name={peerName} size="sm" className="stream-avatar" />}
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{peerName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
@@ -856,7 +961,7 @@ export default function App() {
               </div>;
             })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>Отмена</button><button type="submit" disabled={!editingDraft.trim()}>Сохранить</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{message.text}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
               <div className={`message-hover-actions${dismissedHoverActionsFor === message.id ? ' message-hover-actions--dismissed' : ''}`}><button title={t('chat.reply')} aria-label={t('chat.reply')} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); beginReply(message); }}><Reply size={13}/></button>{['👍','❤️','😂'].map((emoji) => <button key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); void toggleReaction(message, emoji); }}>{emoji}</button>)}</div>
-              <div className="stream-meta"><time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>}</div></div>
+              <div className="stream-meta"><time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}</div></div>
           </article>)}</div>
         </div>
         {renderChatComposer()}

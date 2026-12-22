@@ -225,6 +225,7 @@ const ru = {
   'chat.connection': 'СОЕДИНЕНИЕ',
   'chat.privateConnection': 'Защищённое соединение',
   'chat.privateConnectionHint': 'Ваша переписка доступна только вам двоим.',
+  'chat.pending': 'Отправляется…',
 } as const;
 
 export type MessageKey = keyof typeof ru;
@@ -448,6 +449,7 @@ const en: Record<MessageKey, string> = {
   'chat.connection': 'CONNECTION',
   'chat.privateConnection': 'Private connection',
   'chat.privateConnectionHint': 'Your conversations stay between you two.',
+  'chat.pending': 'Sending…',
 };
 
 const messages: Record<Locale, Record<MessageKey, string>> = { ru, en };

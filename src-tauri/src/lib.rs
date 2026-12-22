@@ -220,6 +220,31 @@ async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConver
     storage::load_json(&app, "history-cache.json").await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OutboxEntryDto {
+    client_id: String,
+    conversation_id: String,
+    content: String,
+    #[serde(default)]
+    reply_to_message_id: Option<String>,
+    #[serde(default)]
+    reply_to_author: Option<String>,
+    #[serde(default)]
+    reply_to_content: Option<String>,
+    created_at: String,
+}
+
+#[tauri::command]
+async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) -> Result<(), String> {
+    storage::save_json(&app, "outbox.json", &entries).await
+}
+
+#[tauri::command]
+async fn local_outbox_load(app: tauri::AppHandle) -> Result<Vec<OutboxEntryDto>, String> {
+    Ok(storage::load_json::<Vec<OutboxEntryDto>>(&app, "outbox.json").await?.unwrap_or_default())
+}
+
 fn read_session_token() -> Result<String, String> {
     token_entry()?.get_password()
         .map_err(|error| format!("Не удалось прочитать сохранённую сессию: {error}"))
@@ -896,7 +921,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

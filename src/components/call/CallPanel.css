@@ -353,3 +353,6 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
   border-radius: inherit;
   object-fit: cover;
 }
+
+/* Offline outbox message awaiting server acknowledgement. */
+.stream-message--pending .stream-bubble { opacity: .72; border-style: dashed; }
