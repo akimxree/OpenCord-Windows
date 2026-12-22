@@ -371,13 +371,15 @@ async fn messages_direct() -> Result<DirectConversationDto, String> {
 }
 
 #[tauri::command]
-async fn messages_history() -> Result<Vec<MessageDto>, String> {
+async fn messages_history(before: Option<String>) -> Result<Vec<MessageDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = http_client()
-        .get(format!("{api_base}/messages?limit=100"))
+    let mut request = http_client()
+        .get(format!("{api_base}/messages"))
         .bearer_auth(token)
-        .send().await
+        .query(&[("limit", "50")]);
+    if let Some(before) = before { request = request.query(&[("before", before)]); }
+    let response = request.send().await
         .map_err(|_| "Не удалось обновить историю сообщений.".to_string())?;
     if !response.status().is_success() {
         return Err(api_error(response.status()));

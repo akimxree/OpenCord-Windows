@@ -110,6 +110,8 @@ export default function App() {
   const [peer, setPeer] = useState<Peer | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [messagesError, setMessagesError] = useState('');
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -161,6 +163,7 @@ export default function App() {
   const wsConnectedRef = useRef(wsConnected);
   const messagesRef = useRef<Message[]>([]);
   const reconcileActionsRef = useRef<() => void>(() => {});
+  const loadOlderHistoryRef = useRef<() => void>(() => {});
   const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
   const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
   const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
@@ -358,6 +361,7 @@ export default function App() {
         }));
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
+        setHasMoreHistory(conversation.messages.length >= 50);
         void invoke('local_history_save', { cache: conversation }).catch(() => {});
         setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
         void Promise.all(mapped.map(async (message) => {
@@ -396,6 +400,7 @@ export default function App() {
           }));
           messageIdsRef.current = new Set(mapped.map((item) => item.id));
           setMessages(mapped);
+          setHasMoreHistory(cached.messages.length >= 50);
           setMessagesError('');
         } catch { if (active) setMessagesError(String(error)); }
       })
@@ -419,7 +424,7 @@ export default function App() {
 
     const refreshHistory = async () => {
       try {
-        const history = await invoke<ApiMessage[]>('messages_history');
+        const history = await invoke<ApiMessage[]>('messages_history', { before: null });
         if (!active) return;
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
@@ -440,7 +445,40 @@ export default function App() {
       }
     };
 
-    const refreshPresence = async () => {
+  const loadOlderHistory = async () => {
+    if (historyLoading) return;
+    const oldest = messagesRef.current.filter((item) => !item.pending).reduce<string | null>((min, item) => min === null || item.createdAt < min ? item.createdAt : min, null);
+    if (!oldest) { setHasMoreHistory(false); return; }
+    setHistoryLoading(true);
+    try {
+      const older = await invoke<ApiMessage[]>('messages_history', { before: oldest });
+      if (!older.length) { setHasMoreHistory(false); return; }
+      const mapped = older.filter((item) => !messageIdsRef.current.has(item.id)).map((item) => ({
+        id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
+        mine: item.senderId === authUser.id, createdAt: item.createdAt,
+        editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+        replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+      }));
+      mapped.forEach((item) => messageIdsRef.current.add(item.id));
+      if (mapped.length) setMessages((current) => [...mapped, ...current].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
+      setHasMoreHistory(older.length >= 50);
+      void Promise.all(mapped.map(async (message) => {
+        try {
+          const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
+          const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
+          setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
+        } catch { /* Older servers may not expose message actions yet. */ }
+      }));
+    } catch (error) {
+      setMessagesError(String(error));
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  loadOlderHistoryRef.current = () => { void loadOlderHistory(); };
+
+  const refreshPresence = async () => {
       try {
         const snapshot = await invoke<PresenceSnapshot[]>('presence_list');
         if (!active) return;
@@ -1009,7 +1047,7 @@ export default function App() {
         <div className="stage-scroll" ref={scrollRef} aria-live="polite">
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">A PRIVATE CONVERSATION <span>— MADE FOR TWO</span></div><h2>{messages.length ? <>A space for<br /><em>your conversations.</em></> : <>Good conversations<br /><em>start somewhere.</em></>}</h2><p>{messages.length ? `You and ${peerName} are connected.` : `You and ${peerName} are connected. Send the first message.`}</p></div>
-          <div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
             {!message.mine && <Avatar name={peerName} size="sm" className="stream-avatar" />}
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{peerName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');

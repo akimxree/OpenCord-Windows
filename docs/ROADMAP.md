@@ -232,3 +232,11 @@ See `docs/PACKAGE-2.0-STAGE5.1.md`.
 - [x] Шифрование применяется ко всем `storage::save_json/load_json`: `history-cache.json`, `outbox.json`, `user-cache.json`; legacy plaintext читается и перешифровывается при следующем сохранении
 - [x] Повреждённый шифротекст/недоступный keyring → явная ошибка, без тихого plaintext-fallback
 - [ ] Это не E2EE на сервере; нет ротации ключа/безопасного затирания и автотестов шифрования (keyring); офлайн-сценарий вживую не проверялся
+
+
+## OpenCord 2.0 — этап 3, пакет 3.5 (пагинация истории в UI)
+See `docs/PACKAGE-2.0-STAGE3.5.md`.
+- [x] Tauri `messages_history(before)` → `GET /messages?limit=50&before=…`; вызовы refreshHistory с `{ before: null }`
+- [x] Кнопка «Загрузить ещё / Load older» в основном чате; `loadOlderHistory()` мержит старые сообщения, подтягивает реакции/квитанции, обновляет `hasMoreHistory`, показывает «Загрузка…»
+- [x] Ключ `chat.loadOlder`, CSS `.load-older-button`; `tsc` 0 ошибок, Tauri release пересобран, сервер не менялся (13 passed)
+- [ ] Нет кнопки в чате звонка; строгий курсор `created_at < before` может терять сообщения с одинаковым временем; пагинация вживую не проверялась

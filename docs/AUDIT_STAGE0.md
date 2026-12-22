@@ -438,6 +438,11 @@
 
 - `src-tauri/src/storage.rs`: `ring` ChaCha20-Poly1305 AEAD, ключ 256 бит в Windows Credential Manager (`local-cache-key`), формат `OCE1` + 12-байтовый случайный nonce + ciphertext/tag. Все `save_json/load_json` (`history-cache.json`, `outbox.json`, `user-cache.json`) шифруются; legacy plaintext читается и переписывается в зашифрованном виде при следующем сохранении. Ошибка keyring/повреждённый тег → явная ошибка, без plaintext-fallback.
 - Ограничения: это локальное at-rest шифрование, а не E2EE переписки на сервере; нет ротации ключа/безопасного затирания; автотест шифрования требует keyring и не добавлен; офлайн-сценарий вживую не проверялся.
+
+## 28. Этап 3, пакет 3.5 — пагинация истории в UI
+
+- `messages_history(before: Option<String>)` в Tauri: `GET /messages?limit=50` (+ `before`); клиент хранит `hasMoreHistory/historyLoading`, показывает кнопку «Загрузить ещё» над лентой основного чата, `loadOlderHistory()` загружает страницу старше `createdAt` самого старого сообщения, мержит без дублей, подтягивает реакции/квитанции и обновляет флаг.
+- Ограничения: в чате звонка кнопки нет; серверный курсор строгий по `created_at` (одинаковые timestamps на границе могут пропускаться); вживую не проверялось. `tsc --noEmit` 0 ошибок, Tauri `cargo test --locked` 8 passed, release пересобран; сервер не менялся (13 passed).
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
 ## 24. Этап 4, пакет 4.2 — UI устройств и привязка текущей сессии
