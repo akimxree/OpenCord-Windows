@@ -43,3 +43,9 @@ pgdata/
 
 # Generated private migration bundles
 /migration-out/
+
+# Rust build artifacts
+/target/
+/server/target/
+src-tauri/target/
+
