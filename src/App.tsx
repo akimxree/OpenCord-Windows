@@ -31,6 +31,9 @@ import {
 import './components/call/CallPanel.css';
 
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
+const STICKER_CATALOG = ['👍', '❤️', '😂', '🎉', '🔥', '👀', '😮', '🥳'];
+type StickerOverlayItem = { id: string; emoji: string; x: number; y: number; size: number };
+type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
 function clipboardExtension(mimeType: string) {
@@ -158,6 +161,10 @@ export default function App() {
   const wsConnectedRef = useRef(wsConnected);
   const messagesRef = useRef<Message[]>([]);
   const reconcileActionsRef = useRef<() => void>(() => {});
+  const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
+  const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
+  const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
+  const stickerRateRef = useRef<number[]>([]);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
@@ -209,6 +216,32 @@ export default function App() {
     if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
   }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
   useEffect(() => { wsConnectedRef.current = wsConnected; if (wsConnected) flushOutboxRef.current(); }, [wsConnected]);
+  useEffect(() => {
+    incomingStickersAllowedRef.current = incomingStickersAllowed;
+    try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
+  }, [incomingStickersAllowed]);
+  useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
+  useEffect(() => {
+    if (!authUser) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<CallSignalEventPayload>('call-event', ({ payload }) => {
+      if (!active || payload.event !== 'call.signal' || payload.signalType !== 'sticker') return;
+      if (!conversationId || payload.conversationId !== conversationId) return;
+      if (peerRef.current && payload.fromUserId !== peerRef.current.id) return;
+      if (!incomingStickersAllowedRef.current) return;
+      const data = payload.payload;
+      const emoji = typeof data.emoji === 'string' && STICKER_CATALOG.includes(data.emoji) ? data.emoji : null;
+      if (!emoji) return;
+      const x = Math.min(0.92, Math.max(0.08, typeof data.x === 'number' ? data.x : 0.5));
+      const y = Math.min(0.92, Math.max(0.08, typeof data.y === 'number' ? data.y : 0.4));
+      const size = Math.min(80, Math.max(24, typeof data.size === 'number' ? data.size : 48));
+      const id = crypto.randomUUID();
+      setActiveStickers((current) => [...current.slice(-7), { id, emoji, x, y, size }]);
+      window.setTimeout(() => setActiveStickers((current) => current.filter((item) => item.id !== id)), 4000);
+    }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch(() => {});
+    return () => { active = false; unlisten?.(); };
+  }, [authUser?.id, conversationId]);
   useEffect(() => {
     const retry = () => flushOutboxRef.current();
     window.addEventListener('online', retry);
@@ -645,6 +678,16 @@ export default function App() {
     }));
   };
   reconcileActionsRef.current = () => { void reconcileMessageActions(); };
+  const sendSticker = (emoji: string) => {
+    if (voiceCall.call.status !== 'connected' || !peer?.id || !conversationId || !voiceCall.call.callId) return;
+    const now = Date.now();
+    stickerRateRef.current = stickerRateRef.current.filter((time) => now - time < 10_000);
+    if (stickerRateRef.current.length >= 5) { announce(t('stickers.rateLimited')); return; }
+    stickerRateRef.current.push(now);
+    const payload = { emoji, x: 0.25 + Math.random() * 0.5, y: 0.2 + Math.random() * 0.45, size: 48, durationMs: 4000, nonce: crypto.randomUUID() };
+    void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'sticker', payload })
+      .catch((error) => announce(String(error)));
+  };
   const send = async () => {
     if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
@@ -955,8 +998,9 @@ export default function App() {
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} />
+          <CallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
         </div>
+        {voiceCall.call.status === 'connected' && <div className="sticker-palette" role="group" aria-label={t('stickers.palette')}>{STICKER_CATALOG.map((emoji) => <button type="button" key={emoji} className="sticker-palette-btn" aria-label={t('stickers.send', { emoji })} onClick={() => sendSticker(emoji)}>{emoji}</button>)}</div>}
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
           <CallChatPanel contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={messagesError} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={scrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />

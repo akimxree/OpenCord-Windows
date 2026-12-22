@@ -79,6 +79,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/PACKAGE-2.0-STAGE3.3.md](docs/PACKAGE-2.0-STAGE3.3.md) — reconnect-синхронизация реакций/квитанций и фоновый повтор outbox.
 - [docs/PACKAGE-2.0-STAGE4.1.md](docs/PACKAGE-2.0-STAGE4.1.md) — идентичность устройства, привязка сессий к устройству, API списка и отзыва устройств, Tauri-команды (сервер выложен на VPS, миграция применена).
 - [docs/PACKAGE-2.0-STAGE4.2.md](docs/PACKAGE-2.0-STAGE4.2.md) — раздел «Устройства» в настройках и привязка существующей сессии к устройству через `/auth/me`.
+- [docs/PACKAGE-2.0-STAGE7.1.md](docs/PACKAGE-2.0-STAGE7.1.md) — стикеры поверх демонстрации экрана: overlay, палитра, нормализованные координаты, лимит частоты и согласие на входящие.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

@@ -234,6 +234,10 @@ const ru = {
   'chat.privateConnection': 'Защищённое соединение',
   'chat.privateConnectionHint': 'Ваша переписка доступна только вам двоим.',
   'chat.pending': 'Отправляется…',
+  'stickers.palette': 'Стикеры',
+  'stickers.send': 'Отправить стикер {emoji}',
+  'stickers.allowIncoming': 'Принимать стикеры',
+  'stickers.rateLimited': 'Слишком часто. Подождите немного.',
 } as const;
 
 export type MessageKey = keyof typeof ru;
@@ -466,6 +470,10 @@ const en: Record<MessageKey, string> = {
   'chat.privateConnection': 'Private connection',
   'chat.privateConnectionHint': 'Your conversations stay between you two.',
   'chat.pending': 'Sending…',
+  'stickers.palette': 'Stickers',
+  'stickers.send': 'Send sticker {emoji}',
+  'stickers.allowIncoming': 'Accept stickers',
+  'stickers.rateLimited': 'Too fast. Please wait a moment.',
 };
 
 const messages: Record<Locale, Record<MessageKey, string>> = { ru, en };

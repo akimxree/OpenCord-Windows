@@ -356,3 +356,12 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 
 /* Offline outbox message awaiting server acknowledgement. */
 .stream-message--pending .stream-bubble { opacity: .72; border-style: dashed; }
+/* Stage 7 — stickers overlay: separate visual layer, never part of the sent video track. */
+.sticker-overlay { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; }
+.sticker-overlay-item { position: absolute; line-height: 1; transform: translate(-50%, -50%); filter: drop-shadow(0 6px 12px rgba(0, 0, 0, .45)); animation: sticker-pop .35s cubic-bezier(.22, 1.4, .36, 1) both; }
+@keyframes sticker-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(.45) rotate(-8deg); } to { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(0); } }
+.sticker-palette { position: absolute; z-index: 8; top: 64px; left: 26px; display: flex; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 999px; background: rgba(10, 10, 14, .82); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); backdrop-filter: blur(12px); }
+.sticker-palette-btn { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: #fff; font-size: 17px; line-height: 1; cursor: pointer; transition: background .15s, transform .15s; }
+.sticker-palette-btn:hover, .sticker-palette-btn:focus-visible { background: rgba(255, 255, 255, .12); transform: scale(1.12); outline: none; }
+@media (max-width: 600px) { .sticker-palette { top: 52px; left: 12px; } .sticker-palette-btn { width: 24px; height: 24px; font-size: 15px; } }
+@media (prefers-reduced-motion: reduce) { .sticker-overlay-item { animation: none; } }

@@ -26,6 +26,9 @@ export interface CallPanelProps {
   remoteScreenVolume: number;
   onRemoteScreenVolumeChange: (volume: number) => void;
   remoteScreenAudioRef: RefObject<HTMLAudioElement | null>;
+  stickers?: { id: string; emoji: string; x: number; y: number; size: number }[];
+  incomingStickersAllowed: boolean;
+  onIncomingStickersChange: (allowed: boolean) => void;
   chatOpen: boolean;
   unreadChatCount: number;
   onScreenAudioEnabledChange: (enabled: boolean) => void;
@@ -54,7 +57,7 @@ export function formatCallDuration(seconds: number) {
 export function CallPanel({
   contactName, status, error, muted, cameraEnabled, remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled,
   screenAudioVolume, screenAudioAvailable, screenAudioWarning, screenQualityLabel, chatOpen, unreadChatCount,
-  remoteScreenAudioActive, remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
+  remoteScreenAudioActive, remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef, stickers, incomingStickersAllowed, onIncomingStickersChange,
   onAccept, onReject, onToggleMute, onToggleCamera, onToggleScreenShare, onToggleChat,
   onScreenAudioEnabledChange, onScreenAudioVolumeChange, onRemoteScreenVolumeChange, onEndCall,
 }: CallPanelProps) {
@@ -95,6 +98,7 @@ export function CallPanel({
         <div className="video-call-main-tile">
           {/* Audio is played only by the dedicated <audio> element so participant volume, sink and mute stay authoritative. */}
           <video ref={remoteVideoRef} className="video-call-remote-video" autoPlay playsInline muted />
+          <div className="sticker-overlay" aria-hidden="true">{stickers?.map((sticker) => <span key={sticker.id} className="sticker-overlay-item" style={{ left: `${sticker.x * 100}%`, top: `${sticker.y * 100}%`, fontSize: `${sticker.size}px` }}>{sticker.emoji}</span>)}</div>
           {isPending && <div className="video-call-placeholder">
             <div className="video-call-scene-glow" />
             <div className="video-call-placeholder-avatar">{initials}</div>
@@ -132,6 +136,7 @@ export function CallPanel({
         </div> : <div className="video-call-dock-wrap">
           <div className="screen-share-audio-controls">
             <label className="screen-share-audio-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} />{t('call.shareSystemAudio')}</label>
+            <label className="screen-share-audio-toggle"><input type="checkbox" checked={incomingStickersAllowed} onChange={(event) => onIncomingStickersChange(event.target.checked)} />{t('stickers.allowIncoming')}</label>
             {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
             {remoteScreenAudioActive && <label className="screen-share-audio-volume screen-share-remote-volume" title={t('call.remoteScreenVolumeTitle')}><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenVolumeAria')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
             {screenSharing && <span className="screen-share-quality">{t('call.screenQuality', { label: screenQualityLabel })}</span>}
