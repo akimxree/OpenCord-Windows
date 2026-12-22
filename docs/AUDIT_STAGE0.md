@@ -433,6 +433,11 @@
 - `src-tauri/src/lib.rs`: `user-cache.json` сохраняется после успешных `auth_login`/`auth_restore`; при сетевой ошибке `GET /auth/me` в `auth_restore` возвращается последний кэшированный `UserDto`. Токен всё ещё обязателен в Windows Credential Manager; `401` при доступном сервере удаляет токен и не использует кэш.
 - После офлайн-входа срабатывает уже реализованный fallback `messages_direct` → `history-cache.json` (пакет 3.1); outbox повторяется при reconnect (3.2/3.3).
 - Ограничения: кэш профиля/истории/очереди не шифруется at-rest; при 5xx fallback не применяется; офлайн-сценарий вживую не проверялся. Tauri 8 passed, сервер не менялся (13 passed), Tauri release пересобран.
+
+## 27. Этап 5, пакет 5.1 — шифрование локальных данных at-rest
+
+- `src-tauri/src/storage.rs`: `ring` ChaCha20-Poly1305 AEAD, ключ 256 бит в Windows Credential Manager (`local-cache-key`), формат `OCE1` + 12-байтовый случайный nonce + ciphertext/tag. Все `save_json/load_json` (`history-cache.json`, `outbox.json`, `user-cache.json`) шифруются; legacy plaintext читается и переписывается в зашифрованном виде при следующем сохранении. Ошибка keyring/повреждённый тег → явная ошибка, без plaintext-fallback.
+- Ограничения: это локальное at-rest шифрование, а не E2EE переписки на сервере; нет ротации ключа/безопасного затирания; автотест шифрования требует keyring и не добавлен; офлайн-сценарий вживую не проверялся.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
 ## 24. Этап 4, пакет 4.2 — UI устройств и привязка текущей сессии

@@ -224,3 +224,11 @@ See `docs/PACKAGE-2.0-STAGE3.4.md`.
 - [x] При сетевой ошибке `GET /auth/me` `auth_restore` возвращает кэшированный профиль (токен всё ещё должен быть в Windows Credential Manager; 401 по-прежнему удаляет токен и не использует кэш)
 - [x] После офлайн-входа React показывает кэш истории (3.1), outbox повторяется при восстановлении связи (3.2/3.3)
 - [ ] Кэш профиля/истории/очереди не зашифрован at-rest; при 5xx fallback не применяется; офлайн-сценарий вживую не проверялся
+
+
+## OpenCord 2.0 — этап 5, пакет 5.1 (шифрование локальных данных at-rest)
+See `docs/PACKAGE-2.0-STAGE5.1.md`.
+- [x] `ring` ChaCha20-Poly1305 AEAD; формат `OCE1` + случайный nonce + ciphertext/tag; ключ 256 бит в Windows Credential Manager (`local-cache-key`)
+- [x] Шифрование применяется ко всем `storage::save_json/load_json`: `history-cache.json`, `outbox.json`, `user-cache.json`; legacy plaintext читается и перешифровывается при следующем сохранении
+- [x] Повреждённый шифротекст/недоступный keyring → явная ошибка, без тихого plaintext-fallback
+- [ ] Это не E2EE на сервере; нет ротации ключа/безопасного затирания и автотестов шифрования (keyring); офлайн-сценарий вживую не проверялся
