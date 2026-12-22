@@ -23,7 +23,7 @@ import {
 } from './features/sounds/uiSounds';
 import './features/sounds/uiSounds.css';
 import {
-  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, messagePreviewText,
+  CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText,
   type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
   type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
   type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt,
@@ -133,6 +133,9 @@ export default function App() {
   const callStatusRef = useRef(voiceCall.call.status);
 
   useEffect(() => { peerRef.current = peer; }, [peer]);
+  useEffect(() => {
+    setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
+  }, [locale]);
   useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence, notifySounds }; }, [notifyMessages, presence, notifySounds]);
   useEffect(() => { uiSoundPreferencesRef.current = uiSoundPreferences; }, [uiSoundPreferences]);
   useEffect(() => {
@@ -317,8 +320,8 @@ export default function App() {
         }
         if (payload.message.senderId !== authUser.id && notificationPrefsRef.current.notifyMessages && notificationPrefsRef.current.presence !== 'busy') {
           const currentPeer = peerRef.current;
-          const senderName = currentPeer?.displayName || currentPeer?.username || 'Новое сообщение';
-          const preview = payload.message.content.startsWith('📎 ') ? 'Отправил вложение' : payload.message.content;
+          const senderName = currentPeer?.displayName || currentPeer?.username || t('toast.newMessage');
+          const preview = payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : payload.message.content;
           setNotifications((current) => [{
             id: payload.message.id,
             conversationId: payload.conversationId,
@@ -327,7 +330,7 @@ export default function App() {
             createdAt: payload.message.createdAt,
             read: false,
           }, ...current].slice(0, 30));
-          announce(`Новое сообщение от ${currentPeer?.displayName || currentPeer?.username || 'контакта'}`);
+          announce(t('inbox.newMessage', { name: currentPeer?.displayName || currentPeer?.username || t('toast.newMessage') }));
         }
         setMessages((current) => [...current, {
           id: payload.message.id,
@@ -479,8 +482,8 @@ export default function App() {
     try { await invoke('presence_set', { status: serverStatus });
       setPresence(value); localStorage.setItem('opencord-presence', value);
       if (authUser) setAuthUser({ ...authUser, status: serverStatus });
-      announce(`Статус синхронизирован: ${{ online: 'В сети', busy: 'Не беспокоить', offline: 'Невидимый' }[value]}`);
-    } catch (error) { announce(`Не удалось изменить статус: ${String(error)}`); }
+      announce(t('toast.statusSynced', { status: t(value === 'online' ? 'presence.online' : value === 'busy' ? 'presence.busy' : 'presence.invisible') }));
+    } catch (error) { announce(t('toast.statusFailed', { error: String(error) })); }
   };
   const updateNotification = (key: 'messages' | 'calls' | 'sounds', value: boolean) => {
     if (key === 'messages') { setNotifyMessages(value); localStorage.setItem('opencord-notify-messages', String(value)); }
@@ -529,7 +532,7 @@ export default function App() {
     try {
       const updated = await invoke<ApiMessage>('messages_edit', { messageId: editingMessageId, content: editingDraft });
       setMessages((current) => current.map((item) => item.id === updated.id ? { ...item, text: updated.content, editedAt: updated.editedAt } : item));
-      setEditingMessageId(null); setEditingDraft(''); announce('Сообщение изменено');
+      setEditingMessageId(null); setEditingDraft(''); announce(t('toast.messageEdited'));
     } catch (error) { announce(String(error)); }
   };
   const deleteMessage = async (messageId: string) => {
@@ -538,7 +541,7 @@ export default function App() {
       const deleted = await invoke<ApiMessage>('messages_delete', { messageId });
       setMessages((current) => current.map((item) => item.id === deleted.id ? { ...item, text: deleted.content, deletedAt: deleted.deletedAt } : item));
       setAttachmentsByMessage((current) => { const next = { ...current }; delete next[messageId]; return next; });
-      setMessageMenu(null); setDeleteConfirmMessageId(null); announce('Сообщение удалено');
+      setMessageMenu(null); setDeleteConfirmMessageId(null); announce(t('toast.messageDeleted'));
     } catch (error) { announce(String(error)); }
   };
   const openMessageMenu = (event: MouseEvent, message: Message) => {
@@ -554,7 +557,7 @@ export default function App() {
       else await invoke('messages_reaction_add', { messageId: message.id, emoji });
       const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
       setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions } : item));
-    } catch (error) { announce(`Не удалось изменить реакцию: ${String(error)}`); }
+    } catch (error) { announce(t('toast.reactionFailed', { error: String(error) })); }
   };
   const beginReply = (message: Message) => { setReplyTarget(message); setMessageMenu(null); requestAnimationFrame(() => inputRef.current?.focus()); };
   const messagePreview = (message: Message) => messagePreviewText(message);
@@ -569,16 +572,16 @@ export default function App() {
     const imageItem = items.find((item) => item.kind === 'file' && item.type.startsWith('image/'));
     if (!imageItem) return; // Regular text paste is handled by the textarea.
     event.preventDefault();
-    if (sendingClipboardImage) { announce('Дождитесь завершения отправки изображения.'); return; }
+    if (sendingClipboardImage) { announce(t('toast.waitClipboard')); return; }
     const file = imageItem.getAsFile();
     if (!file) { announce('Не удалось прочитать изображение из буфера обмена.'); return; }
     if (!(CLIPBOARD_IMAGE_TYPES as readonly string[]).includes(file.type)) {
-      announce(`Формат ${file.type || 'изображения'} не поддерживается. Используйте PNG, JPEG, WebP, GIF или BMP.`);
+      announce(t('toast.formatUnsupported', { mime: file.type || '—' }));
       return;
     }
-    if (file.size === 0) { announce('Изображение из буфера обмена пустое.'); return; }
+    if (file.size === 0) { announce(t('toast.clipboardEmpty')); return; }
     if (file.size > MAX_CLIPBOARD_IMAGE_BYTES) {
-      announce(`Изображение слишком большое: ${formatBytes(file.size)}. Лимит — 25 МБ.`);
+      announce(t('toast.imageTooLarge', { size: formatBytes(file.size) }));
       return;
     }
     try {
@@ -586,9 +589,9 @@ export default function App() {
       const name = `clipboard-${new Date().toISOString().replace(/[:.]/g, '-')}.${clipboardExtension(file.type)}`;
       setClipboardImage({ name, mimeType: file.type, sizeBytes: file.size, dataBase64, previewUrl: URL.createObjectURL(file) });
       setEmojiPickerOpen(false);
-      announce('Изображение вставлено. Проверьте предпросмотр и отправьте его.');
+      announce(t('toast.imagePasted'));
     } catch (error) {
-      announce(error instanceof Error ? error.message : 'Не удалось вставить изображение.');
+      announce(error instanceof Error ? error.message : t('toast.imagePasteFailed'));
     }
   };
 
@@ -613,7 +616,7 @@ export default function App() {
         // Keep the downloadable attachment card if preview generation is unavailable.
       }
     }
-    announce(`Файл ${result.attachment.originalFilename} отправлен`);
+    announce(t('toast.fileSent', { name: result.attachment.originalFilename }));
     playSound('fileSuccess');
   };
 
@@ -632,7 +635,7 @@ export default function App() {
       setClipboardImage(null);
     } catch (error) {
       playSound('sendError');
-      announce(`Не удалось отправить изображение: ${String(error)}`);
+      announce(t('toast.imageSendFailed', { error: String(error) }));
     } finally {
       setSendingClipboardImage(false);
     }
@@ -702,7 +705,7 @@ export default function App() {
         attachmentId: attachment.id,
         filename: attachment.originalFilename,
       });
-      if (saved) announce(`Файл ${attachment.originalFilename} сохранён`);
+      if (saved) announce(t('toast.fileSaved', { name: attachment.originalFilename }));
     } catch (error) {
       announce(String(error));
     }
@@ -714,7 +717,7 @@ export default function App() {
   };
   const peerName = peer?.displayName || peer?.username || 'Connecting…';
   const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
-  const peerStatusLabel = peerStatus === 'do-not-disturb' ? 'Do not disturb' : peerStatus === 'playing' ? 'Playing' : peerStatus === 'online' ? 'Online' : 'Offline';
+  const peerStatusLabel = peerStatus === 'do-not-disturb' ? t('peer.dnd') : peerStatus === 'playing' ? t('peer.playing') : peerStatus === 'online' ? t('peer.online') : t('peer.offline');
   const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
   const lastMessage = messages[messages.length - 1];
   const filtered = peerName.toLowerCase().includes(query.toLowerCase());
@@ -761,22 +764,22 @@ export default function App() {
     </nav>
 
     <aside className="inbox-panel" aria-label={t('inbox.conversations')}>
-      <div className="inbox-topline"><span>PRIVATE SPACE <b>01</b></span></div>
-      <div className="inbox-heading"><div><p>YOUR MESSAGES</p><h1>Inbox<span>.</span></h1></div></div>
+      <div className="inbox-topline"><span>{t('inbox.privateSpace')} <b>01</b></span></div>
+      <div className="inbox-heading"><div><p>{t('inbox.yourMessages')}</p><h1>Inbox<span>.</span></h1></div></div>
       <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
-      <div className="conversation-list-label"><span>RECENT</span><span>01</span></div>
+      <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>01</span></div>
       {filtered ? <button className="conversation-card conversation-card--active" aria-current="page">
         <div className="conversation-card-avatar"><Avatar name={peerName} size="md" status={peerStatus} /></div>
-        <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || "No messages yet"}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
+        <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
         
-      </button> : <div className="inbox-empty"><Search size={18} /><span>No conversations found</span></div>}
-      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? "Live connection" : "Reconnecting…"}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><div className="footer-user"><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{presence === 'online' ? 'В сети' : presence === 'busy' ? 'Не беспокоить' : 'Невидимый'}</span></div><ChevronDown size={15} /></div></div>
+      </button> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
+      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><div className="footer-user"><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></div></div>
     </aside>
 
     <section className="conversation-stage" aria-label={`Conversation with ${peerName}`}>
       <header className="stage-header">
-        <div className="stage-identity"><div className="stage-avatar"><Avatar name={peerName} size="md" status={peerStatus} /></div><div><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel} <span className="presence-separator">·</span> {peer?.username || "Private contact"}</div></div></div>
-        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label="Toggle contact details" title="Contact details" onClick={() => setInfoOpen((value) => !value)}><Info size={18} /></button></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar name={peerName} size="md" status={peerStatus} /></div><div><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} onClick={() => setInfoOpen((value) => !value)}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
@@ -788,9 +791,9 @@ export default function App() {
         </>}
       </div> : <>
         <div className="stage-scroll" ref={scrollRef} aria-live="polite">
-          <div className="day-marker"><span /> <b>{messages.length ? new Intl.DateTimeFormat([], { day: "2-digit", month: "long", year: "numeric" }).format(new Date(messages[0].createdAt)).toUpperCase() : "PRIVATE CONVERSATION"}</b> <span /></div>
+          <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">A PRIVATE CONVERSATION <span>— MADE FOR TWO</span></div><h2>{messages.length ? <>A space for<br /><em>your conversations.</em></> : <>Good conversations<br /><em>start somewhere.</em></>}</h2><p>{messages.length ? `You and ${peerName} are connected.` : `You and ${peerName} are connected. Send the first message.`}</p></div>
-          <div className="message-stream">{messagesLoading && <div className="message-state">Loading conversation…</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">No messages yet. Say hello.</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
+          <div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{messagesError}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
             {!message.mine && <Avatar name={peerName} size="sm" className="stream-avatar" />}
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{peerName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
@@ -816,10 +819,10 @@ export default function App() {
     {preferencesOpen && <section className="presence-popover" role="dialog" aria-label={t('presence.profileAndStatus')}><div className="presence-popover-head"><strong>{t('presence.myStatus')}</strong><button className="plain-icon" onClick={() => setPreferencesOpen(false)} aria-label={t('common.close')}><X size={15}/></button></div><div className="presence-user"><Avatar name={authUser.displayName} size="lg"/><div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div></div><div className="presence-language"><span>{t('language.label')}</span><LanguageSwitch /></div><div className="presence-options">{[{id:'online',label:t('presence.online'),hint:t('presence.available'),icon:<Circle size={13}/>},{id:'busy',label:t('presence.busy'),hint:t('presence.muteNotifications'),icon:<Moon size={13}/>},{id:'offline',label:t('presence.invisible'),hint:t('presence.showOffline'),icon:<Circle size={13}/>}].map((item) => <button key={item.id} className={`presence-option${presence===item.id?' presence-option--active':''}`} onClick={() => changePresence(item.id)}>{item.icon}<span><b>{item.label}</b><small>{item.hint}</small></span>{presence===item.id && <Check size={15}/>}</button>)}</div><button className="presence-settings-link" onClick={() => { setPreferencesOpen(false); setNotificationsOpen(true); }}><Settings2 size={14}/> {t('presence.notificationSettings')}</button></section>}
     {notificationsOpen && <section className="notifications-popover" role="dialog" aria-label={t('notifications.title')}><div className="presence-popover-head"><div><strong>{t('notifications.title')}</strong><small>{t('notifications.local')}</small></div><button className="plain-icon" onClick={() => setNotificationsOpen(false)} aria-label={t('common.close')}><X size={15}/></button></div>{notifications.length === 0 ? <div className="notification-empty"><span><BellRing size={20}/></span><b>{t('notifications.quiet')}</b><p>{t('notifications.quietHint')}</p></div> : <div className="notification-live-list">{notifications.map((item) => <article className={`notification-live-item${item.read ? '' : ' notification-live-item--unread'}`} key={item.id}><span className="notification-live-dot"/><div><strong>{item.senderName}</strong><p>{item.preview}</p><time>{formatMessageTime(item.createdAt)}</time></div></article>)}</div>}<div className="notification-preferences"><strong>{t('notifications.quick')}</strong><label><span><Bell size={15}/> {t('notifications.messages')}</span><input type="checkbox" checked={notifyMessages} onChange={(e) => updateNotification('messages',e.target.checked)}/></label><label><span><Phone size={15}/> {t('notifications.calls')}</span><input type="checkbox" checked={notifyCalls} onChange={(e) => updateNotification('calls',e.target.checked)}/></label><label><span><Volume2 size={15}/> {t('notifications.sounds')}</span><input type="checkbox" checked={notifySounds} onChange={(e) => updateNotification('sounds',e.target.checked)}/></label><div className="ui-sound-settings"><strong>{t('notifications.uiSounds')}</strong><label className="ui-sound-volume"><span>{t('notifications.volume')} <output>{Math.round(uiSoundPreferences.volume * 100)}%</output></span><input type="range" min="0" max="1" step="0.01" value={uiSoundPreferences.volume} disabled={!notifySounds} onChange={(e) => setUiSoundVolume(Number(e.target.value))}/></label><div className="ui-sound-categories">{(['messages','notifications','files','errors'] as UiSoundCategory[]).map((category) => <label key={category}><input type="checkbox" checked={uiSoundPreferences.categories[category]} disabled={!notifySounds} onChange={(e) => setUiSoundCategory(category, e.target.checked)}/>{t(`sound.${category}` as MessageKey)}</label>)}</div></div></div></section>}
     <aside className={`context-panel${infoOpen ? ' context-panel--open' : ''}`} aria-hidden={!infoOpen}>
-      <div className="context-header"><span>DETAILS</span><button className="plain-icon" aria-label="Close details" onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
-      <div className="context-profile"><div className="context-profile-orbit"><Avatar name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || "Private contact"}</div></div>
-      <div className="context-section"><div className="context-section-heading"><span>SHARED SPACE</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>Files</strong><small>{Object.values(attachmentsByMessage).flat().length} items shared</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>Media</strong><small>Images and videos</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
-      <div className="context-section context-security"><div className="context-section-heading"><span>CONNECTION</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>Private connection</strong><small>Your conversations stay between you two.</small></div></div></div>
+      <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
+      <div className="context-profile"><div className="context-profile-orbit"><Avatar name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
+      <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
+      <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
     </aside>
     {messageMenu && <div className="message-context-menu" style={{ left: messageMenu.x, top: messageMenu.y }} onClick={(event) => event.stopPropagation()}><button onClick={() => { const selected = messages.find((item) => item.id === messageMenu.id); if (selected) beginReply(selected); }}><Reply size={14}/> {t('chat.reply')}</button>{messages.find((item) => item.id === messageMenu.id)?.mine && (attachmentsByMessage[messageMenu.id]?.length ?? 0) === 0 && <button onClick={() => { const selected = messages.find((item) => item.id === messageMenu.id); if (selected) { setEditingMessageId(selected.id); setEditingDraft(selected.text); } setMessageMenu(null); }}><Pencil size={14}/> Редактировать</button>}{messages.find((item) => item.id === messageMenu.id)?.mine && <button className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(messageMenu.id); setMessageMenu(null); }}><Trash2 size={14}/> Удалить</button>}</div>}

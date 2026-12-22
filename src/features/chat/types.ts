@@ -1,3 +1,5 @@
+import { getLocale } from '../../localization';
+
 /** Shared client-side chat/message types used by the main chat and in-call chat. */
 export type ApiMessage = {
   id: string;
@@ -71,11 +73,22 @@ export const MAX_CLIPBOARD_IMAGE_BYTES = 25 * 1024 * 1024;
 export const CLIPBOARD_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp'] as const;
 
 export function formatBytes(bytes: number) {
-  return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const isRu = getLocale() === 'ru';
+  if (bytes < 1024 * 1024) {
+    const value = new Intl.NumberFormat(isRu ? 'ru-RU' : 'en-US').format(Math.max(1, Math.round(bytes / 1024)));
+    return `${value} ${isRu ? 'КБ' : 'KB'}`;
+  }
+  const value = (bytes / (1024 * 1024)).toFixed(1);
+  return `${isRu ? value.replace('.', ',') : value} ${isRu ? 'МБ' : 'MB'}`;
 }
 
 export function formatMessageTime(value: string) {
-  return new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  return new Intl.DateTimeFormat(getLocale() === 'ru' ? 'ru-RU' : 'en-US', { hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+}
+
+export function formatMessageDate(value: string) {
+  return new Intl.DateTimeFormat(getLocale() === 'ru' ? 'ru-RU' : 'en-US', { day: '2-digit', month: 'long', year: 'numeric' })
+    .format(new Date(value)).toUpperCase();
 }
 
 export function messagePreviewText(message: Pick<Message, 'deletedAt' | 'text'>) {
