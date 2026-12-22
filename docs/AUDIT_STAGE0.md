@@ -428,3 +428,11 @@
 - `GET /devices` — устройства пользователя с `current`; `DELETE /devices/{id}` — `revoked_at`, удаление presence-соединений и отзыв всех сессий устройства в транзакции. Tauri хранит `device.json` (UUID установки) и получил команды `device_identity_get`/`devices_list`/`device_revoke`; React-UI списка устройств ещё не добавлен.
 - Сервер: **13 passed** (11 unit + 2 main; тест `device_headers_are_validated_and_sanitized`); Tauri: 8 passed, Cargo.lock обновлён (uuid). Миграция проверена на production-БД в rolled-back транзакции. Данные устройства — идентификатор, не секрет; криптографические ключи/attestation — Stage 5.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
+
+## 24. Этап 4, пакет 4.2 — UI устройств и привязка текущей сессии
+
+Подробности — в [PACKAGE-2.0-STAGE4.2.md](PACKAGE-2.0-STAGE4.2.md).
+
+- В `AudioVideoSettings` добавлен раздел «Устройства»: `devices_list`, имя/«Это устройство»/дата/«Отозвано», кнопка «Отозвать» с confirm/состоянием/ошибкой; новые ключи ru/en и CSS.
+- Tauri `auth_restore` отправляет `x-opencord-device-id`/`x-opencord-device-name`; серверный `GET /auth/me` upsert’ит устройство и привязывает текущую сессию к `device_id` (для сессий, созданных до миграции 4.1). Миграций нет.
+- Проверки: `tsc --noEmit` 0 ошибок, сервер 13 passed, Tauri 8 passed; сервер обновлён на VPS с бэкапом `/opt/opencord/backups/20261222T221424Z` и откат-образом `pre-d42-20261223` (итог — в package notes). Ограничения: device key — идентификатор, не криптографический ключ; двухклиентный отзыв вживую не проверялся.

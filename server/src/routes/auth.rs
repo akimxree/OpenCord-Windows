@@ -58,8 +58,19 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
 pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserDto>, AppError> {
     let token_hash = hash_session_token(bearer(&headers)?);
     let row = sqlx::query("SELECT u.id, u.username, u.display_name, u.status_preference AS status FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()")
-        .bind(token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
+        .bind(&token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
         .ok_or(AppError::Unauthorized)?;
+    let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+    if let Some(key) = super::devices::header_device_key(&headers) {
+        let name = super::devices::header_device_name(&headers);
+        if let Ok(device_id) = sqlx::query_scalar::<_, Uuid>(
+            "INSERT INTO devices (id, user_id, device_key, name) VALUES ($1,$2,$3,$4) \
+             ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL RETURNING id"
+        ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).fetch_one(&state.db).await {
+            let _ = sqlx::query("UPDATE sessions SET device_id=$1 WHERE token_hash=$2 AND device_id IS DISTINCT FROM $1")
+                .bind(device_id).bind(&token_hash).execute(&state.db).await;
+        }
+    }
     Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? }))
 }
 

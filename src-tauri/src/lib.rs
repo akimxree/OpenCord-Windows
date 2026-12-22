@@ -115,8 +115,9 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
 }
 
 #[tauri::command]
-async fn auth_restore() -> Result<Option<UserDto>, String> {
+async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> {
     let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
     let entry = token_entry()?;
     let token = match entry.get_password() {
         Ok(token) => token,
@@ -127,6 +128,8 @@ async fn auth_restore() -> Result<Option<UserDto>, String> {
     let response = http_client()
         .get(format!("{api_base}/auth/me"))
         .bearer_auth(&token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
         .send()
         .await
         .map_err(|_| "Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string())?;
