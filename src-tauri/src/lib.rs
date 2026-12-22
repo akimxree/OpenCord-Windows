@@ -6,6 +6,7 @@ use std::time::Duration;
 use tauri::Emitter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
+mod storage;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
@@ -207,6 +208,16 @@ struct DirectConversationDto {
     conversation_id: String,
     peer: PeerDto,
     messages: Vec<MessageDto>,
+}
+
+#[tauri::command]
+async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto) -> Result<(), String> {
+    storage::save_json(&app, "history-cache.json", &cache).await
+}
+
+#[tauri::command]
+async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
+    storage::load_json(&app, "history-cache.json").await
 }
 
 fn read_session_token() -> Result<String, String> {
@@ -885,7 +896,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

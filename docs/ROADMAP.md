@@ -161,3 +161,12 @@ See `docs/PACKAGE-2.0-STAGE2.1.md`.
 - [x] `npx tsc --noEmit` — 0 ошибок, `npm run build` успешно, полнота `en`-словаря проверяется компилятором
 - [x] Stage 2.2: тосты/`announce`, подписи оболочки/деталей, локалезависимые `formatBytes`, `formatMessageTime`, `formatMessageDate`; пересчёт времени сообщений при смене языка
 - [ ] Остаются ошибки Tauri/Rust русскими строками, декоративный бренд-копирайт, подтверждение удаления и часть aria; далее этап 3 — локальное хранилище/синхронизация
+
+
+## OpenCord 2.0 — этап 3, пакет 3.1 (локальный кэш истории)
+See `docs/PACKAGE-2.0-STAGE3.1.md`.
+- [x] Rust-модуль `storage.rs`: JSON-кэш в `app_data_dir()/cache/`, атомарная запись через `.tmp` + rename, явная ошибка повреждённого кэша
+- [x] Tauri-команды `local_history_save(cache)` / `local_history_load()` с DTO ответа `messages_direct`; зарегистрированы в `generate_handler!`
+- [x] Клиент сохраняет переписку после успешной загрузки и с дебаунсом 500 мс при изменениях; при ошибке `messages_direct` показывает последний кэш вместо пустого экрана
+- [x] `npx tsc --noEmit` 0 ошибок, `npm run build` OK, Tauri `cargo check`/`cargo test` — 8 passed; Tauri release пересобран
+- [ ] Ограничения: `auth_restore` требует сеть при запуске, кэшируется только история (без вложений/реакций/квитанций), нет outbox/офлайн-очереди и шифрования локального файла — Stage 3.2+

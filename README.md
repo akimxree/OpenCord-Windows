@@ -74,6 +74,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/PACKAGE-2.0-STAGE1.6.md](docs/PACKAGE-2.0-STAGE1.6.md) — безопасность D16: CSP, rate limit, 401, таймауты, WS-аутентификация.
 - [docs/PACKAGE-2.0-STAGE2.1.md](docs/PACKAGE-2.0-STAGE2.1.md) — основа локализации ru/en: словарь, переключатель языка, переведённые экраны входа/звонков/настроек/уведомлений.
 - [docs/PACKAGE-2.0-STAGE2.2.md](docs/PACKAGE-2.0-STAGE2.2.md) — локализация тостов/подписей, форматы дат и размеров по выбранной локали.
+- [docs/PACKAGE-2.0-STAGE3.1.md](docs/PACKAGE-2.0-STAGE3.1.md) — локальный кэш истории переписки в Tauri (Rust), fallback при недоступности сервера.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

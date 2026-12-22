@@ -136,6 +136,32 @@ export default function App() {
   useEffect(() => {
     setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
   }, [locale]);
+  useEffect(() => {
+    const userId = authUser?.id;
+    if (!userId || !peer || !conversationId) return;
+    const cachePeer = peer;
+    const cacheConversationId = conversationId;
+    const cacheMessages = messages;
+    const timer = window.setTimeout(() => {
+      const cache: DirectConversation = {
+        conversationId: cacheConversationId,
+        peer: cachePeer,
+        messages: cacheMessages.map((item) => ({
+          id: item.id,
+          senderId: item.mine ? userId : cachePeer.id,
+          content: item.text,
+          createdAt: item.createdAt,
+          editedAt: item.editedAt ?? null,
+          deletedAt: item.deletedAt ?? null,
+          replyToMessageId: item.replyToMessageId ?? null,
+          replyToAuthor: item.replyToAuthor ?? null,
+          replyToContent: item.replyToContent ?? null,
+        })),
+      };
+      void invoke('local_history_save', { cache }).catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.id, peer, conversationId, messages]);
   useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence, notifySounds }; }, [notifyMessages, presence, notifySounds]);
   useEffect(() => { uiSoundPreferencesRef.current = uiSoundPreferences; }, [uiSoundPreferences]);
   useEffect(() => {
@@ -228,6 +254,7 @@ export default function App() {
         }));
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
+        void invoke('local_history_save', { cache: conversation }).catch(() => {});
         void Promise.all(mapped.map(async (message) => {
           try {
             const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
@@ -246,7 +273,27 @@ export default function App() {
         setAttachmentPreviews({});
         await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       })
-      .catch((error) => { if (active) setMessagesError(String(error)); })
+      .catch(async (error) => {
+        if (!active) return;
+        // Server is unreachable: fall back to the last locally cached copy of
+        // this conversation (attachments/receipts will refresh after reconnect).
+        try {
+          const cached = await invoke<DirectConversation | null>('local_history_load');
+          if (!active) return;
+          if (!cached) { setMessagesError(String(error)); return; }
+          setPeer({ ...cached.peer, status: presenceSnapshotRef.current[cached.peer.id] ?? cached.peer.status });
+          setConversationId(cached.conversationId);
+          const mapped = cached.messages.map((item) => ({
+            id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
+            mine: item.senderId === authUser.id, createdAt: item.createdAt,
+            editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
+            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+          }));
+          messageIdsRef.current = new Set(mapped.map((item) => item.id));
+          setMessages(mapped);
+          setMessagesError('');
+        } catch { if (active) setMessagesError(String(error)); }
+      })
       .finally(() => { if (active) setMessagesLoading(false); });
     return () => { active = false; };
   }, [authUser?.id]);
