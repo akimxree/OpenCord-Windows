@@ -1,0 +1,10 @@
+/* D8 — interface sound preferences inside the notifications popover. */
+.ui-sound-settings { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, .08); }
+.ui-sound-settings > strong { color: #c6c7ce; font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.ui-sound-volume { display: grid; gap: 5px; color: #a0a1aa; font-size: 10px; }
+.ui-sound-volume > span { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ui-sound-volume output { color: #00d2ff; font-variant-numeric: tabular-nums; }
+.ui-sound-volume input { width: 100%; accent-color: #ff5e00; }
+.ui-sound-categories { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.ui-sound-categories label { display: flex; align-items: center; gap: 6px; color: #a0a1aa; font-size: 10px; cursor: pointer; }
+.ui-sound-categories input { accent-color: #ff5e00; }

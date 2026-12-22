@@ -345,3 +345,13 @@
 - Проверки: `tsc --noEmit` 0 ошибок, `npm run build` OK, `server` — check OK и **9 passed** (7 unit + 2 main, добавлен тест `send_request_accepts_optional_client_id`), `src-tauri` — check OK и **8 passed**; Tauri release пересобран. Миграция проверена в `BEGIN; <up.sql>; ROLLBACK;` на production-БД (ALTER/CREATE INDEX OK, колонка после ROLLBACK отсутствует).
 - VPS: свежий бэкап `/opt/opencord/backups/20261222T205245Z`, откат-образ `opencord-backend:pre-d5-20261222` (`sha256:14831b1c4180…`), бэкап исходников `source-before-d5-20261222.tar.gz`; образ пересобран и выложен — контейнер healthy, `/health/ready` = ready, `_sqlx_migrations` содержит `20261223000000|t`, колонка `client_id` на месте; новый образ `sha256:a0181b60db32…`. План отката после миграции — см. package notes (down SQL + удаление записи версии либо восстановление БД из бэкапа).
 - **Следующее:** D8 (уведомления/звуки), D12–D13 (вложения/GC), D16 (CSP/rate limit), этап 2 — локализация ru/en.
+
+## 15. Пакет 1.4 — D8 (звуки интерфейса и уведомления)
+
+Подробности — в [PACKAGE-2.0-STAGE1.4.md](PACKAGE-2.0-STAGE1.4.md).
+
+- Новый модуль `src/features/sounds/uiSounds.ts` с отдельным `AudioContext` и синтезированными мягкими тонами: `messageIncoming`, `messageOutgoing`, `notification`, `fileSuccess`, `sendError`; категории `messages/notifications/files/errors`; громкость и категории хранятся в `opencord.ui-sounds.v1`; осцилляторы и контекст освобождаются, разблокировка по первому pointer/keydown.
+- `src/App.tsx`: звук входящего/уведомления в фоне, исходящего, успешной отправки файла, ошибок отправки; `notifySounds` управляет звуками интерфейса; `notifyCalls=false` отключает звонковые звуки через `callSoundsEnabled`. В popover «Уведомления» — слайдер громкости и переключатели категорий.
+- **Ограничения:** звонковые тоны остаются в `callSounds.ts` (отдельный контекст, не смешивается); системных уведомлений ОС/трея нет; автотест вывода звука невозможен без аудиоустройства — проверены `tsc` и `npm run build`.
+- **Проверки:** `npx tsc --noEmit` — 0 ошибок, `npm run build` — успешно; Rust-код не менялся с пакета 1.3 (сервер 9 passed, Tauri 8 passed).
+- **Следующее:** D12–D13 (потоковые вложения/GC), D16 (CSP/rate limit), этап 2 — локализация ru/en.

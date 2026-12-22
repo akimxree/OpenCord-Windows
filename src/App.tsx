@@ -16,6 +16,11 @@ import { useVoiceCall } from './hooks/useVoiceCall';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import {
+  UI_SOUND_CATEGORY_LABELS, disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
+  type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
+} from './features/sounds/uiSounds';
+import './features/sounds/uiSounds.css';
+import {
   CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, messagePreviewText,
   type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
   type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
@@ -99,6 +104,7 @@ export default function App() {
   const [notifyMessages, setNotifyMessages] = useState(() => localStorage.getItem('opencord-notify-messages') !== 'false');
   const [notifyCalls, setNotifyCalls] = useState(() => localStorage.getItem('opencord-notify-calls') !== 'false');
   const [notifySounds, setNotifySounds] = useState(() => localStorage.getItem('opencord-notify-sounds') !== 'false');
+  const [uiSoundPreferences, setUiSoundPreferences] = useState<UiSoundPreferences>(loadUiSoundPreferences);
   const [query, setQuery] = useState('');
   const [callChatOpen, setCallChatOpen] = useState(() => localStorage.getItem(CALL_CHAT_SETTINGS.open) === 'true');
   const [callChatWidth, setCallChatWidth] = useState(() => {
@@ -117,12 +123,24 @@ export default function App() {
   const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, string>>({});
-  const notificationPrefsRef = useRef({ notifyMessages, presence });
+  const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
+  const uiSoundPreferencesRef = useRef(uiSoundPreferences);
   const callChatOpenRef = useRef(callChatOpen);
   const callStatusRef = useRef(voiceCall.call.status);
 
   useEffect(() => { peerRef.current = peer; }, [peer]);
-  useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence }; }, [notifyMessages, presence]);
+  useEffect(() => { notificationPrefsRef.current = { notifyMessages, presence, notifySounds }; }, [notifyMessages, presence, notifySounds]);
+  useEffect(() => { uiSoundPreferencesRef.current = uiSoundPreferences; }, [uiSoundPreferences]);
+  useEffect(() => {
+    const unlock = () => unlockUiSounds();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock);
+    return () => { window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); disposeUiSounds(); };
+  }, []);
+  useEffect(() => {
+    // «Входящие звонки» off also silences the existing call ringtone loop.
+    if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
+  }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
   useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
   useEffect(() => {
     callStatusRef.current = voiceCall.call.status;
@@ -131,6 +149,22 @@ export default function App() {
   useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.width, String(callChatWidth)); } catch { /* Layout preference stays in memory. */ } }, [callChatWidth]);
   useEffect(() => { try { localStorage.setItem(CALL_CHAT_SETTINGS.open, String(callChatOpen)); } catch { /* Layout preference stays in memory. */ } }, [callChatOpen]);
   useEffect(() => () => { if (clipboardImage) URL.revokeObjectURL(clipboardImage.previewUrl); }, [clipboardImage]);
+
+  const playSound = (event: UiSoundEvent) => playUiSound(event, uiSoundPreferencesRef.current, notificationPrefsRef.current.notifySounds);
+  const setUiSoundCategory = (category: UiSoundCategory, value: boolean) => {
+    setUiSoundPreferences((current) => {
+      const next = { ...current, categories: { ...current.categories, [category]: value } };
+      saveUiSoundPreferences(next);
+      return next;
+    });
+  };
+  const setUiSoundVolume = (volume: number) => {
+    setUiSoundPreferences((current) => {
+      const next = { ...current, volume: Math.max(0, Math.min(1, volume)) };
+      saveUiSoundPreferences(next);
+      return next;
+    });
+  };
 
   const loadAttachmentsForMessage = async (messageId: string) => {
     try {
@@ -299,6 +333,7 @@ export default function App() {
           createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: [], receipts: [],
         }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
         if (payload.message.senderId !== authUser.id) {
+          playSound(document.visibilityState === 'visible' && document.hasFocus() ? 'messageIncoming' : 'notification');
           void invoke('messages_mark_delivered', { messageId: payload.message.id }).then(() => {
             if (document.visibilityState === 'visible' && document.hasFocus()) {
               return invoke('messages_mark_read', { messageId: payload.message.id }).then(() => { readReportedRef.current.add(payload.message.id); });
@@ -472,8 +507,10 @@ export default function App() {
       setDraft('');
       setReplyTarget(null);
       pendingSendRef.current = null;
+      playSound('messageOutgoing');
       requestAnimationFrame(() => { inputRef.current?.focus(); });
     } catch (error) {
+      playSound('sendError');
       setMessagesError(String(error));
     } finally {
       setSending(false);
@@ -569,6 +606,7 @@ export default function App() {
       }
     }
     announce(`Файл ${result.attachment.originalFilename} отправлен`);
+    playSound('fileSuccess');
   };
 
   const sendClipboardImage = async () => {
@@ -585,6 +623,7 @@ export default function App() {
       await applyUploadedAttachment(result);
       setClipboardImage(null);
     } catch (error) {
+      playSound('sendError');
       announce(`Не удалось отправить изображение: ${String(error)}`);
     } finally {
       setSendingClipboardImage(false);
@@ -640,6 +679,7 @@ export default function App() {
       if (!result) return;
       await applyUploadedAttachment(result);
     } catch (error) {
+      playSound('sendError');
       announce(String(error));
     } finally {
       unlistenProgress?.();
@@ -766,7 +806,7 @@ export default function App() {
     </section>
 
     {preferencesOpen && <section className="presence-popover" role="dialog" aria-label="Профиль и статус"><div className="presence-popover-head"><strong>Мой статус</strong><button className="plain-icon" onClick={() => setPreferencesOpen(false)} aria-label="Закрыть"><X size={15}/></button></div><div className="presence-user"><Avatar name={authUser.displayName} size="lg"/><div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div></div><div className="presence-options">{[{id:'online',label:'В сети',hint:'Доступен для общения',icon:<Circle size={13}/>},{id:'busy',label:'Не беспокоить',hint:'Приглушить уведомления',icon:<Moon size={13}/>},{id:'offline',label:'Невидимый',hint:'Показывать статус офлайн',icon:<Circle size={13}/>}].map((item) => <button key={item.id} className={`presence-option${presence===item.id?' presence-option--active':''}`} onClick={() => changePresence(item.id)}>{item.icon}<span><b>{item.label}</b><small>{item.hint}</small></span>{presence===item.id && <Check size={15}/>}</button>)}</div><button className="presence-settings-link" onClick={() => { setPreferencesOpen(false); setNotificationsOpen(true); }}><Settings2 size={14}/> Настройки уведомлений</button></section>}
-    {notificationsOpen && <section className="notifications-popover" role="dialog" aria-label="Уведомления"><div className="presence-popover-head"><div><strong>Уведомления</strong><small>Локальные предпочтения приложения</small></div><button className="plain-icon" onClick={() => setNotificationsOpen(false)} aria-label="Закрыть"><X size={15}/></button></div>{notifications.length === 0 ? <div className="notification-empty"><span><BellRing size={20}/></span><b>Пока тихо</b><p>Новых уведомлений в этой сессии нет.</p></div> : <div className="notification-live-list">{notifications.map((item) => <article className={`notification-live-item${item.read ? '' : ' notification-live-item--unread'}`} key={item.id}><span className="notification-live-dot"/><div><strong>{item.senderName}</strong><p>{item.preview}</p><time>{formatMessageTime(item.createdAt)}</time></div></article>)}</div>}<div className="notification-preferences"><strong>Быстрые настройки</strong><label><span><Bell size={15}/> Сообщения</span><input type="checkbox" checked={notifyMessages} onChange={(e) => updateNotification('messages',e.target.checked)}/></label><label><span><Phone size={15}/> Входящие звонки</span><input type="checkbox" checked={notifyCalls} onChange={(e) => updateNotification('calls',e.target.checked)}/></label><label><span><Volume2 size={15}/> Звуки уведомлений</span><input type="checkbox" checked={notifySounds} onChange={(e) => updateNotification('sounds',e.target.checked)}/></label></div></section>}
+    {notificationsOpen && <section className="notifications-popover" role="dialog" aria-label="Уведомления"><div className="presence-popover-head"><div><strong>Уведомления</strong><small>Локальные предпочтения приложения</small></div><button className="plain-icon" onClick={() => setNotificationsOpen(false)} aria-label="Закрыть"><X size={15}/></button></div>{notifications.length === 0 ? <div className="notification-empty"><span><BellRing size={20}/></span><b>Пока тихо</b><p>Новых уведомлений в этой сессии нет.</p></div> : <div className="notification-live-list">{notifications.map((item) => <article className={`notification-live-item${item.read ? '' : ' notification-live-item--unread'}`} key={item.id}><span className="notification-live-dot"/><div><strong>{item.senderName}</strong><p>{item.preview}</p><time>{formatMessageTime(item.createdAt)}</time></div></article>)}</div>}<div className="notification-preferences"><strong>Быстрые настройки</strong><label><span><Bell size={15}/> Сообщения</span><input type="checkbox" checked={notifyMessages} onChange={(e) => updateNotification('messages',e.target.checked)}/></label><label><span><Phone size={15}/> Входящие звонки</span><input type="checkbox" checked={notifyCalls} onChange={(e) => updateNotification('calls',e.target.checked)}/></label><label><span><Volume2 size={15}/> Звуки уведомлений</span><input type="checkbox" checked={notifySounds} onChange={(e) => updateNotification('sounds',e.target.checked)}/></label><div className="ui-sound-settings"><strong>Звуки интерфейса</strong><label className="ui-sound-volume"><span>Громкость <output>{Math.round(uiSoundPreferences.volume * 100)}%</output></span><input type="range" min="0" max="1" step="0.01" value={uiSoundPreferences.volume} disabled={!notifySounds} onChange={(e) => setUiSoundVolume(Number(e.target.value))}/></label><div className="ui-sound-categories">{(['messages','notifications','files','errors'] as UiSoundCategory[]).map((category) => <label key={category}><input type="checkbox" checked={uiSoundPreferences.categories[category]} disabled={!notifySounds} onChange={(e) => setUiSoundCategory(category, e.target.checked)}/>{UI_SOUND_CATEGORY_LABELS[category]}</label>)}</div></div></div></section>}
     <aside className={`context-panel${infoOpen ? ' context-panel--open' : ''}`} aria-hidden={!infoOpen}>
       <div className="context-header"><span>DETAILS</span><button className="plain-icon" aria-label="Close details" onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
       <div className="context-profile"><div className="context-profile-orbit"><Avatar name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || "Private contact"}</div></div>
