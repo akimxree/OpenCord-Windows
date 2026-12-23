@@ -557,6 +557,11 @@
 
 - `conversation_safety_number(conversation_id)` получает bundle собеседника через `/devices/conversation/{id}/bundle` (расходует один OTP), проверяет подпись `peer_prekey_verify`, берёт свой профиль из `/auth/me`, публичный Ed25519 identity key из `device_signing_keypair` и считает `e2ee::safety_number` (60 цифр, 12 групп) от `userId`/ключей обоих. Возвращает `SafetyNumberResult {code, peerUserId, peerDeviceId, peerPublicKey}`.
 - Tauri: 16 passed, `cargo check` OK, `tauri build` exit 0. UI-экран сверки пока не добавлен; команда каждый вызов расходует OTP (для будущей оптимизации нужен endpoint без OTP).
+
+## 47. Этап 5.5h — UI safety number
+
+- `src/App.tsx`: состояния `safetyOpen/safetyCode/safetyError/safetyLoading`, `showSafetyNumber()` вызывает `invoke('conversation_safety_number', { conversationId })`; кнопка с иконкой `ShieldCheck` в боковой панели (перед настройками); модалка `.av-settings` с заголовком «Код безопасности / Safety number», загрузкой/ошибкой/кодом `.safety-code` (12 групп цифр, selectable) и пояснением. Ключи локализации `safety.title/hint/note` (ru/en); CSS `.safety-code` в `CallPanel.css`.
+- Ограничение: каждый показ кода расходует один OTP (нужен endpoint идентичности без OTP); safety number подтверждает Ed25519 identity keys устройств и не заменяет ручную сверку. `npx tsc --noEmit` 0 ошибок; `npm run tauri build -- --no-bundle` exit 0.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

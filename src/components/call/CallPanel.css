@@ -369,3 +369,5 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 .load-older-button { display: block; margin: 0 auto 10px; padding: 6px 14px; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; background: rgba(255,255,255,.04); color: #a9b4c1; font-size: 10px; cursor: pointer; }
 .load-older-button:hover { background: rgba(255,255,255,.08); color: #fff; }
 .load-older-button:disabled { opacity: .5; cursor: default; }
+
+.safety-code { margin: 18px 0; padding: 18px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; background: rgba(255,255,255,.03); color: #f2f3f7; font: 600 20px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; text-align: center; word-spacing: .18em; user-select: all; }

@@ -301,3 +301,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Safety number не подключён к UI/получению peer identity key (команда/экран верификации)
 - [x] Stage 5.5g: Tauri-команда `conversation_safety_number(conversation_id)` — получает и проверяет peer bundle, объединяет свой Ed25519 identity key/user id из `/auth/me` с ключом/`userId` собеседника, возвращает `{code,peerUserId,peerDeviceId,peerPublicKey}`; UI пока не показывает
 - [ ] Safety number UI и endpoint идентичности без расхода OTP — позже
+- [x] Stage 5.5h: UI safety number — кнопка-щит в боковой панели, модалка «Код безопасности / Safety number» с загрузкой, 60-значным кодом (12 групп), ошибкой и пояснением; ключи ru/en, CSS `.safety-code`; `tsc --noEmit` 0 ошибок, Tauri release пересобран
+- [ ] Endpoint идентичности без расхода OTP не добавлен: каждый показ кода расходует один one-time prekey

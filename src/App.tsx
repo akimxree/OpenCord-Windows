@@ -132,6 +132,17 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
   const [audioVideoSettingsOpen, setAudioVideoSettingsOpen] = useState(false);
+  const [safetyOpen, setSafetyOpen] = useState(false);
+  const [safetyCode, setSafetyCode] = useState('');
+  const [safetyError, setSafetyError] = useState('');
+  const [safetyLoading, setSafetyLoading] = useState(false);
+  const showSafetyNumber = async () => {
+    if (!conversationId) return;
+    setSafetyOpen(true); setSafetyCode(''); setSafetyError(''); setSafetyLoading(true);
+    try { const result = await invoke<{ code: string }>('conversation_safety_number', { conversationId }); setSafetyCode(result.code); }
+    catch (error) { setSafetyError(localizeError(String(error))); }
+    finally { setSafetyLoading(false); }
+  };
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [presence, setPresence] = useState(() => localStorage.getItem('opencord-presence') || 'online');
@@ -1004,6 +1015,7 @@ export default function App() {
   return <main className={`oc-workspace${infoOpen && !callChatVisible ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}`} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => messageMenu && setMessageMenu(null)}>
     <WindowChrome />
     {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
+    {safetyOpen && <div className="av-settings-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSafetyOpen(false); }}><section className="av-settings" role="dialog" aria-modal="true" aria-labelledby="safety-title"><header className="av-settings__header"><div><span className="av-settings__eyebrow">OPENCORD / SAFETY NUMBER</span><h2 id="safety-title">{t('safety.title')}<span>.</span></h2><p>{t('safety.hint')}</p></div><button className="av-settings__close" onClick={() => setSafetyOpen(false)} aria-label={t('settings.close')}><X size={19}/></button></header><div className="av-settings__body"><div className="av-settings__column" style={{ width: '100%' }}>{safetyLoading ? <p>{t('common.loading')}</p> : safetyError ? <p className="av-settings__error">{safetyError}</p> : <div className="safety-code">{safetyCode}</div>}<p className="av-settings__hint">{t('safety.note')}</p></div></div></section></div>}
     <nav className="icon-rail" aria-label={t('nav.main')}>
       <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
       <div className="rail-group">
@@ -1011,7 +1023,7 @@ export default function App() {
         <button className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.notifications')} title={t('nav.notifications')} onClick={() => { setNotificationsOpen((value) => !value); setPreferencesOpen(false); setNotifications((items) => items.map((item) => ({ ...item, read: true }))); }}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
       </div>
       <div className="rail-bottom">
-        <button className="rail-item" aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
+        <button className="rail-item" aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button><button className="rail-item" aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
         <button className="rail-profile" aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => { setPreferencesOpen((value) => !value); setNotificationsOpen(false); }}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button><button className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
       </div>
     </nav>
