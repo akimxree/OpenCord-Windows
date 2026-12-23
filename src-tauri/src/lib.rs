@@ -551,6 +551,18 @@ async fn download_update(app: tauri::AppHandle) -> Result<UpdateDownload, String
 }
 
 #[tauri::command]
+fn launch_update_installer(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let updates_dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?.join("updates");
+    let candidate = std::path::PathBuf::from(&path).canonicalize().map_err(|_| "Установщик обновления не найден.".to_string())?;
+    let expected = updates_dir.canonicalize().map_err(|_| "Каталог обновлений не найден.".to_string())?;
+    if !candidate.starts_with(&expected) || candidate.extension().and_then(|value| value.to_str()).map(|value| !value.eq_ignore_ascii_case("exe")).unwrap_or(true) {
+        return Err("Можно запустить только скачанный установщик OpenCord из каталога обновлений.".to_string());
+    }
+    std::process::Command::new(&candidate).spawn().map_err(|_| "Не удалось запустить установщик обновления.".to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 async fn e2ee_session_status(app: tauri::AppHandle, conversation_id: String) -> Result<E2eeSessionStatus, String> {
     Ok(E2eeSessionStatus { protocol: e2ee_session_protocol(&app, &conversation_id).await? })
 }
@@ -1882,7 +1894,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

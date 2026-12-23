@@ -121,6 +121,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 8.1: ядро проверки подписанного манифеста обновлений (`updates.rs`, `verify_update_manifest`, Ed25519 + semver) — без установки/скачивания.
 - Stage 8.2: `check_updates` (env URL+pubkey, HTTPS) и UI-модалка «Обновления» с результатом проверки; установка пока не реализована.
 - Stage 8.3: `download_update` с проверкой SHA-256 подписанного манифеста и UI-кнопкой скачивания установщика (автоустановка не реализована).
+- Stage 8.4: `launch_update_installer` — запуск только `.exe` из `app_data_dir/updates` по кнопке после скачивания (без авто-перезапуска).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
