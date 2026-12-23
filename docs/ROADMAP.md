@@ -269,3 +269,8 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Сервер 13 passed, Tauri 8 passed; миграция dry-run; сервер выложен с бэкапом/тегом отката, Tauri release пересобран
 - [ ] Это лишь публичный ключ устройства; E2EE/prekeys/ratchet/safety number ещё не реализованы; UI отпечатка ключа — позже
 - [x] UI настроек показывает сокращённый отпечаток публичного ключа устройства (`settings.deviceKey`, полный ключ в `title`)
+
+
+## OpenCord 2.0 — гигиена D17 (пакет 1.7)
+- [x] Удалены неиспользуемая зависимость `tauri-plugin-opener` из `src-tauri/Cargo.toml` (lock обновлён) и мёртвый компонент `src/components/call/CallDeviceSettings.tsx` (нигде не импортировался)
+- [x] `cargo check`/`cargo test --locked` (8 passed) и `npm run tauri build -- --no-bundle` (exit 0) после изменений
