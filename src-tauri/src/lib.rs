@@ -931,9 +931,9 @@ fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, a
 #[tauri::command]
 async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, String> {
     let manifest_url = std::env::var("OPENCORD_UPDATE_MANIFEST_URL")
-        .map_err(|_| "Обновления не настроены: задайте OPENCORD_UPDATE_MANIFEST_URL и OPENCORD_UPDATE_PUBLIC_KEY.".to_string())?;
+        .map_err(|_| "Центр обновлений пока не настроен администратором. Проверьте обновления позже.".to_string())?;
     let public_key = std::env::var("OPENCORD_UPDATE_PUBLIC_KEY")
-        .map_err(|_| "Обновления не настроены: задайте OPENCORD_UPDATE_MANIFEST_URL и OPENCORD_UPDATE_PUBLIC_KEY.".to_string())?;
+        .map_err(|_| "Центр обновлений пока не настроен администратором. Проверьте обновления позже.".to_string())?;
     if !manifest_url.starts_with("https://") && !manifest_url.starts_with("http://127.0.0.1") {
         return Err("Манифест обновлений должен быть доступен по HTTPS.".to_string());
     }
@@ -1260,6 +1260,7 @@ async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &Devic
         .header("x-opencord-device-name", &identity.name)
         .send().await
         .map_err(|_| "Не удалось получить ключи собеседника для E2EE.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Err("Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.".to_string()); }
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
 }
@@ -1272,6 +1273,7 @@ async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &Dev
         .header("x-opencord-device-name", &identity.name)
         .send().await
         .map_err(|_| "Не удалось получить ключи идентичности собеседника.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Err("У собеседника ещё нет активного E2EE-устройства с ключами. Код безопасности станет доступен после его входа в обновлённый клиент.".to_string()); }
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())
 }

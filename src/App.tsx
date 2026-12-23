@@ -1064,6 +1064,7 @@ export default function App() {
       } else {
         playSound('sendError');
         setMessagesError(String(error));
+        announce(String(error));
       }
     } finally {
       setSending(false);
