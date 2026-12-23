@@ -289,3 +289,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] E2EE-ядро ещё не подключено к сообщениям/React/Tauri-командам: сервер хранит plaintext; нет X25519 identity key в bundle, состояния сессий и UI-индикатора
 - [x] Stage 5.5b: X25519 identity key устройства — `DevicePrekeys.identity_private/public` (шифрованный `device-prekeys.json`, генерация для старых кэшей), публикация `identityKeyPublic`; миграция `20261227000000_prekey_identity` (`devices.x25519_identity_public`), серверный publish/bundle DTO `identityKeyPublic`, Tauri DTO + валидация в `peer_prekey_verify`; 12 Tauri tests, сервер 13, деплой/бэкап/тег
 - [ ] E2EE всё ещё не подключён к отправке/приёму сообщений: X3DH-ядро есть, но нет команд установления сессии, состояния сессий, AEAD-конверта сообщений и UI-индикатора
+- [x] Stage 5.5c: формат E2EE-конверта сообщения `OCE2E1:` + JSON `{v,n,c}` (`encrypt_envelope`/`decrypt_envelope`), AAD `opencord-msg-v1|<conversation_id>|<sender_device_id>`, случайный nonce, legacy plaintext → `Ok(None)`; тест roundtrip/binding/tamper — Tauri **13 passed**
+- [ ] E2EE-конверт ещё не подключён к `messages_send`/`messages_direct`/`messages_history`, WS-событиям и React

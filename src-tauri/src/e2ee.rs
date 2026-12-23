@@ -86,6 +86,50 @@ pub fn decrypt_message(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ciphertext:
     Ok(plaintext.to_vec())
 }
 
+/// Text message envelope stored as the server-visible `content` string.
+pub const ENVELOPE_PREFIX: &str = "OCE2E1:";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct EnvelopeJson {
+    v: u8,
+    n: String,
+    c: String,
+}
+
+pub fn message_aad(conversation_id: &str, sender_device_id: &str) -> Vec<u8> {
+    format!("opencord-msg-v1|{conversation_id}|{sender_device_id}").into_bytes()
+}
+
+/// Encrypts a plaintext message into a self-describing envelope with a fresh
+/// random 96-bit nonce. The server stores it as an opaque `content` string.
+pub fn encrypt_envelope(key: &[u8; 32], conversation_id: &str, sender_device_id: &str, plaintext: &str) -> Result<String, String> {
+    use base64::Engine;
+    let mut nonce = [0u8; 12];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce)
+        .map_err(|_| "Nonce generation failed".to_string())?;
+    let ciphertext = encrypt_message(key, &nonce, &message_aad(conversation_id, sender_device_id), plaintext.as_bytes())?;
+    let body = EnvelopeJson {
+        v: 1,
+        n: base64::engine::general_purpose::STANDARD.encode(nonce),
+        c: base64::engine::general_purpose::STANDARD.encode(ciphertext),
+    };
+    Ok(format!("{ENVELOPE_PREFIX}{}", serde_json::to_string(&body).map_err(|_| "Envelope encoding failed".to_string())?))
+}
+
+/// Returns `Ok(None)` for plaintext/legacy messages, `Ok(Some(text))` for a
+/// valid decrypted envelope, and `Err` for a tampered/misbound envelope.
+pub fn decrypt_envelope(key: &[u8; 32], conversation_id: &str, sender_device_id: &str, content: &str) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let Some(json) = content.strip_prefix(ENVELOPE_PREFIX) else { return Ok(None); };
+    let body: EnvelopeJson = serde_json::from_str(json).map_err(|_| "Envelope is malformed".to_string())?;
+    if body.v != 1 { return Err("Unsupported envelope version".to_string()); }
+    let nonce_bytes = base64::engine::general_purpose::STANDARD.decode(body.n.as_bytes()).map_err(|_| "Envelope nonce is malformed".to_string())?;
+    let nonce: [u8; 12] = nonce_bytes.try_into().map_err(|_| "Envelope nonce length is invalid".to_string())?;
+    let ciphertext = base64::engine::general_purpose::STANDARD.decode(body.c.as_bytes()).map_err(|_| "Envelope ciphertext is malformed".to_string())?;
+    let plaintext = decrypt_message(key, &nonce, &message_aad(conversation_id, sender_device_id), &ciphertext)?;
+    String::from_utf8(plaintext).map(Some).map_err(|_| "Decrypted message is not UTF-8".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +176,21 @@ mod tests {
         let mut tampered = sealed;
         tampered[0] ^= 1;
         assert!(decrypt_message(&key, &nonce, aad, &tampered).is_err());
+    }
+
+    #[test]
+    fn envelope_roundtrip_and_binding_to_conversation_and_device() {
+        let key = [21u8; 32];
+        let envelope = encrypt_envelope(&key, "conv-1", "device-a", "секретный текст").unwrap();
+        assert!(envelope.starts_with(ENVELOPE_PREFIX));
+        assert!(!envelope.contains("секретный текст"));
+        assert_eq!(decrypt_envelope(&key, "conv-1", "device-a", &envelope).unwrap().as_deref(), Some("секретный текст"));
+        assert!(decrypt_envelope(&key, "conv-2", "device-a", &envelope).is_err());
+        assert!(decrypt_envelope(&key, "conv-1", "device-b", &envelope).is_err());
+        assert_eq!(decrypt_envelope(&key, "conv-1", "device-a", "обычный текст").unwrap(), None);
+        let mut tampered = envelope.clone();
+        let last = tampered.pop().unwrap();
+        tampered.push(if last == 'A' { 'B' } else { 'A' });
+        assert!(decrypt_envelope(&key, "conv-1", "device-a", &tampered).is_err());
     }
 }

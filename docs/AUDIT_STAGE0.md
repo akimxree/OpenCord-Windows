@@ -524,6 +524,12 @@
 - Миграция `20261227000000_prekey_identity`: `devices.x25519_identity_public TEXT`; `PrekeyPublishInput.identity_key_public: Option<String>` валидируется 32 байтами и обновляется `COALESCE`; `PrekeyBundleDto.identity_key_public` обязателен в ответе bundle (иначе 404); `PeerPrekeyBundleDto` дополнен `identity_key_public`, `peer_prekey_verify` проверяет его длину 32.
 - Проверки: сервер 13 passed, Tauri 12 passed; миграция dry-run (`BEGIN; ALTER TABLE; ROLLBACK`); `tauri build` exit 0. VPS: бэкап `20261223T123921Z`, тег `opencord-backend:pre-d55-20261223`; миграция `20261227000000|t`, healthy, `/health/ready` ready, образ `sha256:d28ca989090c…`.
 - Всё ещё НЕТ: Tauri-команд X3DH-установления сессии, хранения состояния сессий, AEAD-конверта сообщений/вложений, Double Ratchet/safety number, UI-индикатора E2EE. Сервер хранит plaintext.
+
+## 42. Этап 5.5c — формат E2EE-конверта сообщений
+
+- `src-tauri/src/e2ee.rs`: `ENVELOPE_PREFIX = "OCE2E1:"`; `encrypt_envelope(key, conversation_id, sender_device_id, plaintext)` создаёт JSON `{v:1,n:b64(nonce12),c:b64(ciphertext)}` со случайным 96-битным nonce и ChaCha20-Poly1305; `decrypt_envelope` проверяет префикс/версию/длины и AAD `opencord-msg-v1|<conversation_id>|<sender_device_id>`; legacy plaintext → `Ok(None)`, tampered/misbound → `Err`.
+- Unit-тест: roundtrip, отсутствие plaintext в envelope, ошибка при другом conversation/device, legacy → None, подмена base64 → ошибка. Tauri: **13 passed, 0 failed**.
+- Конверт пока не подключён к `messages_send`/`messages_direct`/`messages_history`, WebSocket-событиям и React; X3DH-сессии не хранятся. Сервер по-прежнему хранит plaintext.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
