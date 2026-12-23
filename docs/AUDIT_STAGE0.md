@@ -882,3 +882,9 @@
 - React: состояния `passwordOpen/passwordCurrent/passwordNew/passwordSaving/passwordError/passwordDone`; кнопка «Сменить пароль» в поповере; модалка с current/new password, submit, ошибки и успех; ключи `password.*` ru/en, CSS `.password-form`.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T172551Z`, тег `opencord-backend:pre-password-20261223`, образ `sha256:02bad994943e…` healthy, `/health/ready` ready.
 - Ограничения: смена пароля не отзывает другие сессии; нет rate limit на attempts; нет восстановления доступа/публичной регистрации; live не проверялось.
+
+## 92. Stage 14.1b — отзыв сессий при смене пароля
+
+- `change_password`: после обновления password_hash в транзакции `UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id`; ids передаются в `DELETE FROM presence_connections WHERE session_id = ANY($1)`; затем commit. Текущая сессия остаётся активной; ошибка любого шага откатывает транзакцию (включая обновление пароля).
+- Tauri/UI не менялись. Сервер 13 passed. VPS: бэкап `/opt/opencord/backups/20261223T173520Z`, тег `opencord-backend:pre-pwrevoke-20261223`, образ `sha256:2f7f3e40ebe7…` healthy, `/health/ready` ready.
+- Ограничения: уже открытые WebSocket-соединения отозванных сессий могут оставаться живыми до отключения (запись presence_connections удалена, но принудительного close нет); нет rate limit/восстановления; live не проверялось.

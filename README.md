@@ -156,3 +156,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 15.1c: блокировка enforced на сервере (send/attachments/call signals) и исключает из поиска; unblock пока нет.
 - Stage 15.1d: unblock — список `blocked` в `/friends`, `POST /friends/{id}/unblock`, Tauri `friends_unblock`, секция «Заблокированные» в UI.
 - Stage 14.1: смена пароля — POST /auth/password (проверка текущего, Argon2 нового), Tauri password_change, UI-модалка.
+- Stage 14.1b: смена пароля отзывает остальные сессии и их presence-регистрации (текущая остаётся).

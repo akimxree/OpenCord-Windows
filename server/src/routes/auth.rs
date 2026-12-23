@@ -199,7 +199,15 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
     if !verify_password(&input.current_password, &stored) { return Err(AppError::Unauthorized); }
     if verify_password(&new_password, &stored) { return Err(AppError::BadRequest); }
     let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
-    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    let current_hash = hash_session_token(bearer(&headers)?);
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id")
+        .bind(user_id).bind(&current_hash).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !revoked.is_empty() {
+        sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
