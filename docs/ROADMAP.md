@@ -279,3 +279,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Stage 9.1: `scripts/loadtest.mjs` + baseline `/health/ready` (5×3 c: 259 запросов, 86.3 RPS, 0 ошибок, p50 37.2 мс, p95 53.2 мс) — `docs/STAGE9_LOADTEST_BASELINE.md`; это только health-smoke, не полные performance-тесты
 - [x] Кнопка «Очистить локальные данные» в настройках → Tauri `local_cache_clear` (история, outbox, профиль, ключ устройства; серверные данные не трогаются)
 - [x] Stage 5.4 — файловый план подписанных prekey bundles: `docs/NEXT_STAGE_5.4_PLAN.md` (миграция, Tauri X25519/Ed25519, endpoints, критерии выхода); реализация не начата
+- [x] Остаток локализации: дата последней активности устройства форматируется по выбранному языку (`Intl.DateTimeFormat('ru-RU'|'en-US')`), а не системной локали
