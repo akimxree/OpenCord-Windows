@@ -401,6 +401,7 @@ struct PeerOneTimePrekeyDto { key_id: i32, public_key: String }
 #[serde(rename_all = "camelCase")]
 struct PeerPrekeyBundleDto {
     device_id: String,
+    device_key: String,
     user_id: String,
     public_key: String,
     signed_prekey_public: String,
@@ -427,6 +428,20 @@ async fn peer_prekey_bundle(app: tauri::AppHandle, device_id: String) -> Result<
         .map_err(|_| "Не удалось получить prekey bundle собеседника.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
+}
+
+/// Verifies the Ed25519 signature of a peer signed prekey before X3DH use.
+#[tauri::command]
+fn peer_prekey_verify(bundle: PeerPrekeyBundleDto) -> Result<bool, String> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    use base64::Engine;
+    let decode = |value: &str| base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный base64 в prekey bundle.".to_string());
+    let identity = decode(&bundle.public_key)?;
+    let signed = decode(&bundle.signed_prekey_public)?;
+    let signature = decode(&bundle.signed_prekey_signature)?;
+    if identity.len() != 32 || signed.len() != 32 || signature.len() != 64 { return Ok(false); }
+    let message = format!("opencord-prekey-v1|{}|{}", bundle.device_key, bundle.signed_prekey_public);
+    Ok(UnparsedPublicKey::new(&ED25519, &identity).verify(message.as_bytes(), &signature).is_ok())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1178,7 +1193,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

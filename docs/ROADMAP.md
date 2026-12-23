@@ -283,3 +283,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Stage 5.4: миграция `20261226000000_device_prekeys`, Tauri X25519 signed prekey + 20 OTP (приватные — в зашифрованном `device-prekeys.json`), Ed25519-подпись, `prekeys_publish` после login/restore; сервер `POST /devices/prekeys` (проверка подписи), `GET /devices/{id}/prekey-bundle` (одноразовая выдача OTP); тесты/сборка/выкладка
 - [ ] X3DH-согласование, Double Ratchet, шифрование сообщений/вложений, safety number (5.5–5.6) — ещё не начаты
 - [x] Tauri-команда `peer_prekey_bundle(device_id)` — получение подписанного X25519 bundle собеседника через `GET /devices/{id}/prekey-bundle` (endpoint 5.4), DTO с OTP; пока без потребителя в UI/сессии
+- [x] Исправление контракта 5.4: `deviceKey` в bundle DTO (сервер+Tauri) и Tauri `peer_prekey_verify` — проверка Ed25519-подписи signed prekey перед использованием (сервер пересобран/выложен с бэкапом и тегом `pre-d54b-20261223`)

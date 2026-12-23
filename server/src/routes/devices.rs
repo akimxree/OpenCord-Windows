@@ -160,6 +160,7 @@ pub async fn publish_prekeys(
 #[serde(rename_all = "camelCase")]
 pub struct PrekeyBundleDto {
     pub device_id: Uuid,
+    pub device_key: Uuid,
     pub user_id: Uuid,
     pub public_key: String,
     pub signed_prekey_public: String,
@@ -179,12 +180,13 @@ pub async fn prekey_bundle(
 ) -> Result<axum::Json<PrekeyBundleDto>, AppError> {
     let requester_id = authenticated_user(&state, &headers).await?;
     let row = sqlx::query(
-        "SELECT d.user_id, d.public_key, d.signed_prekey_public, d.signed_prekey_signature, d.signed_prekey_created_at \
+        "SELECT d.user_id, d.device_key, d.public_key, d.signed_prekey_public, d.signed_prekey_signature, d.signed_prekey_created_at \
          FROM devices d WHERE d.id=$1 AND d.revoked_at IS NULL AND EXISTS ( \
            SELECT 1 FROM conversation_members a JOIN conversation_members b ON a.conversation_id=b.conversation_id \
            WHERE a.user_id=$2 AND b.user_id=d.user_id)"
     ).bind(device_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
     let owner_id: Uuid = row.try_get("user_id").map_err(|_| AppError::Internal)?;
+    let device_key: Uuid = row.try_get("device_key").map_err(|_| AppError::Internal)?;
     let public_key: Option<String> = row.try_get("public_key").map_err(|_| AppError::Internal)?;
     let signed_public: Option<String> = row.try_get("signed_prekey_public").map_err(|_| AppError::Internal)?;
     let signed_signature: Option<String> = row.try_get("signed_prekey_signature").map_err(|_| AppError::Internal)?;
@@ -202,7 +204,7 @@ pub async fn prekey_bundle(
     };
     tx.commit().await.map_err(|_| AppError::Internal)?;
     Ok(axum::Json(PrekeyBundleDto {
-        device_id, user_id: owner_id, public_key, signed_prekey_public, signed_prekey_signature, signed_prekey_created_at: created_at, one_time_prekey,
+        device_id, device_key, user_id: owner_id, public_key, signed_prekey_public, signed_prekey_signature, signed_prekey_created_at: created_at, one_time_prekey,
     }))
 }
 

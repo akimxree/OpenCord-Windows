@@ -508,6 +508,7 @@
 - **Ещё нет** X3DH/Double Ratchet, шифрования сообщений/вложений, Tauri-получения peer bundle, safety number, ротации/пополнения OTP и автотеста подписи endpoint. Сервер по-прежнему хранит plaintext.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция dry-run на production; VPS бэкап `20261223T121627Z`, откат-образ `opencord-backend:pre-d54-20261223`; Tauri release пересобран.
 - Дополнение: Tauri-команда `peer_prekey_bundle(device_id)` получает DTO `PeerPrekeyBundleDto` (deviceId/userId/publicKey/signedPrekeyPublic/Signature/CreatedAt/oneTimePrekey) с сервера; зарегистрирована в `generate_handler!`. Потребителя (X3DH/Double Ratchet) пока нет.
+- Исправление: подпись в 5.4 использует `device_key`, которого не было в bundle DTO. Сервер `prekey_bundle` теперь выбирает `d.device_key` и возвращает `deviceKey`, Tauri DTO/запрос обновлены; добавлена команда `peer_prekey_verify(bundle)` (base64/размеры 32/32/64 + `ring` Ed25519 verify сообщения `opencord-prekey-v1|<deviceKey>|<signedPrekeyPublic>`). Деплой исправления: бэкап `20261223T122845Z`, тег `pre-d54b-20261223`.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

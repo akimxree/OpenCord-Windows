@@ -29,6 +29,7 @@
 - Нет ротации signed prekey/пополнения OTP (публикация заменяет bundle); нет подписи/верификации смены identity key в UI и safety number.
 - Нет автотеста Ed25519-верификации publish endpoint (unit-тесты device-заголовков есть); сценарий публикации проверяется при реальном входе нового клиента.
 - При публикации после входа: `prekeys_publish_inner` best-effort, ошибки не ломают вход; на старом сервере (без `/devices/prekeys`) будет 404 и prekeys не опубликуются.
+- **Дополнение (исправление контракта):** подпись строится с `device_key`, поэтому `GET /devices/{id}/prekey-bundle` теперь возвращает `deviceKey` (`PrekeyBundleDto.device_key`), а Tauri DTO получил `deviceKey`; добавлена команда `peer_prekey_verify(bundle)` — проверяет base64/размеры (32/32/64) и Ed25519-подпись сообщения `opencord-prekey-v1|<deviceKey>|<signedPrekeyPublic>` через `ring`, возвращает bool. Без этого клиент не мог проверить подпись. VPS-деплой исправления: бэкап `/opt/opencord/backups/20261223T122845Z`, тег `pre-d54b-20261223`.
 
 ## 5. Проверки и выкладка
 
