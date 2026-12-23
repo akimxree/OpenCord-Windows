@@ -371,3 +371,15 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 .load-older-button:disabled { opacity: .5; cursor: default; }
 
 .safety-code { margin: 18px 0; padding: 18px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; background: rgba(255,255,255,.03); color: #f2f3f7; font: 600 20px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; text-align: center; word-spacing: .18em; user-select: all; }
+
+.remote-control-bar { position: absolute; z-index: 9; top: 64px; right: 26px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; background: rgba(10,10,14,.82); color: #e9ebf0; font-size: 10px; }
+.remote-control-btn { padding: 5px 10px; border: 1px solid rgba(255,255,255,.15); border-radius: 999px; background: rgba(255,255,255,.06); color: #f1f3f7; font-size: 10px; cursor: pointer; }
+.remote-control-btn:disabled { opacity: .45; cursor: default; }
+.remote-control-status { color: #b9c4d2; }
+.remote-consent-overlay { position: absolute; z-index: 20; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.55); backdrop-filter: blur(6px); }
+.remote-consent { width: min(360px, 100%); padding: 18px; border: 1px solid rgba(255,255,255,.14); border-radius: 16px; background: #15161c; color: #eef0f4; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.remote-consent h3 { margin: 0 0 8px; font-size: 15px; }
+.remote-consent p { margin: 0 0 12px; color: #a8b0bb; font-size: 11px; line-height: 1.5; }
+.remote-consent label { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
+.remote-consent-actions { display: flex; gap: 8px; margin-top: 14px; }
+@media (max-width: 600px) { .remote-control-bar { top: 52px; right: 12px; } }
