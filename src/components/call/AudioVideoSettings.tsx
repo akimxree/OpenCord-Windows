@@ -23,15 +23,27 @@ export function AudioVideoSettings(p: Props) {
   const [deviceList, setDeviceList] = useState<DeviceInfo[]>([]);
   const [devicesError, setDevicesError] = useState('');
   const [deviceBusy, setDeviceBusy] = useState<string | null>(null);
+  const [fingerprints, setFingerprints] = useState<Record<string, string>>({});
   const loadDevices = async () => {
     try {
       setDevicesError('');
-      setDeviceList(await invoke<DeviceInfo[]>('devices_list'));
+      const list = await invoke<DeviceInfo[]>('devices_list');
+      setDeviceList(list);
+      const map: Record<string, string> = {};
+      await Promise.all(list.filter((device) => device.publicKey).map(async (device) => { map[device.id] = await formatFingerprint(device.publicKey as string); }));
+      setFingerprints(map);
     } catch (error) {
       setDevicesError(`${t('settings.devicesLoadError')} ${error instanceof Error ? error.message : String(error)}`);
     }
   };
-  const revokeDevice = async (id: string, name: string) => {
+    const formatFingerprint = async (publicKey: string) => {
+    try {
+      const raw = Uint8Array.from(atob(publicKey), (c) => c.charCodeAt(0));
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', raw));
+      return Array.from(digest).map((b) => b.toString(16).padStart(2, '0')).join('').toUpperCase().match(/.{1,4}/g)?.join(' ') ?? '';
+    } catch { return ''; }
+  };
+const revokeDevice = async (id: string, name: string) => {
     if (!window.confirm(t('settings.deviceRevokeConfirm', { name }))) return;
     setDeviceBusy(id);
     try {
@@ -80,7 +92,7 @@ export function AudioVideoSettings(p: Props) {
       <div className="av-settings__body"><div className="av-settings__column">
         <section className="av-settings__section"><h3><Mic size={16}/> {t('settings.audioInput')}</h3><label>{t('settings.microphone')}<select value={p.audioInputId} onChange={e=>void p.onAudioInput(e.target.value)}><option value="">{t('settings.defaultDevice')}</option>{options(p.devices.audioInputs, t('settings.microphone'))}</select></label><div className="av-settings__meter"><span>{t('settings.micLevel')}</span><div><i style={{width:`${micLevel}%`}}/></div><b>{Math.round(micLevel)}%</b></div><div className="av-settings__checks">{([['echoCancellation', t('settings.echo')], ['noiseSuppression', t('settings.noise')], ['autoGainControl', t('settings.gain')]] as const).map(([key,label])=><label key={key}><input type="checkbox" checked={p.audioProcessing[key]} onChange={e=>void p.onProcessing(key,e.target.checked)}/>{label}</label>)}</div></section>
         <section className="av-settings__section"><h3><Volume2 size={16}/> {t('settings.audioOutput')}</h3><label>{t('settings.outputDevice')}<select value={p.audioOutputId} onChange={e=>void p.onAudioOutput(e.target.value)}><option value="">{t('settings.defaultDevice')}</option>{options(p.devices.audioOutputs, t('settings.speaker'))}</select></label><label className="av-settings__range">{t('settings.remoteVolume')} <b>{Math.round(p.remoteVolume*100)}%</b><input type="range" min="0" max="1" step="0.01" value={p.remoteVolume} onChange={e=>p.onVolume(Number(e.target.value))}/></label><label className="av-settings__switch"><input type="checkbox" checked={p.callSoundsEnabled} onChange={e=>p.onCallSoundsEnabled(e.target.checked)}/> {t('settings.callSounds')}</label><label className="av-settings__range">{t('settings.signalVolume')} <b>{Math.round(p.callSoundsVolume*100)}%</b><input type="range" min="0" max="1" step="0.01" value={p.callSoundsVolume} disabled={!p.callSoundsEnabled} onChange={e=>p.onCallSoundsVolume(Number(e.target.value))}/></label></section>
-        <section className="av-settings__section"><h3><ShieldCheck size={16}/> {t('settings.devices')}</h3><div className="oc-device-list">{devicesError && <p className="av-settings__error">{devicesError}</p>}{!devicesError && deviceList.length === 0 && <p className="av-settings__hint">{t('settings.devicesEmpty')}</p>}{deviceList.map(device => <div key={device.id} className={`oc-device-row${device.revokedAt ? ' is-revoked' : ''}`}><div><strong>{device.name}</strong><small>{device.current ? t('settings.deviceCurrent') : device.revokedAt ? t('settings.deviceRevoked') : new Date(device.lastSeenAt).toLocaleString()}</small>{device.publicKey && <small className="oc-device-fingerprint" title={device.publicKey}>{t('settings.deviceKey')}: {device.publicKey.slice(0, 16)}…</small>}</div>{!device.current && !device.revokedAt && <button type="button" className="av-settings__test" disabled={deviceBusy === device.id} onClick={() => void revokeDevice(device.id, device.name)}>{deviceBusy === device.id ? t('settings.deviceRevoking') : t('settings.deviceRevoke')}</button>}</div>)}</div></section>
+        <section className="av-settings__section"><h3><ShieldCheck size={16}/> {t('settings.devices')}</h3><div className="oc-device-list">{devicesError && <p className="av-settings__error">{devicesError}</p>}{!devicesError && deviceList.length === 0 && <p className="av-settings__hint">{t('settings.devicesEmpty')}</p>}{deviceList.map(device => <div key={device.id} className={`oc-device-row${device.revokedAt ? ' is-revoked' : ''}`}><div><strong>{device.name}</strong><small>{device.current ? t('settings.deviceCurrent') : device.revokedAt ? t('settings.deviceRevoked') : new Date(device.lastSeenAt).toLocaleString()}</small>{device.publicKey && <small className="oc-device-fingerprint" title={device.publicKey}>{t('settings.deviceKey')}: {fingerprints[device.id] || device.publicKey.slice(0, 16) + '…'}</small>}</div>{!device.current && !device.revokedAt && <button type="button" className="av-settings__test" disabled={deviceBusy === device.id} onClick={() => void revokeDevice(device.id, device.name)}>{deviceBusy === device.id ? t('settings.deviceRevoking') : t('settings.deviceRevoke')}</button>}</div>)}</div></section>
       </div><div className="av-settings__column">
         <section className="av-settings__section"><h3><Video size={16}/> {t('settings.video')}</h3><div className="av-settings__preview"><video ref={videoRef} muted playsInline/><div className="av-settings__preview-empty"><Video size={24}/><span>{t('settings.cameraPreview')}</span></div></div><label>{t('settings.camera')}<select value={p.videoInputId} onChange={e=>void p.onCamera(e.target.value)}><option value="">{t('settings.defaultDevice')}</option>{options(p.devices.videoInputs, t('settings.camera'))}</select></label><label>{t('settings.videoQuality')}<select value={p.videoQuality} onChange={e=>void p.onQuality(e.target.value as Props['videoQuality'])}><option value="480p">{t('settings.qualityLow')}</option><option value="720p">{t('settings.qualityNormal')}</option><option value="1080p">{t('settings.qualityHigh')}</option></select></label>{previewError && <p className="av-settings__error">{previewError}</p>}<button className="av-settings__test" onClick={()=>streamRef.current ? stopPreview() : void startPreview()}>{streamRef.current ? t('settings.testStop') : t('settings.testStart')}</button></section>
         <div className="av-settings__privacy"><ShieldCheck size={17}/><span>{t('settings.privacy')}</span></div>
