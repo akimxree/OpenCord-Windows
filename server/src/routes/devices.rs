@@ -234,6 +234,39 @@ pub async fn conversation_prekey_bundle(
     Ok(axum::Json(load_prekey_bundle(&state, requester_id, device_id).await?))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationIdentityDto {
+    pub user_id: Uuid,
+    pub device_id: Uuid,
+    pub device_key: Uuid,
+    pub public_key: String,
+    pub identity_key_public: String,
+}
+
+/// Peer identity keys for manual safety-number verification; no OTP is consumed.
+pub async fn conversation_identity(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<axum::Json<ConversationIdentityDto>, AppError> {
+    let requester_id = authenticated_user(&state, &headers).await?;
+    let row = sqlx::query(
+        "SELECT d.user_id, d.id, d.device_key, d.public_key, d.x25519_identity_public \
+         FROM devices d JOIN conversation_members m ON m.user_id=d.user_id \
+         WHERE m.conversation_id=$1 AND d.user_id<>$2 AND d.revoked_at IS NULL \
+         AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL \
+         ORDER BY d.last_seen_at DESC LIMIT 1"
+    ).bind(conversation_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
+    Ok(axum::Json(ConversationIdentityDto {
+        user_id: row.try_get("user_id").map_err(|_| AppError::Internal)?,
+        device_id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        device_key: row.try_get("device_key").map_err(|_| AppError::Internal)?,
+        public_key: row.try_get("public_key").map_err(|_| AppError::Internal)?,
+        identity_key_public: row.try_get("x25519_identity_public").map_err(|_| AppError::Internal)?,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{header_device_key, header_device_name, B64};

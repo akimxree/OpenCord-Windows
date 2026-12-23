@@ -446,6 +446,10 @@ struct PeerPrekeyBundleDto {
 #[serde(rename_all = "camelCase")]
 struct SafetyNumberResult { code: String, peer_user_id: String, peer_device_id: String, peer_public_key: String }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PeerIdentityDto { user_id: String, device_id: String, device_key: String, public_key: String, identity_key_public: String }
+
 /// Computes the 60-digit safety number for the current conversation peer.
 /// Fetches a peer bundle (consumes one OTP on the server), verifies its
 /// signature, and combines both users' Ed25519 identity keys and user ids.
@@ -454,10 +458,16 @@ async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: Stri
     let api_base = api_base()?;
     let token = read_session_token()?;
     let identity = device_identity(&app).await?;
-    let bundle = fetch_conversation_bundle(&api_base, &token, &identity, &conversation_id).await?;
-    if !peer_prekey_verify(bundle.clone())? {
-        return Err("Подпись prekey bundle собеседника недействительна.".to_string());
-    }
+    let identity_response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/identity"))
+        .bearer_auth(&token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи идентичности собеседника.".to_string())?;
+    if !identity_response.status().is_success() { return Err(api_error(identity_response.status())); }
+    let peer: PeerIdentityDto = identity_response.json().await
+        .map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())?;
     let me_response = http_client().get(format!("{api_base}/auth/me")).bearer_auth(&token).send().await
         .map_err(|_| "Не удалось получить свой профиль для safety number.".to_string())?;
     if !me_response.status().is_success() { return Err(api_error(me_response.status())); }
@@ -467,9 +477,9 @@ async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: Stri
     use base64::Engine;
     let own_public = base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
     let own_raw = decode_any_key(&own_public)?;
-    let peer_raw = decode_any_key(&bundle.public_key)?;
-    let code = e2ee::safety_number(&me.id, &own_raw, &bundle.user_id, &peer_raw);
-    Ok(SafetyNumberResult { code, peer_user_id: bundle.user_id, peer_device_id: bundle.device_id, peer_public_key: bundle.public_key })
+    let peer_raw = decode_any_key(&peer.public_key)?;
+    let code = e2ee::safety_number(&me.id, &own_raw, &peer.user_id, &peer_raw);
+    Ok(SafetyNumberResult { code, peer_user_id: peer.user_id, peer_device_id: peer.device_id, peer_public_key: peer.public_key })
 }
 
 fn decode_any_key(value: &str) -> Result<Vec<u8>, String> {

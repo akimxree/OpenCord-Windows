@@ -562,6 +562,12 @@
 
 - `src/App.tsx`: состояния `safetyOpen/safetyCode/safetyError/safetyLoading`, `showSafetyNumber()` вызывает `invoke('conversation_safety_number', { conversationId })`; кнопка с иконкой `ShieldCheck` в боковой панели (перед настройками); модалка `.av-settings` с заголовком «Код безопасности / Safety number», загрузкой/ошибкой/кодом `.safety-code` (12 групп цифр, selectable) и пояснением. Ключи локализации `safety.title/hint/note` (ru/en); CSS `.safety-code` в `CallPanel.css`.
 - Ограничение: каждый показ кода расходует один OTP (нужен endpoint идентичности без OTP); safety number подтверждает Ed25519 identity keys устройств и не заменяет ручную сверку. `npx tsc --noEmit` 0 ошибок; `npm run tauri build -- --no-bundle` exit 0.
+
+## 48. Этап 5.5i — идентичность собеседника без расхода OTP
+
+- Сервер: `GET /devices/conversation/{id}/identity` возвращает `{userId, deviceId, deviceKey, publicKey, identityKeyPublic}` последнего активного устройства собеседника с Ed25519/X25519 ключами; проверяет членство через `conversation_members`, OTP не выдаёт/не расходует. Маршрут добавлен в `server/src/lib.rs`.
+- Tauri `conversation_safety_number` вместо `fetch_conversation_bundle`/`peer_prekey_verify` вызывает identity endpoint с device-заголовками, берёт `user_id`/`public_key`; UI-текст `safety.note` обновлён (показ кода больше не расходует OTP).
+- Проверки: сервер 13 passed, Tauri 16 passed, `tsc --noEmit` 0; миграций нет. VPS: бэкап `20261223T131151Z`, тег `opencord-backend:pre-d57-20261223`, образ `sha256:86e7bfd54714…` healthy, `/health/ready` ready. `tauri build` exit 0.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
