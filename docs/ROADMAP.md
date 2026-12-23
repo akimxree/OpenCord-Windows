@@ -285,3 +285,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Tauri-команда `peer_prekey_bundle(device_id)` — получение подписанного X25519 bundle собеседника через `GET /devices/{id}/prekey-bundle` (endpoint 5.4), DTO с OTP; пока без потребителя в UI/сессии
 - [x] Исправление контракта 5.4: `deviceKey` в bundle DTO (сервер+Tauri) и Tauri `peer_prekey_verify` — проверка Ed25519-подписи signed prekey перед использованием (сервер пересобран/выложен с бэкапом и тегом `pre-d54b-20261223`)
 - [x] Unit-тест `prekey_verify_tests` (валидная подпись true; подмена подписи/device_key/длины false); Tauri 9 passed
+- [x] Stage 5.5a: Rust `src-tauri/src/e2ee.rs` — X3DH derive (`initiator_shared_secret`/`responder_shared_secret`, X25519+HKDF-SHA256, DH4 только при OTP) и ChaCha20-Poly1305 `encrypt_message`/`decrypt_message` с AAD; 3 unit-теста (с OTP, без OTP/tamper, AEAD roundtrip/AAD/tamper), Tauri **12 passed**
+- [ ] E2EE-ядро ещё не подключено к сообщениям/React/Tauri-командам: сервер хранит plaintext; нет X25519 identity key в bundle, состояния сессий и UI-индикатора

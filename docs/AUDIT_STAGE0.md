@@ -510,6 +510,13 @@
 - Дополнение: Tauri-команда `peer_prekey_bundle(device_id)` получает DTO `PeerPrekeyBundleDto` (deviceId/userId/publicKey/signedPrekeyPublic/Signature/CreatedAt/oneTimePrekey) с сервера; зарегистрирована в `generate_handler!`. Потребителя (X3DH/Double Ratchet) пока нет.
 - Исправление: подпись в 5.4 использует `device_key`, которого не было в bundle DTO. Сервер `prekey_bundle` теперь выбирает `d.device_key` и возвращает `deviceKey`, Tauri DTO/запрос обновлены; добавлена команда `peer_prekey_verify(bundle)` (base64/размеры 32/32/64 + `ring` Ed25519 verify сообщения `opencord-prekey-v1|<deviceKey>|<signedPrekeyPublic>`). Деплой исправления: бэкап `20261223T122845Z`, тег `pre-d54b-20261223`.
 - Добавлен unit-тест `prekey_verify_tests::verifies_signed_prekey_and_rejects_tampering`: валидная Ed25519-подпись → true; подмена подписи, device_key или длины signed prekey → false. Tauri: **9 passed**.
+
+## 40. Этап 5.5a — E2EE crypto core (X3DH + AEAD)
+
+- Новый `src-tauri/src/e2ee.rs`: `initiator_shared_secret(identity_private, ephemeral_private, peer_identity_public, peer_signed_prekey_public, Option<peer_one_time_prekey_public>)` и `responder_shared_secret(identity_private, signed_prekey_private, Option<one_time_prekey_private>, initiator_identity_public, initiator_ephemeral_public)` — X25519 DH1–DH4 (DH4 только при наличии OTP), HKDF-SHA256 (соль 32 нуля, info `opencord-x3dh-v1`).
+- `encrypt_message(key, nonce12, aad, plaintext)` / `decrypt_message(...)` — ChaCha20-Poly1305 AEAD через `ring`; AAD аутентифицируется, ошибка тега/подмены → Err.
+- Unit-тесты (3): совпадение секрета инициатора/ответчика с OTP; без OTP + изменение публичного ключа; AEAD roundtrip + неверный AAD + подмена шифртекста. Tauri: **12 passed, 0 failed**.
+- Не подключено к Tauri-командам/React/сообщениям; нет X25519 identity key в `device-prekeys.json`/bundle (нужно для X3DH), состояний сессии, ratchet, шифрования вложений, safety number. Сервер по-прежнему хранит plaintext. X25519 identity key и Double Ratchet — следующие шаги 5.5b/5.6.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

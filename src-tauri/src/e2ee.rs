@@ -1,0 +1,136 @@
+//! E2EE cryptographic core (Stage 5.5): X3DH shared-secret derivation and
+//! ChaCha20-Poly1305 message encryption. Kept separate from Tauri commands so
+//! it can be unit-tested without a desktop session.
+#![allow(dead_code)]
+
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
+use ring::hkdf::{Salt, HKDF_SHA256, KeyType};
+use x25519_dalek::{PublicKey, StaticSecret};
+
+const X3DH_INFO: &[u8] = b"opencord-x3dh-v1";
+
+struct X3dhKeyType;
+impl KeyType for X3dhKeyType {
+    fn len(&self) -> usize { 32 }
+}
+
+fn dh(private: &[u8; 32], public: &[u8; 32]) -> [u8; 32] {
+    let secret = StaticSecret::from(*private);
+    let peer = PublicKey::from(*public);
+    *secret.diffie_hellman(&peer).as_bytes()
+}
+
+/// Derives the initiator's X3DH shared secret. DH4 is included only when a
+/// one-time prekey is available.
+pub fn initiator_shared_secret(
+    identity_private: &[u8; 32],
+    ephemeral_private: &[u8; 32],
+    peer_identity_public: &[u8; 32],
+    peer_signed_prekey_public: &[u8; 32],
+    peer_one_time_prekey_public: Option<&[u8; 32]>,
+) -> Result<[u8; 32], String> {
+    let mut ikm = Vec::with_capacity(128);
+    ikm.extend_from_slice(&dh(identity_private, peer_signed_prekey_public));
+    ikm.extend_from_slice(&dh(ephemeral_private, peer_identity_public));
+    ikm.extend_from_slice(&dh(ephemeral_private, peer_signed_prekey_public));
+    if let Some(one_time) = peer_one_time_prekey_public {
+        ikm.extend_from_slice(&dh(ephemeral_private, one_time));
+    }
+    derive(&ikm)
+}
+
+/// Derives the responder's matching X3DH shared secret from the private keys
+/// that were published as bundle (signed prekey and optional OTP).
+pub fn responder_shared_secret(
+    identity_private: &[u8; 32],
+    signed_prekey_private: &[u8; 32],
+    one_time_prekey_private: Option<&[u8; 32]>,
+    initiator_identity_public: &[u8; 32],
+    initiator_ephemeral_public: &[u8; 32],
+) -> Result<[u8; 32], String> {
+    let mut ikm = Vec::with_capacity(128);
+    ikm.extend_from_slice(&dh(signed_prekey_private, initiator_identity_public));
+    ikm.extend_from_slice(&dh(identity_private, initiator_ephemeral_public));
+    ikm.extend_from_slice(&dh(signed_prekey_private, initiator_ephemeral_public));
+    if let Some(one_time) = one_time_prekey_private {
+        ikm.extend_from_slice(&dh(one_time, initiator_ephemeral_public));
+    }
+    derive(&ikm)
+}
+
+fn derive(ikm: &[u8]) -> Result<[u8; 32], String> {
+    let salt = Salt::new(HKDF_SHA256, &[0u8; 32]);
+    let prk = salt.extract(ikm);
+    let okm = prk.expand(&[X3DH_INFO], X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?;
+    let mut key = [0u8; 32];
+    okm.fill(&mut key).map_err(|_| "HKDF fill failed".to_string())?;
+    Ok(key)
+}
+
+/// Encrypts a message with ChaCha20-Poly1305. Caller must supply a unique
+/// nonce (e.g. random 96-bit value) for each key; `aad` is authenticated but
+/// not encrypted (conversation id, sender device, message id, etc.).
+pub fn encrypt_message(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| "Invalid AEAD key".to_string())?);
+    let mut in_out = plaintext.to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(*nonce), Aad::from(aad), &mut in_out)
+        .map_err(|_| "Encryption failed".to_string())?;
+    Ok(in_out)
+}
+
+pub fn decrypt_message(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key).map_err(|_| "Invalid AEAD key".to_string())?);
+    let mut in_out = ciphertext.to_vec();
+    let plaintext = key.open_in_place(Nonce::assume_unique_for_key(*nonce), Aad::from(aad), &mut in_out)
+        .map_err(|_| "Ciphertext authentication failed".to_string())?;
+    Ok(plaintext.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn public(private: &[u8; 32]) -> [u8; 32] {
+        *PublicKey::from(&StaticSecret::from(*private)).as_bytes()
+    }
+
+    #[test]
+    fn initiator_and_responder_derive_same_secret_with_otp() {
+        let ik_a = [1u8; 32];
+        let ek_a = [2u8; 32];
+        let ik_b = [3u8; 32];
+        let spk_b = [4u8; 32];
+        let opk_b = [5u8; 32];
+        let initiator = initiator_shared_secret(&ik_a, &ek_a, &public(&ik_b), &public(&spk_b), Some(&public(&opk_b))).unwrap();
+        let responder = responder_shared_secret(&ik_b, &spk_b, Some(&opk_b), &public(&ik_a), &public(&ek_a)).unwrap();
+        assert_eq!(initiator, responder);
+    }
+
+    #[test]
+    fn shared_secret_without_otp_and_tampered_public_key() {
+        let ik_a = [11u8; 32];
+        let ek_a = [12u8; 32];
+        let ik_b = [13u8; 32];
+        let spk_b = [14u8; 32];
+        let initiator = initiator_shared_secret(&ik_a, &ek_a, &public(&ik_b), &public(&spk_b), None).unwrap();
+        let responder = responder_shared_secret(&ik_b, &spk_b, None, &public(&ik_a), &public(&ek_a)).unwrap();
+        assert_eq!(initiator, responder);
+        let mut wrong_peer = public(&ik_b);
+        wrong_peer[0] ^= 1;
+        let wrong = initiator_shared_secret(&ik_a, &ek_a, &wrong_peer, &public(&spk_b), None).unwrap();
+        assert_ne!(initiator, wrong);
+    }
+
+    #[test]
+    fn aead_roundtrip_and_aad_binding() {
+        let key = [7u8; 32];
+        let nonce = [9u8; 12];
+        let aad = b"conv:1|device:a|message:42";
+        let sealed = encrypt_message(&key, &nonce, aad, b"hello OpenCord").unwrap();
+        assert_eq!(decrypt_message(&key, &nonce, aad, &sealed).unwrap(), b"hello OpenCord");
+        assert!(decrypt_message(&key, &nonce, b"other-aad", &sealed).is_err());
+        let mut tampered = sealed;
+        tampered[0] ^= 1;
+        assert!(decrypt_message(&key, &nonce, aad, &tampered).is_err());
+    }
+}
