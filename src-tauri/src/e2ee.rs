@@ -205,6 +205,122 @@ pub struct RatchetSkippedKey {
     pub key: String,
 }
 
+fn random_32() -> Result<[u8; 32], String> {
+    let mut out = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut out).map_err(|_| "Random generation failed".to_string())?;
+    Ok(out)
+}
+
+fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
+    *PublicKey::from(&StaticSecret::from(*private)).as_bytes()
+}
+
+fn x25519_dh(private: &[u8; 32], public: &[u8; 32]) -> [u8; 32] {
+    *StaticSecret::from(*private).diffie_hellman(&PublicKey::from(*public)).as_bytes()
+}
+
+#[derive(Clone)]
+struct DhSkippedKey {
+    ratchet_pub: [u8; 32],
+    seq: u64,
+    key: [u8; 32],
+}
+
+/// Double Ratchet state. The X3DH initiator starts with a fresh ratchet key
+/// and sends on DH(self, peer signed prekey); the responder starts with its
+/// signed prekey as the initial ratchet private key. Every received new peer
+/// ratchet public key performs a DH root+chain step and rotates our keypair.
+#[derive(Clone)]
+pub struct DoubleRatchet {
+    root_key: [u8; 32],
+    self_private: [u8; 32],
+    self_public: [u8; 32],
+    peer_public: [u8; 32],
+    send_chain: Option<[u8; 32]>,
+    recv_chain: Option<[u8; 32]>,
+    send_seq: u64,
+    recv_seq: u64,
+    prev_send_count: u64,
+    skipped: Vec<DhSkippedKey>,
+}
+
+impl DoubleRatchet {
+    pub fn initiator(shared: &[u8; 32], peer_initial_ratchet_public: &[u8; 32]) -> Result<Self, String> {
+        let self_private = random_32()?;
+        let self_public = x25519_public(&self_private);
+        let (root_key, send_chain) = root_ratchet(shared, &x25519_dh(&self_private, peer_initial_ratchet_public))?;
+        Ok(Self { root_key, self_private, self_public, peer_public: *peer_initial_ratchet_public, send_chain: Some(send_chain), recv_chain: None, send_seq: 0, recv_seq: 0, prev_send_count: 0, skipped: Vec::new() })
+    }
+
+    pub fn responder(shared: &[u8; 32], initial_private: &[u8; 32]) -> Result<Self, String> {
+        Ok(Self { root_key: *shared, self_private: *initial_private, self_public: x25519_public(initial_private), peer_public: [0u8; 32], send_chain: None, recv_chain: None, send_seq: 0, recv_seq: 0, prev_send_count: 0, skipped: Vec::new() })
+    }
+
+    pub fn self_public(&self) -> [u8; 32] { self.self_public }
+    pub fn prev_send_count(&self) -> u64 { self.prev_send_count }
+    pub fn send_seq(&self) -> u64 { self.send_seq }
+    pub fn recv_seq(&self) -> u64 { self.recv_seq }
+
+    pub fn next_send(&mut self) -> Result<(u64, [u8; 32], [u8; 32], u64), String> {
+        let chain = self.send_chain.ok_or_else(|| "Sending chain is not initialized".to_string())?;
+        let (key, next) = chain_step(&chain);
+        let seq = self.send_seq;
+        self.send_chain = Some(next);
+        self.send_seq += 1;
+        Ok((seq, key, self.self_public, self.prev_send_count))
+    }
+
+    pub fn receive(&mut self, header_ratchet_pub: &[u8; 32], header_prev_count: u64, header_seq: u64) -> Result<[u8; 32], String> {
+        if *header_ratchet_pub != self.peer_public {
+            // Preserve keys for any not-yet-delivered messages of the old chain.
+            if let Some(old_chain) = self.recv_chain {
+                let mut chain = old_chain;
+                let old_peer = self.peer_public;
+                while self.recv_seq < header_prev_count {
+                    if self.skipped.len() >= MAX_SKIP as usize { return Err("Too many skipped message keys".to_string()); }
+                    let (key, next) = chain_step(&chain);
+                    self.skipped.push(DhSkippedKey { ratchet_pub: old_peer, seq: self.recv_seq, key });
+                    chain = next;
+                    self.recv_seq += 1;
+                }
+                self.recv_chain = Some(chain);
+            }
+            self.prev_send_count = self.send_seq;
+            self.send_seq = 0;
+            self.recv_seq = 0;
+            self.peer_public = *header_ratchet_pub;
+            let (root1, recv_chain) = root_ratchet(&self.root_key, &x25519_dh(&self.self_private, header_ratchet_pub))?;
+            let new_private = random_32()?;
+            let new_public = x25519_public(&new_private);
+            let (root2, send_chain) = root_ratchet(&root1, &x25519_dh(&new_private, header_ratchet_pub))?;
+            self.root_key = root2;
+            self.self_private = new_private;
+            self.self_public = new_public;
+            self.recv_chain = Some(recv_chain);
+            self.send_chain = Some(send_chain);
+        }
+        if header_seq < self.recv_seq {
+            let position = self.skipped.iter().position(|item| item.ratchet_pub == *header_ratchet_pub && item.seq == header_seq)
+                .ok_or_else(|| "Message key is no longer available".to_string())?;
+            return Ok(self.skipped.remove(position).key);
+        }
+        let mut chain = self.recv_chain.ok_or_else(|| "Receiving chain is not initialized".to_string())?;
+        if header_seq - self.recv_seq > MAX_SKIP || self.skipped.len() as u64 + (header_seq - self.recv_seq) > MAX_SKIP {
+            return Err("Message is too far ahead of the ratchet".to_string());
+        }
+        while self.recv_seq < header_seq {
+            let (key, next) = chain_step(&chain);
+            self.skipped.push(DhSkippedKey { ratchet_pub: *header_ratchet_pub, seq: self.recv_seq, key });
+            chain = next;
+            self.recv_seq += 1;
+        }
+        let (key, next) = chain_step(&chain);
+        self.recv_chain = Some(next);
+        self.recv_seq += 1;
+        Ok(key)
+    }
+}
+
 trait Fill32 {
     fn fill_to_32(self) -> Result<[u8; 32], ring::error::Unspecified>;
 }
@@ -479,5 +595,47 @@ mod tests {
         let (next_seq, next_key) = restored.next_send_key();
         let (original_seq, original_key) = ratchet.next_send_key();
         assert_eq!((next_seq, next_key), (original_seq, original_key));
+    }
+
+    #[test]
+    fn double_ratchet_exchanges_messages_and_rotates_dh_keys() {
+        let shared = [81u8; 32];
+        let signed_prekey_private_b = random_32().unwrap();
+        let signed_prekey_public_b = x25519_public(&signed_prekey_private_b);
+        let mut alice = DoubleRatchet::initiator(&shared, &signed_prekey_public_b).unwrap();
+        let mut bob = DoubleRatchet::responder(&shared, &signed_prekey_private_b).unwrap();
+        let alice_initial_pub = alice.self_public();
+        let (seq0, key0, header_a0, pn0) = alice.next_send().unwrap();
+        assert_eq!(bob.receive(&header_a0, pn0, seq0).unwrap(), key0);
+        assert_ne!(bob.self_public(), signed_prekey_public_b);
+        let bob_initial_pub = bob.self_public();
+        let (seq0b, key0b, header_b0, pn0b) = bob.next_send().unwrap();
+        assert_eq!(alice.receive(&header_b0, pn0b, seq0b).unwrap(), key0b);
+        assert_ne!(alice.self_public(), alice_initial_pub);
+        let alice_new_pub = alice.self_public();
+        let (seq1, key1, header_a1, pn1) = alice.next_send().unwrap();
+        assert_eq!(header_a1, alice_new_pub);
+        assert_eq!(bob.receive(&header_a1, pn1, seq1).unwrap(), key1);
+        let (seq1b, key1b, header_b1, pn1b) = bob.next_send().unwrap();
+        assert_ne!(header_b1, bob_initial_pub);
+        assert_eq!(alice.receive(&header_b1, pn1b, seq1b).unwrap(), key1b);
+    }
+
+    #[test]
+    fn double_ratchet_caches_skipped_keys_within_same_dh_chain() {
+        let shared = [82u8; 32];
+        let spk_private = random_32().unwrap();
+        let spk_public = x25519_public(&spk_private);
+        let mut alice = DoubleRatchet::initiator(&shared, &spk_public).unwrap();
+        let mut bob = DoubleRatchet::responder(&shared, &spk_private).unwrap();
+        let (seq0, key0, header0, pn0) = alice.next_send().unwrap();
+        assert_eq!(bob.receive(&header0, pn0, seq0).unwrap(), key0);
+        // Next messages from Alice use the new self ratchet key; Bob receives #2 first.
+        let (seq0b, _key_b0, _b0, _pn_b0) = bob.next_send().unwrap();
+        let _ = seq0b;
+        let (seq1, key1, header1, pn1) = alice.next_send().unwrap();
+        let (seq2, key2, _header2, _pn2) = alice.next_send().unwrap();
+        assert_eq!(bob.receive(&header1, pn1, seq2).unwrap(), key2);
+        assert_eq!(bob.receive(&header1, pn1, seq1).unwrap(), key1);
     }
 }
