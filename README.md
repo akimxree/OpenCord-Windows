@@ -117,6 +117,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5s: fail-closed проверка смены Ed25519 identity key при входящем новом symmetric/DR-конверте.
 - Stage 5.5t: E2EE вложений — шифрование файла/буфера, `x-opencord-encrypted`, ключ в E2EE-маркере `OCATT1:`, шифрованный `e2ee-attachment-keys.json`, расшифровка preview/download.
 - Stage 5.5u: реальные имя/MIME E2EE-вложений скрыты от сервера (generic `encrypted-file`/`application/octet-stream`; метаданные в E2EE-маркере и `attachments_list`).
+- Stage 5.5v: `e2ee_session_status` и показ протокола сессии в модалке safety number.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

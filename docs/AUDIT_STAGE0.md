@@ -646,6 +646,12 @@
 - В E2EE-маркер `OCATT1:` добавлены `filename` и `mimeType`; `E2eeAttachmentKey` (шифрованный `e2ee-attachment-keys.json`) хранит их рядом с ключом. `attachments_list(app, message_id)` после получения списка подменяет `originalFilename` и `mimeType` из локальной записи (для старых записей без полей — оставляет серверные значения).
 - Сервер теперь видит размер ciphertext, факт вложения и generic-имя/MIME; реальные имя/тип доступны только клиентам, расшифровавшим E2EE-сообщение. Проверки: Tauri 24 passed, `tsc` не менялся, `tauri build` exit 0; сервер не менялся (13 passed).
 - Ограничения: стартовая plaintext-строка сообщения `📎 encrypted-file` сохраняется сервером до E2EE-edit; размер файла и метаданные переписки plaintext; живой двусторонний сценарий не проверялся; legacy-вложения не затронуты.
+
+## 61. Этап 5.5v — статус протокола E2EE в UI
+
+- Tauri: `e2ee_session_status(app, conversation_id) -> E2eeSessionStatus { protocol }` (и helper `e2ee_session_protocol`): `double-ratchet` при наличии `double_ratchet` snapshot, иначе `symmetric-ratchet`, иначе `legacy-static`, иначе `none`; команда зарегистрирована.
+- React: `safetyProtocol` state, после `conversation_safety_number` вызывается `e2ee_session_status`; в модалке safety number показывается строка «Протокол сессии: …» с переводами `safety.protocol`, `safety.protocol.double-ratchet`, `symmetric-ratchet`, `legacy-static`, `none`.
+- Проверки: Tauri 24 passed, `npx tsc --noEmit` 0 ошибок, `tauri build` exit 0; сервер не менялся (13 passed).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

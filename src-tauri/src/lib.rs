@@ -480,6 +480,26 @@ async fn e2ee_reset_session(app: tauri::AppHandle, conversation_id: String) -> R
     save_e2ee_sessions(&app, &sessions).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeSessionStatus { protocol: String }
+
+async fn e2ee_session_protocol(app: &tauri::AppHandle, conversation_id: &str) -> Result<String, String> {
+    let sessions = load_e2ee_sessions(app).await?;
+    let protocol = match sessions.iter().find(|session| session.conversation_id == conversation_id) {
+        Some(session) if session.double_ratchet.is_some() => "double-ratchet",
+        Some(session) if session.ratchet.is_some() => "symmetric-ratchet",
+        Some(session) if !session.shared_key.is_empty() => "legacy-static",
+        _ => "none",
+    };
+    Ok(protocol.to_string())
+}
+
+#[tauri::command]
+async fn e2ee_session_status(app: tauri::AppHandle, conversation_id: String) -> Result<E2eeSessionStatus, String> {
+    Ok(E2eeSessionStatus { protocol: e2ee_session_protocol(&app, &conversation_id).await? })
+}
+
 fn decode_any_key(value: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ безопасности.".to_string())
@@ -1807,7 +1827,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
