@@ -383,3 +383,5 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 .remote-consent label { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
 .remote-consent-actions { display: flex; gap: 8px; margin-top: 14px; }
 @media (max-width: 600px) { .remote-control-bar { top: 52px; right: 12px; } }
+
+.remote-input-surface { position: absolute; inset: 0; z-index: 7; cursor: crosshair; outline: none; background: transparent; }

@@ -132,6 +132,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 6.3: шифрованный локальный журнал событий удалённого управления и автостоп владельца при завершении шаринга/звонка.
 - Stage 6.4: Windows SendInput примитивы (`windows-sys`) в `remote_control.rs`, пока без подключения к Tauri-командам/сети.
 - Stage 6.5: guarded Tauri-команды `remote_input_begin/grant/deny/stop/execute` (consent+sequence→SendInput); React пока их не вызывает.
+- Stage 6.6: end-to-end UI→remote_input→Tauri→SendInput: mouse/keyboard capture overlay на контроллере, владелец исполняет `remote_input_execute` после явного grant.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

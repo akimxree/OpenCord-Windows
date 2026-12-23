@@ -38,6 +38,14 @@ const REMOTE_PERMISSIONS = ['view', 'mouse', 'keyboard', 'files'] as const;
 type RemotePermissionKey = typeof REMOTE_PERMISSIONS[number];
 type RemotePermissions = Record<RemotePermissionKey, boolean>;
 type RemotePhase = 'idle' | 'requesting' | 'active-controller' | 'active-owner';
+const KEY_TO_VK: Record<string, number> = { Escape: 0x1B, Backspace: 0x08, Tab: 0x09, Enter: 0x0D, Space: 0x20, ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, Delete: 0x2E, Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22, ShiftLeft: 0xA0, ShiftRight: 0xA1, ControlLeft: 0xA2, ControlRight: 0xA3, AltLeft: 0xA4, AltRight: 0xA5, MetaLeft: 0x5B, MetaRight: 0x5C, CapsLock: 0x14, Minus: 0xBD, Equal: 0xBB, BracketLeft: 0xDB, BracketRight: 0xDD, Backslash: 0xDC, Semicolon: 0xBA, Quote: 0xDE, Backquote: 0xC0, Comma: 0xBC, Period: 0xBE, Slash: 0xBF };
+function keyToVk(code: string): number | null {
+  if (KEY_TO_VK[code] !== undefined) return KEY_TO_VK[code];
+  if (/^Key[A-Z]$/.test(code)) return code.charCodeAt(3);
+  if (/^Digit[0-9]$/.test(code)) return 0x30 + Number(code.slice(5));
+  if (/^F([1-9]|1[0-2])$/.test(code)) return 0x70 + Number(code.slice(1)) - 1;
+  return null;
+}
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
 function clipboardExtension(mimeType: string) {
@@ -213,6 +221,7 @@ export default function App() {
   const [remoteGranted, setRemoteGranted] = useState<RemotePermissions | null>(null);
   const [remoteIncoming, setRemoteIncoming] = useState<{ fromUserId: string; permissions: RemotePermissions } | null>(null);
   const [remoteSelection, setRemoteSelection] = useState<RemotePermissions>({ view: false, mouse: false, keyboard: false, files: false });
+  const remoteSeqRef = useRef(0);
   const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
   const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
   const stickerRateRef = useRef<number[]>([]);
@@ -272,10 +281,11 @@ export default function App() {
     try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
   }, [incomingStickersAllowed]);
   useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
-  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended').catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming]);
   useEffect(() => {
     if (remotePhase === 'active-owner' && !voiceCall.screenSharing) {
       if (voiceCall.call.callId && peer?.id && conversationId) void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'remote_stop', payload: {} }).catch(() => {});
+      void invoke('remote_input_call_ended').catch(() => {});
       setRemotePhase('idle'); setRemoteGranted(null);
       void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {});
     }
@@ -296,17 +306,22 @@ export default function App() {
           if (!requested) return;
           const permissions: RemotePermissions = { view: requested.view === true, mouse: requested.mouse === true, keyboard: requested.keyboard === true, files: requested.files === true };
           if (!REMOTE_PERMISSIONS.some((key) => permissions[key])) return;
+          void invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }).catch(() => {});
           setRemoteIncoming({ fromUserId: payload.fromUserId, permissions });
           setRemoteSelection({ view: false, mouse: false, keyboard: false, files: false });
         } else if (payload.signalType === 'remote_consent') {
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
           const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
-          if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) { setRemotePhase('active-controller'); setRemoteGranted(granted); }
-          else { setRemotePhase('idle'); setRemoteGranted(null); }
+          if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
+            void invoke('remote_input_grant', { permissions: granted }).then(() => { remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
+          } else { void invoke('remote_input_deny').catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
+          void invoke('remote_input_stop').catch(() => {});
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
         } else if (payload.signalType === 'remote_input') {
-          void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {});
+          const seq = typeof data.seq === 'number' ? data.seq : null;
+          const action = data.action as Record<string, unknown> | undefined;
+          if (seq !== null && action) void invoke('remote_input_execute', { seq, action }).catch(() => { void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {}); });
         }
         return;
       }
@@ -802,27 +817,41 @@ export default function App() {
     if (!voiceCall.call.callId || !peer?.id || !conversationId) return;
     void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload }).catch((error) => announce(String(error)));
   };
-  const requestRemoteControl = () => {
-    if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle') return;
-    sendRemoteSignal('remote_request', { permissions: { view: true, mouse: true, keyboard: true, files: true } });
-    setRemotePhase('requesting');
-    logRemoteEvent('request', { view: true, mouse: true, keyboard: true, files: true });
+  const requestRemoteControl = async () => {
+    if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
+    const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
+    try {
+      await invoke('remote_input_begin', { id: voiceCall.call.callId, requesterId: authUser.id, permissions });
+      sendRemoteSignal('remote_request', { permissions });
+      setRemotePhase('requesting');
+      logRemoteEvent('request', permissions);
+    } catch (error) { announce(localizeError(String(error))); }
   };
-  const grantRemoteControl = () => {
+  const grantRemoteControl = async () => {
     if (!remoteIncoming || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
-    sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
-    setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
-    logRemoteEvent('consent_granted', remoteSelection);
+    try {
+      await invoke('remote_input_grant', { permissions: remoteSelection });
+      sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
+      setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+      logRemoteEvent('consent_granted', remoteSelection);
+    } catch (error) { announce(localizeError(String(error))); }
   };
-  const denyRemoteControl = () => {
+  const denyRemoteControl = async () => {
     if (!remoteIncoming) return;
+    try { await invoke('remote_input_deny'); } catch { /* session may already be gone */ }
     sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
     setRemoteIncoming(null);
     logRemoteEvent('consent_denied', null);
   };
-  const stopRemoteControl = () => {
+  const stopRemoteControl = async () => {
     if (remotePhase !== 'idle' || remoteIncoming) { sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
+    try { await invoke('remote_input_stop'); } catch { /* no active Tauri session */ }
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+  };
+  const sendRemoteInput = (action: Record<string, unknown>) => {
+    if (remotePhase !== 'active-controller' || !voiceCall.call.callId) return;
+    const seq = remoteSeqRef.current; remoteSeqRef.current += 1;
+    sendRemoteSignal('remote_input', { seq, action });
   };
   const sendSticker = (emoji: string) => {
     if (voiceCall.call.status !== 'connected' || !peer?.id || !conversationId || !voiceCall.call.callId) return;
@@ -1149,11 +1178,18 @@ export default function App() {
           <CallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
         </div>
         {voiceCall.call.status === 'connected' && <div className="remote-control-bar">
-          {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={requestRemoteControl}>{t('remote.request')}</button>}
-          {remotePhase === 'requesting' && <><span className="remote-control-status">{t('remote.requesting')}</span><button type="button" className="remote-control-btn" onClick={stopRemoteControl}>{t('remote.cancel')}</button></>}
+          {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={() => void requestRemoteControl()}>{t('remote.request')}</button>}
+          {remotePhase === 'requesting' && <><span className="remote-control-status">{t('remote.requesting')}</span><button type="button" className="remote-control-btn" onClick={() => void stopRemoteControl()}>{t('remote.cancel')}</button></>}
           {(remotePhase === 'active-controller' || remotePhase === 'active-owner') && <><span className="remote-control-status">{t('remote.active')}: {REMOTE_PERMISSIONS.filter((key) => remoteGranted?.[key]).map((key) => t(('remote.perm.' + key) as MessageKey)).join(', ')}</span><button type="button" className="remote-control-btn" onClick={stopRemoteControl}>{t('remote.stop')}</button></>}
         </div>}
-        {remoteIncoming && <div className="remote-consent-overlay" role="dialog" aria-modal="true" aria-labelledby="remote-consent-title"><div className="remote-consent"><h3 id="remote-consent-title">{t('remote.consentTitle')}</h3><p>{t('remote.consentHint')}</p>{REMOTE_PERMISSIONS.map((key) => <label key={key}><input type="checkbox" disabled={!remoteIncoming.permissions[key]} checked={remoteSelection[key]} onChange={(event) => setRemoteSelection((current) => ({ ...current, [key]: event.target.checked }))} />{t(('remote.perm.' + key) as MessageKey)}</label>)}<div className="remote-consent-actions"><button type="button" className="remote-control-btn" onClick={grantRemoteControl} disabled={!REMOTE_PERMISSIONS.some((key) => remoteSelection[key])}>{t('remote.allow')}</button><button type="button" className="remote-control-btn" onClick={denyRemoteControl}>{t('remote.deny')}</button></div></div></div>}
+        {remotePhase === 'active-controller' && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')} onContextMenu={(event) => event.preventDefault()}
+          onPointerMove={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseMove', x, y }); }}
+          onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, x, y }); }}
+          onPointerUp={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, x, y }); }}
+          onWheel={(event) => { event.preventDefault(); sendRemoteInput({ kind: 'mouseWheel', delta: event.deltaY > 0 ? -120 : 120 }); }}
+          onKeyDown={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); sendRemoteInput({ kind: 'key', vk, up: false }); } }}
+          onKeyUp={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); sendRemoteInput({ kind: 'key', vk, up: true }); } }} />}
+        {remoteIncoming && <div className="remote-consent-overlay" role="dialog" aria-modal="true" aria-labelledby="remote-consent-title"><div className="remote-consent"><h3 id="remote-consent-title">{t('remote.consentTitle')}</h3><p>{t('remote.consentHint')}</p>{REMOTE_PERMISSIONS.map((key) => <label key={key}><input type="checkbox" disabled={!remoteIncoming.permissions[key]} checked={remoteSelection[key]} onChange={(event) => setRemoteSelection((current) => ({ ...current, [key]: event.target.checked }))} />{t(('remote.perm.' + key) as MessageKey)}</label>)}<div className="remote-consent-actions"><button type="button" className="remote-control-btn" onClick={() => void grantRemoteControl()} disabled={!REMOTE_PERMISSIONS.some((key) => remoteSelection[key])}>{t('remote.allow')}</button><button type="button" className="remote-control-btn" onClick={() => void denyRemoteControl() }>{t('remote.deny')}</button></div></div></div>}
         {voiceCall.call.status === 'connected' && <div className="sticker-palette" role="group" aria-label={t('stickers.palette')}>{STICKER_CATALOG.map((emoji) => <button type="button" key={emoji} className="sticker-palette-btn" aria-label={t('stickers.send', { emoji })} onClick={() => sendSticker(emoji)}>{emoji}</button>)}</div>}
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
