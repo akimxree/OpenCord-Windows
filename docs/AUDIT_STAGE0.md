@@ -465,7 +465,8 @@
 ## 32. Этап 5, пакет 5.3 — криптографическая идентичность устройства (Ed25519)
 
 - Tauri: `device_public_key` генерирует Ed25519 PKCS#8 (`ring`), приватный ключ хранится только в зашифрованном `device-signing-key.json` (storage 5.1), публичный raw base64 уходит в заголовке `x-opencord-device-public-key` при login/restore/devices. Сервер: миграция `20261225000000_device_public_keys` (`devices.public_key`, `public_key_updated_at`), валидация 32-байтного base64, `upsert_current_device` для login/me, `publicKey` в `GET /devices`, unit-тест.
-- E2EE по-прежнему отсутствует: ключ только регистрируется как основа будущих prekeys/подписанных bundle; нет ratchet/safety number/шифрования сообщений. UI отпечатка ключа не добавлен.
+- E2EE по-прежнему отсутствует: ключ только регистрируется как основа будущих prekeys/подписанных bundle; нет ratchet/safety number/шифрования сообщений. UI отпечатка ключа добавлен (см. ниже).
+- Дополнение: UI настроек показывает сокращённый отпечаток публичного ключа устройства (`publicKey.slice(0, 16)…`, полный — в `title`), ключ локализации `settings.deviceKey`.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

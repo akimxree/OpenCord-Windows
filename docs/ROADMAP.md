@@ -268,3 +268,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Миграция `20261225000000_device_public_keys` (`devices.public_key`, `public_key_updated_at`); валидация 32-байтного base64, единый `upsert_current_device`, `publicKey` в `GET /devices`, unit-тест
 - [x] Сервер 13 passed, Tauri 8 passed; миграция dry-run; сервер выложен с бэкапом/тегом отката, Tauri release пересобран
 - [ ] Это лишь публичный ключ устройства; E2EE/prekeys/ratchet/safety number ещё не реализованы; UI отпечатка ключа — позже
+- [x] UI настроек показывает сокращённый отпечаток публичного ключа устройства (`settings.deviceKey`, полный ключ в `title`)
