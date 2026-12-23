@@ -130,6 +130,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 6.1: ядро согласия удалённого управления (`remote_control.rs`: независимые permissions, per-session grant, stop/auto-stop, sequence replay protection), без сетевой/UI/ОС-интеграции.
 - Stage 6.2: серверные remote_* signal-типы и React UI согласия (запрос/разрешения/индикатор/stop), без реальной передачи ввода в ОС.
 - Stage 6.3: шифрованный локальный журнал событий удалённого управления и автостоп владельца при завершении шаринга/звонка.
+- Stage 6.4: Windows SendInput примитивы (`windows-sys`) в `remote_control.rs`, пока без подключения к Tauri-командам/сети.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

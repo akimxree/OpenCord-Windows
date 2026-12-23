@@ -9,6 +9,80 @@
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(windows)]
+mod win_input {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+        MOUSEINPUT, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
+        VIRTUAL_KEY,
+    };
+
+    pub fn mouse_move_input(x: u16, y: u16) -> INPUT {
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: i32::from(x), dy: i32::from(y), mouseData: 0, dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    pub fn mouse_button_input(left: bool, down: bool, x: u16, y: u16) -> INPUT {
+        let flags = match (left, down) {
+            (true, true) => MOUSEEVENTF_LEFTDOWN,
+            (true, false) => MOUSEEVENTF_LEFTUP,
+            (false, true) => MOUSEEVENTF_RIGHTDOWN,
+            (false, false) => MOUSEEVENTF_RIGHTUP,
+        };
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: i32::from(x), dy: i32::from(y), mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    pub fn mouse_wheel_input(delta: i32) -> INPUT {
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: delta as u32, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    pub fn key_input(vk: u16, up: bool) -> INPUT {
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk as VIRTUAL_KEY, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    fn send(input: &INPUT) -> Result<(), String> {
+        // SAFETY: SendInput reads one INPUT value of the correct size from a
+        // valid stack pointer; no pointers are stored in the structure.
+        let sent = unsafe { SendInput(1, input, std::mem::size_of::<INPUT>() as i32) };
+        if sent == 1 { Ok(()) } else { Err("Windows SendInput was blocked or rejected the input event.".to_string()) }
+    }
+
+    pub fn send_mouse_move(x: u16, y: u16) -> Result<(), String> { send(&mouse_move_input(x, y)) }
+    pub fn send_mouse_button(left: bool, down: bool, x: u16, y: u16) -> Result<(), String> { send(&mouse_button_input(left, down, x, y)) }
+    pub fn send_mouse_wheel(delta: i32) -> Result<(), String> { send(&mouse_wheel_input(delta)) }
+    pub fn send_key(vk: u16, up: bool) -> Result<(), String> { send(&key_input(vk, up)) }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        #[test]
+        fn input_structs_encode_flags_and_coordinates() {
+            let mv = mouse_move_input(65535, 32768);
+            assert_eq!(mv.r#type, INPUT_MOUSE);
+            unsafe {
+                assert_eq!(mv.Anonymous.mi.dx, 65535);
+                assert_eq!(mv.Anonymous.mi.dy, 32768);
+                assert_ne!(mv.Anonymous.mi.dwFlags & MOUSEEVENTF_ABSOLUTE, 0);
+                assert_ne!(mv.Anonymous.mi.dwFlags & MOUSEEVENTF_MOVE, 0);
+            }
+            let click = mouse_button_input(true, true, 0, 0);
+            unsafe { assert_eq!(click.Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN); }
+            let release = mouse_button_input(false, false, 0, 0);
+            unsafe { assert_eq!(release.Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTUP); }
+            let wheel = mouse_wheel_input(-120);
+            unsafe { assert_eq!(wheel.Anonymous.mi.mouseData as i32, -120); assert_eq!(wheel.Anonymous.mi.dwFlags, MOUSEEVENTF_WHEEL); }
+            let key_down = key_input(0x1B, false);
+            let key_up = key_input(0x1B, true);
+            assert_eq!(key_down.r#type, INPUT_KEYBOARD);
+            unsafe {
+                assert_eq!(key_down.Anonymous.ki.dwFlags, 0);
+                assert_eq!(key_up.Anonymous.ki.dwFlags, KEYEVENTF_KEYUP);
+                assert_eq!(key_down.Anonymous.ki.wVk, 0x1B);
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemotePermissions {
     pub view: bool,

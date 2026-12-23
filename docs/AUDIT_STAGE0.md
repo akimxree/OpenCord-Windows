@@ -733,6 +733,12 @@
 - React: `logRemoteEvent()` пишет request/consent_granted/consent_denied/stop; при завершении звонка активный запрос/сеанс → auto_stop; если владелец (`active-owner`) и `voiceCall.screenSharing` стал false → отправляется `remote_stop` собеседнику, состояние сбрасывается, пишется auto_stop; получение `remote_input` пока логируется как `input_ignored` (инъекции нет).
 - Tauri 32 passed, `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), VPS-деплой не требовался.
 - Ограничения: журнал локальный/шифрованный, UI для просмотра/экспорта нет; контроллер не получает отдельного сигнала окончания удалённого шаринга (если звонок продолжается, без явного stop от владельца у него останется локальный active-индикатор); реальная передача ввода по-прежнему не реализована.
+
+## 74. Stage 6.4 — примитивы Windows SendInput (не подключены)
+
+- `src-tauri/Cargo.toml`: добавлен `windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }` (Cargo.lock обновлён).
+- `remote_control.rs` (`#[cfg(windows)] mod win_input`): чистые конструкторы `INPUT` — `mouse_move_input(x,y)` (абсолютные 0..65535, MOVE|ABSOLUTE), `mouse_button_input(left,down,x,y)` (LEFT/RIGHT DOWN/UP), `mouse_wheel_input(delta)` (WHEEL, signed mouseData), `key_input(vk,up)` (VIRTUAL_KEY + KEYEVENTF_KEYUP); `send_mouse_move/send_mouse_button/send_mouse_wheel/send_key` вызывают `SendInput(1, &input, size_of::<INPUT>())` и возвращают ошибку, если Windows отклонила/заблокировала ввод. Тест кодирования полей/flags/координат (без вызова ОС). Tauri: **33 passed, 0 failed**; `cargo test` обновил lock (нужно проверить `--locked`).
+- ВАЖНО: примитивы пока **не вызываются** ни одной Tauri-командой/UI-путём; сетевой `remote_input` игнорируется. Значит, реальное удалённое управление ОС ещё не включено; перед включением нужно связать `RemoteControlSession` (consent/sequence), Tauri-команду с проверкой active/permission/seq, UI-захват событий и rate limiting.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
