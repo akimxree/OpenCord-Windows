@@ -1274,3 +1274,45 @@ mod clipboard_tests {
         assert_eq!(sanitize_clipboard_filename("", "webp"), "clipboard.webp");
     }
 }
+
+#[cfg(test)]
+mod prekey_verify_tests {
+    use super::{peer_prekey_verify, PeerPrekeyBundleDto};
+    use base64::Engine;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn bundle(device_key: &str, public_key: &str, signed_public: &str, signature: &str) -> PeerPrekeyBundleDto {
+        PeerPrekeyBundleDto {
+            device_id: "22222222-2222-2222-2222-222222222222".into(),
+            device_key: device_key.into(),
+            user_id: "33333333-3333-3333-3333-333333333333".into(),
+            public_key: public_key.into(),
+            signed_prekey_public: signed_public.into(),
+            signed_prekey_signature: signature.into(),
+            signed_prekey_created_at: None,
+            one_time_prekey: None,
+        }
+    }
+
+    #[test]
+    fn verifies_signed_prekey_and_rejects_tampering() {
+        let document = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(document.as_ref()).unwrap();
+        let identity = base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
+        let device_key = "11111111-1111-1111-1111-111111111111";
+        let signed_public = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        let message = format!("opencord-prekey-v1|{device_key}|{signed_public}");
+        let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(message.as_bytes()).as_ref());
+        let valid = bundle(device_key, &identity, &signed_public, &signature);
+        assert!(peer_prekey_verify(valid.clone()).unwrap());
+        let mut wrong_signature = valid.clone();
+        wrong_signature.signed_prekey_signature = base64::engine::general_purpose::STANDARD.encode([0u8; 64]);
+        assert!(!peer_prekey_verify(wrong_signature).unwrap());
+        let mut wrong_key = valid.clone();
+        wrong_key.device_key = "44444444-4444-4444-4444-444444444444".into();
+        assert!(!peer_prekey_verify(wrong_key).unwrap());
+        let mut wrong_length = valid;
+        wrong_length.signed_prekey_public = "AAAA".into();
+        assert!(!peer_prekey_verify(wrong_length).unwrap());
+    }
+}

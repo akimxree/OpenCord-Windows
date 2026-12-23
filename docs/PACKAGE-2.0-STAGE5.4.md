@@ -36,7 +36,7 @@
 | Проверка | Результат |
 |---|---|
 | `server`: `cargo test --locked` | 13 passed (11 unit + 2 main) после обновления lock для `ring` |
-| `src-tauri`: `cargo check` / `cargo test --locked` | успешно, 8 passed (lock обновлён для `x25519-dalek`) |
+| `src-tauri`: `cargo check` / `cargo test --locked` | успешно, 9 passed (включая `prekey_verify_tests`; lock обновлён для `x25519-dalek`) |
 | Миграция на production-БД | `BEGIN; <up.sql>; ROLLBACK;` — 3× ALTER TABLE, CREATE TABLE, CREATE INDEX, ROLLBACK |
 | `npm run tauri build -- --no-bundle` | exit 0; `opencord.exe` пересобран |
 | VPS | бэкап `/opt/opencord/backups/20261223T121627Z`, откат-образ `opencord-backend:pre-d54-20261223`; выложено: `20261226000000|t`, healthy, `/health/ready` = ready, образ `sha256:07b36c456905…` |
