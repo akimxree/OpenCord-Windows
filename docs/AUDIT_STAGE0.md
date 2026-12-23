@@ -836,3 +836,11 @@
 - React: `showBioDraft/showAvatarDraft/showBannerDraft` синхронизируются с authUser; `saveProfile` отправляет displayName/bio/флаги, сохраняет при изменении любого; форма добавляет 3 чекбокса (`profile.showBio/showAvatar/showBanner`), disabled-состояние кнопки учитывает bio/privacy; CSS `.profile-privacy-check`.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; миграция dry-run. VPS: бэкап `/opt/opencord/backups/20261223T163239Z`, тег `opencord-backend:pre-profileprivacy-20261223`, миграция `20261229000000|t`, образ `sha256:c3f4339ccdd3…` healthy, `/health/ready` ready.
 - Ограничения: приватность только для bio/avatar/banner; статус/имя/username, last seen и метаданные не настраиваются; аватар/баннер всё ещё отдаются владельцу; live не проверялось.
+
+## 86. Stage 13.6 — приватность last seen
+
+- Миграция `20261230000000_profile_last_seen`: `users.show_last_seen BOOLEAN NOT NULL DEFAULT TRUE`. `UserDto`/`ProfileUpdate`/Tauri/User TS дополнены флагом.
+- Сервер `routes/presence.rs`: в `list` SELECT добавлен `show_last_seen`; при false `lastSeenAt` → `None`. В `socket_connected`, `socket_disconnected`, `revoke_session`, `update` запросы возвращают `show_last_seen`, и `last_seen_at` маскируется перед `emit_presence` и ответом `/presence` update; presence-events не содержат скрытый last seen.
+- Tauri `profile_update(...,show_last_seen)` шлёт `showLastSeen`; React: `showLastSeenDraft` синхронизируется с `authUser.showLastSeen`, чекбокс «Показывать последнюю активность», saveProfile/disabled учитывают флаг; ключ `profile.showLastSeen` ru/en.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; миграция dry-run. VPS: бэкап `/opt/opencord/backups/20261223T164305Z`, тег `opencord-backend:pre-lastseen-20261223`, миграция `20261230000000|t`, образ `sha256:f8039338ab78…` healthy, `/health/ready` ready.
+- Ограничения: `show_last_seen=false` скрывает только `lastSeenAt`; сам факт online/status остаётся; presence/messages metadata plaintext; live не проверялось.

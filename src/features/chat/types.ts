@@ -38,7 +38,7 @@ export type OutboxEntry = {
   replyToContent?: string | null;
   createdAt: string;
 };
-export type AuthUser = { id: string; username: string; displayName: string; status: string; bio?: string; showBio?: boolean; showAvatar?: boolean; showBanner?: boolean };
+export type AuthUser = { id: string; username: string; displayName: string; status: string; bio?: string; showBio?: boolean; showAvatar?: boolean; showBanner?: boolean; showLastSeen?: boolean };
 export type Peer = { id: string; username: string; displayName: string; status: string };
 export type DirectConversation = { conversationId: string; peer: Peer; messages: ApiMessage[] };
 export type MessageCreatedEvent = { event: string; conversationId: string; message: ApiMessage };

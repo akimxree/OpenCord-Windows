@@ -76,13 +76,14 @@ pub async fn socket_connected(state: &AppState, user_id: Uuid, session_id: Uuid,
         .await?;
 
     let row = sqlx::query(
-        "UPDATE users SET status = CASE WHEN status_preference='offline' THEN 'offline' ELSE status_preference END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at"
+        "UPDATE users SET status = CASE WHEN status_preference='offline' THEN 'offline' ELSE status_preference END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen"
     )
     .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
     let status: String = row.try_get("status")?;
     let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
+    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
     tx.commit().await?;
 
     if previous != status {
@@ -115,14 +116,15 @@ pub async fn socket_disconnected(state: &AppState, user_id: Uuid, connection_id:
         .await?;
 
     let row = if remaining {
-        sqlx::query("SELECT status,last_seen_at FROM users WHERE id=$1")
+        sqlx::query("SELECT status,last_seen_at,show_last_seen FROM users WHERE id=$1")
             .bind(user_id).fetch_one(&mut *tx).await?
     } else {
-        sqlx::query("UPDATE users SET status='offline', last_seen_at=now(), updated_at=now() WHERE id=$1 RETURNING status,last_seen_at")
+        sqlx::query("UPDATE users SET status='offline', last_seen_at=now(), updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen")
             .bind(user_id).fetch_one(&mut *tx).await?
     };
     let status: String = row.try_get("status")?;
     let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
+    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
     tx.commit().await?;
 
     if previous != status {
@@ -181,13 +183,14 @@ pub async fn revoke_session(state: &AppState, token_hash: &str) -> Result<bool, 
         .await?;
 
     let row = sqlx::query(
-        "UPDATE users SET status=CASE WHEN status_preference='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN status_preference ELSE 'offline' END, last_seen_at=CASE WHEN status_preference='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at"
+        "UPDATE users SET status=CASE WHEN status_preference='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN status_preference ELSE 'offline' END, last_seen_at=CASE WHEN status_preference='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen"
     )
     .bind(uid)
     .fetch_one(&mut *tx)
     .await?;
     let status: String = row.try_get("status")?;
     let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
+    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
     tx.commit().await?;
 
     if previous != status {
@@ -211,7 +214,7 @@ pub async fn update(
     };
 
     let row = sqlx::query(
-        "UPDATE users SET status_preference=$2, status=CASE WHEN $2='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN $2 ELSE 'offline' END, last_seen_at=CASE WHEN $2='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING id,status,last_seen_at"
+        "UPDATE users SET status_preference=$2, status=CASE WHEN $2='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN $2 ELSE 'offline' END, last_seen_at=CASE WHEN $2='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING id,status,last_seen_at,show_last_seen"
     )
     .bind(uid)
     .bind(preference)
@@ -222,7 +225,7 @@ pub async fn update(
     let dto = PresenceDto {
         user_id: row.try_get("id").map_err(|_| AppError::Internal)?,
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
-        last_seen_at: row.try_get("last_seen_at").map_err(|_| AppError::Internal)?,
+        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
     };
     emit_presence(&state, dto.user_id, dto.status.clone(), dto.last_seen_at.clone());
     Ok(Json(dto))
@@ -231,7 +234,7 @@ pub async fn update(
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<PresenceDto>>, AppError> {
     let uid = user_id(&state, &headers).await?;
     let rows = sqlx::query(
-        "SELECT u.id,u.status,u.last_seen_at FROM users u WHERE u.id<>$1 AND EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=u.id) ORDER BY u.created_at"
+        "SELECT u.id,u.status,u.last_seen_at,u.show_last_seen FROM users u WHERE u.id<>$1 AND EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=u.id) ORDER BY u.created_at"
     )
     .bind(uid)
     .fetch_all(&state.db)
@@ -241,7 +244,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<J
     let values = rows.into_iter().map(|row| Ok(PresenceDto {
         user_id: row.try_get("id").map_err(|_| AppError::Internal)?,
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
-        last_seen_at: row.try_get("last_seen_at").map_err(|_| AppError::Internal)?,
+        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
     })).collect::<Result<Vec<_>, AppError>>()?;
     Ok(Json(values))
 }
