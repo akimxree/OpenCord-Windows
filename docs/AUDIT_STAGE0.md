@@ -888,3 +888,11 @@
 - `change_password`: после обновления password_hash в транзакции `UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id`; ids передаются в `DELETE FROM presence_connections WHERE session_id = ANY($1)`; затем commit. Текущая сессия остаётся активной; ошибка любого шага откатывает транзакцию (включая обновление пароля).
 - Tauri/UI не менялись. Сервер 13 passed. VPS: бэкап `/opt/opencord/backups/20261223T173520Z`, тег `opencord-backend:pre-pwrevoke-20261223`, образ `sha256:2f7f3e40ebe7…` healthy, `/health/ready` ready.
 - Ограничения: уже открытые WebSocket-соединения отозванных сессий могут оставаться живыми до отключения (запись presence_connections удалена, но принудительного close нет); нет rate limit/восстановления; live не проверялось.
+
+## 93. Stage 14.1c — rate limit смены пароля и заявок в друзья
+
+- `state.rs`: `AppState.password_limiter = RateLimiter::new(5, 300s)`, `friend_request_limiter = RateLimiter::new(20, 60s)` (Arc, in-memory на процесс).
+- `auth::change_password`: перед проверкой текущего пароля `try_acquire("password:{user_id}")` → 429; после успешного commit `reset(key)`.
+- `friends::request`: после self-check `try_acquire("friend:{me}")` → 429. Остальные friend-действия не лимитированы.
+- Проверки: сервер 13 passed, Tauri/UI не менялись. VPS: бэкап `/opt/opencord/backups/20261223T174600Z`, тег `opencord-backend:pre-pwfriendlimits-20261223`, образ `sha256:527c40a9a7d3…` healthy, `/health/ready` ready.
+- Ограничения: лимиты per-process (не распределённые, сбрасываются при рестарте); отдельного rate limit на accept/decline/cancel/block/unblock нет; live не проверялось.

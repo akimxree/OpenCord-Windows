@@ -375,3 +375,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Stage 14.1: смена пароля — `POST /auth/password` (auth, проверка текущего Argon2, новый 8..128, запрет совпадения, hash_password), Tauri `password_change`, UI-модалка в профиле (current/new password, submit, ошибки/успех)
 - [ ] Нет восстановления доступа/публичной регистрации; смена пароля не отзывает другие сессии и не имеет отдельного rate limit; подтверждение только текущим паролем
 - [x] Stage 14.1b: смена пароля отзывает остальные сессии в той же транзакции (`UPDATE sessions SET revoked_at=now() ... AND token_hash<>current RETURNING id`) и удаляет их `presence_connections`; текущая сессия остаётся; rate limit/восстановление по-прежнему отсутствуют
+- [x] Stage 14.1c: rate limits — `AppState.password_limiter` (5/300с на `password:{user_id}`, сброс после успешной смены) и `friend_request_limiter` (20/60с на `friend:{user_id}`), оба 429 `TooManyRequests`; in-memory на процесс

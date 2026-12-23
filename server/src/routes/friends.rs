@@ -100,6 +100,8 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
 pub async fn request(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<FriendRequest>) -> Result<StatusCode, AppError> {
     let me = authenticated_user(&state, &headers).await?;
     if input.user_id == me { return Err(AppError::BadRequest); }
+    let limiter_key = format!("friend:{me}");
+    if !state.friend_request_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)").bind(input.user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if !exists { return Err(AppError::NotFound); }
     let (low, high) = ordered(me, input.user_id);

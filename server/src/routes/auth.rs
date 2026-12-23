@@ -196,6 +196,8 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
     if new_password.chars().count() < 8 || new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
     let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
     let Some(stored) = stored else { return Err(AppError::Unauthorized); };
+    let limiter_key = format!("password:{user_id}");
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     if !verify_password(&input.current_password, &stored) { return Err(AppError::Unauthorized); }
     if verify_password(&new_password, &stored) { return Err(AppError::BadRequest); }
     let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
@@ -208,6 +210,7 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
         sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     }
     tx.commit().await.map_err(|_| AppError::Internal)?;
+    state.password_limiter.reset(&limiter_key);
     Ok(StatusCode::NO_CONTENT)
 }
 
