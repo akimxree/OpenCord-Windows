@@ -1517,3 +1517,11 @@ textarea:focus-visible,
 .profile-banner { height: 70px; margin: 0 0 8px; border-radius: 10px; background-color: rgba(255,255,255,.06); background-size: cover; background-position: center; }
 
 .profile-privacy-check { display: inline-flex; align-items: center; gap: 4px; color: #a8b0bb; font-size: 10px; }
+
+.friends-search { display: flex; gap: 6px; margin: 8px 0; }
+.friends-search input { min-width: 0; flex: 1; padding: 6px 8px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; background: rgba(255,255,255,.05); color: inherit; font-size: 11px; }
+.friends-list { display: grid; gap: 6px; margin-bottom: 10px; }
+.friend-row { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 10px; }
+.friend-row > div { flex: 1; min-width: 0; }
+.friend-row strong, .friend-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.friend-row small { color: #9a9ca8; font-size: 10px; }

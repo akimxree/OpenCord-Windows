@@ -852,3 +852,10 @@
 - Tauri: DTO `FriendUserDto`/`FriendsOverviewDto`; `friend_post` helper; команды `friends_overview`, `friends_search(query)`, `friends_request(user_id)`, `friends_accept`, `friends_decline`, `friends_cancel`, `friends_remove`, `friends_block` — зарегистрированы.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; dry-run миграции успешен. VPS: бэкап `/opt/opencord/backups/20261223T165333Z`, тег `opencord-backend:pre-friends-20261223`, миграция `20261231000000|t`, образ `sha256:dfa281c16e17…` healthy, `/health/ready` ready.
 - Ограничения: UI отсутствует; блокировка не применяется к сообщениям/звонкам/поиску; дружба не гейтит переписку; отдельного rate limit на friend-запросы нет; `status` пользователей берётся из status_preference без presence-уточнения; live не проверялось.
+
+## 88. Stage 15.1b — UI друзей
+
+- `App.tsx`: иконка `Users` в rail-bottom, состояния `friendsOpen/friendsOverview/friendsQuery/friendsResults/friendsError/friendsLoading`; `loadFriends`, `openFriends`, `searchFriends`, `friendAction(command,userId)` вызывают `friends_overview/search/request/accept/decline/cancel/remove/block`, после действий перезагружают overview и убирают обработанные результаты поиска.
+- Модалка `.av-settings`: поле поиска + «Найти»; результаты с «Добавить в друзья»; секции «Входящие запросы» (Принять/Отклонить), «Исходящие запросы» (Отменить/Заблокировать), «Мои друзья» (Удалить/Заблокировать); loading/error/empty-тексты. Ключи `friends.*` ru/en и CSS `.friends-search/.friends-list/.friend-row`.
+- Проверки: `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), Tauri 33 passed. Live не проверялось.
+- Ограничения: блокировка только статус friendships и не влияет на сообщения/звонки/поиск; нет unblock, заявок в реальном времени (обновление после действия/открытия), rate limit на friend-запросы; дружба не гейтит переписку.

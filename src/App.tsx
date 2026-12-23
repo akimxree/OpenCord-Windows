@@ -7,6 +7,7 @@ import {
   Image as ImageIcon, Info, MessageCircle,
   Paperclip, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
   X, LogOut, LockKeyhole, Moon, Circle, Volume2, BellRing, Pencil, Trash2, Minus, Reply,
+  Users,
 } from 'lucide-react';
 import { Avatar } from './components/ui';
 import './App.css';
@@ -38,6 +39,8 @@ const REMOTE_PERMISSIONS = ['view', 'mouse', 'keyboard', 'files'] as const;
 type RemotePermissionKey = typeof REMOTE_PERMISSIONS[number];
 type RemotePermissions = Record<RemotePermissionKey, boolean>;
 type RemotePhase = 'idle' | 'requesting' | 'active-controller' | 'active-owner';
+type FriendUser = { id: string; username: string; displayName: string; status: string };
+type FriendsOverview = { friends: FriendUser[]; incoming: FriendUser[]; outgoing: FriendUser[] };
 const KEY_TO_VK: Record<string, number> = { Escape: 0x1B, Backspace: 0x08, Tab: 0x09, Enter: 0x0D, Space: 0x20, ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, Delete: 0x2E, Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22, ShiftLeft: 0xA0, ShiftRight: 0xA1, ControlLeft: 0xA2, ControlRight: 0xA3, AltLeft: 0xA4, AltRight: 0xA5, MetaLeft: 0x5B, MetaRight: 0x5C, CapsLock: 0x14, Minus: 0xBD, Equal: 0xBB, BracketLeft: 0xDB, BracketRight: 0xDD, Backslash: 0xDC, Semicolon: 0xBA, Quote: 0xDE, Backquote: 0xC0, Comma: 0xBC, Period: 0xBE, Slash: 0xBF };
 function keyToVk(code: string): number | null {
   if (KEY_TO_VK[code] !== undefined) return KEY_TO_VK[code];
@@ -153,6 +156,12 @@ export default function App() {
   const [updateCheck, setUpdateCheck] = useState<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string } | null>(null);
   const [updateError, setUpdateError] = useState('');
   const [updateLoading, setUpdateLoading] = useState(false);
+  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
+  const [friendsQuery, setFriendsQuery] = useState('');
+  const [friendsResults, setFriendsResults] = useState<FriendUser[]>([]);
+  const [friendsError, setFriendsError] = useState('');
+  const [friendsLoading, setFriendsLoading] = useState(false);
   const [updateDownloading, setUpdateDownloading] = useState(false);
   const [updateDownloadPath, setUpdateDownloadPath] = useState('');
   const [updateDownloadError, setUpdateDownloadError] = useState('');
@@ -918,6 +927,27 @@ export default function App() {
     catch (error) { setProfileError(localizeError(String(error))); }
     finally { setProfileSaving(false); }
   };
+  const loadFriends = async () => {
+    setFriendsError('');
+    try { setFriendsOverview(await invoke<FriendsOverview>('friends_overview')); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+  };
+  const openFriends = async () => {
+    setFriendsOpen(true); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
+    await loadFriends(); setFriendsLoading(false);
+  };
+  const searchFriends = async () => {
+    const query = friendsQuery.trim(); if (!query) return;
+    setFriendsLoading(true); setFriendsError('');
+    try { setFriendsResults(await invoke<FriendUser[]>('friends_search', { query })); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+    finally { setFriendsLoading(false); }
+  };
+  const friendAction = async (command: string, userId: string) => {
+    setFriendsError('');
+    try { await invoke(command, { userId }); await loadFriends(); if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
+    catch (error) { setFriendsError(localizeError(String(error))); }
+  };
   const openPeerProfile = async () => {
     if (!peer?.id) return;
     setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '' });
@@ -1212,6 +1242,7 @@ export default function App() {
   return <main className={`oc-workspace${infoOpen && !callChatVisible ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}`} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => messageMenu && setMessageMenu(null)}>
     <WindowChrome />
     {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
+    {friendsOpen && <div className="av-settings-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setFriendsOpen(false); }}><section className="av-settings" role="dialog" aria-modal="true" aria-labelledby="friends-title"><header className="av-settings__header"><div><span className="av-settings__eyebrow">OPENCORD / FRIENDS</span><h2 id="friends-title">{t('friends.title')}<span>.</span></h2></div><button className="av-settings__close" onClick={() => setFriendsOpen(false)} aria-label={t('settings.close')}><X size={19}/></button></header><div className="av-settings__body"><div className="av-settings__column" style={{ width: '100%' }}>{friendsLoading && <p>{t('common.loading')}</p>}{friendsError && <p className="av-settings__error">{friendsError}</p>}<div className="friends-search"><input value={friendsQuery} onChange={(event) => setFriendsQuery(event.target.value)} placeholder={t('friends.search')} aria-label={t('friends.search')} /><button type="button" className="av-settings__test" onClick={() => void searchFriends()}>{t('friends.find')}</button></div>{friendsResults.length > 0 && <><h4>{t('friends.searchResults')}</h4><div className="friends-list">{friendsResults.map((user) => <div className="friend-row" key={user.id}><div><strong>{user.displayName}</strong><small>@{user.username}</small></div><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_request', user.id)}>{t('friends.add')}</button></div>)}</div></>}{friendsOverview && <><h4>{t('friends.incoming')}</h4><div className="friends-list">{friendsOverview.incoming.length === 0 ? <p className="av-settings__hint">{t('friends.empty')}</p> : friendsOverview.incoming.map((user) => <div className="friend-row" key={user.id}><div><strong>{user.displayName}</strong><small>@{user.username}</small></div><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_accept', user.id)}>{t('friends.accept')}</button><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_decline', user.id)}>{t('friends.decline')}</button></div>)}</div><h4>{t('friends.outgoing')}</h4><div className="friends-list">{friendsOverview.outgoing.length === 0 ? <p className="av-settings__hint">{t('friends.empty')}</p> : friendsOverview.outgoing.map((user) => <div className="friend-row" key={user.id}><div><strong>{user.displayName}</strong><small>@{user.username}</small></div><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_cancel', user.id)}>{t('friends.cancel')}</button><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_block', user.id)}>{t('friends.block')}</button></div>)}</div><h4>{t('friends.list')}</h4><div className="friends-list">{friendsOverview.friends.length === 0 ? <p className="av-settings__hint">{t('friends.empty')}</p> : friendsOverview.friends.map((user) => <div className="friend-row" key={user.id}><div><strong>{user.displayName}</strong><small>@{user.username}</small></div><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_remove', user.id)}>{t('friends.remove')}</button><button type="button" className="av-settings__test" onClick={() => void friendAction('friends_block', user.id)}>{t('friends.block')}</button></div>)}</div></>}</div></div></section></div>}
     {updatesOpen && <div className="av-settings-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setUpdatesOpen(false); }}><section className="av-settings" role="dialog" aria-modal="true" aria-labelledby="updates-title"><header className="av-settings__header"><div><span className="av-settings__eyebrow">OPENCORD / UPDATES</span><h2 id="updates-title">{t('updates.title')}<span>.</span></h2><p>{t('updates.hint')}</p></div><button className="av-settings__close" onClick={() => setUpdatesOpen(false)} aria-label={t('settings.close')}><X size={19}/></button></header><div className="av-settings__body"><div className="av-settings__column" style={{ width: '100%' }}>{updateLoading ? <p>{t('common.loading')}</p> : updateError ? <p className="av-settings__error">{updateError}</p> : updateCheck ? (updateCheck.available ? <><p>{t('updates.available')} <b>{updateCheck.latestVersion}</b></p><p className="av-settings__hint">{updateCheck.notes}</p><button type="button" className="av-settings__test" disabled={updateDownloading} onClick={() => void downloadUpdate()}>{updateDownloading ? t('updates.downloading') : t('updates.download')}</button>{updateDownloadError && <p className="av-settings__error">{updateDownloadError}</p>}{updateDownloadPath && <><p className="av-settings__hint">{t('updates.downloaded')} {updateDownloadPath}</p><button type="button" className="av-settings__test" onClick={() => void launchUpdate()}>{t('updates.runInstaller')}</button></>}<p className="av-settings__hint">SHA-256: {updateCheck.sha256}</p><p className="av-settings__hint">URL: {updateCheck.url}</p></> : <p>{t('updates.upToDate')} {updateCheck.currentVersion}</p>) : null}<button type="button" className="av-settings__test" disabled={updateLoading} onClick={() => void checkUpdates()}>{t('updates.check')}</button></div></div></section></div>}
     {safetyOpen && <div className="av-settings-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSafetyOpen(false); }}><section className="av-settings" role="dialog" aria-modal="true" aria-labelledby="safety-title"><header className="av-settings__header"><div><span className="av-settings__eyebrow">OPENCORD / SAFETY NUMBER</span><h2 id="safety-title">{t('safety.title')}<span>.</span></h2><p>{t('safety.hint')}</p></div><button className="av-settings__close" onClick={() => setSafetyOpen(false)} aria-label={t('settings.close')}><X size={19}/></button></header><div className="av-settings__body"><div className="av-settings__column" style={{ width: '100%' }}>{safetyLoading ? <p>{t('common.loading')}</p> : safetyError ? <p className="av-settings__error">{safetyError}</p> : <div className="safety-code">{safetyCode}</div>}<p className="av-settings__hint">{t('safety.protocol')} {t(('safety.protocol.' + (safetyProtocol || 'none')) as MessageKey)}</p><p className="av-settings__hint">{t('safety.note')}</p><button type="button" className="av-settings__test" onClick={() => void resetE2eeSession()}>{t('safety.reset')}</button></div></div></section></div>}
     <nav className="icon-rail" aria-label={t('nav.main')}>
@@ -1221,7 +1252,7 @@ export default function App() {
         <button className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.notifications')} title={t('nav.notifications')} onClick={() => { setNotificationsOpen((value) => !value); setPreferencesOpen(false); setNotifications((items) => items.map((item) => ({ ...item, read: true }))); }}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
       </div>
       <div className="rail-bottom">
-        <button className="rail-item" aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button><button className="rail-item" aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button><button className="rail-item" aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
+        <button className="rail-item" aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button><button className="rail-item" aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button><button className="rail-item" aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button><button className="rail-item" aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
         <button className="rail-profile" aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => { setPreferencesOpen((value) => !value); setNotificationsOpen(false); }}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button><button className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
       </div>
     </nav>
