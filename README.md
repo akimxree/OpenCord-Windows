@@ -113,6 +113,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5o: ядро `DoubleRatchet` (DH-step, ротация ratchet keypair, skipped keys) в `e2ee.rs` с тестами — пока не подключено к сессиям.
 - Stage 5.5p: `DoubleRatchet` интегрирован в E2EE-сессии/конверты (`dr:2, r, pn, s`, DH-step, skipped keys, legacy fallback).
 - Stage 5.5q: reply-превью DR-сообщений берёт оригинал из шифрованного `history-cache.json` при невозможности расшифровать ciphertext-превью.
+- Stage 5.5r: responder-сессии заполняют `peer_device_id`/`peer_public_key` из identity endpoint (key-change detection для ответной стороны).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

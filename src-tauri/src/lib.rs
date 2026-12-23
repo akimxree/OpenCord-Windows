@@ -698,6 +698,13 @@ async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &Dev
     response.json().await.map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())
 }
 
+async fn optional_conversation_identity(app: &tauri::AppHandle, conversation_id: &str) -> Option<PeerIdentityDto> {
+    let api_base = api_base().ok()?;
+    let token = read_session_token().ok()?;
+    let identity = device_identity(app).await.ok()?;
+    fetch_conversation_identity(&api_base, &token, &identity, conversation_id).await.ok()
+}
+
 async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity) -> Result<E2eeSessionRecord, String> {
     let mut sessions = load_e2ee_sessions(app).await?;
     let mut legacy_key: Option<String> = None;
@@ -840,14 +847,15 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             let session = &sessions[position];
             if session.shared_key.is_empty() { session.legacy_shared_key.clone() } else { Some(session.shared_key.clone()) }
         });
+        let peer_identity = optional_conversation_identity(app, conversation_id).await;
         let record = E2eeSessionRecord {
             conversation_id: conversation_id.to_string(),
-            peer_device_id: wire.d.clone(),
+            peer_device_id: peer_identity.as_ref().map(|peer| peer.device_id.clone()).unwrap_or_else(|| wire.d.clone()),
             shared_key: String::new(),
             sender_identity_key: prekeys.identity_public.clone(),
             ephemeral_key: wire.ek.clone(),
             used_one_time_prekey_id: wire.opk,
-            peer_public_key: String::new(),
+            peer_public_key: peer_identity.as_ref().map(|peer| peer.public_key.clone()).unwrap_or_default(),
             legacy_shared_key,
             ratchet: Some(ratchet.snapshot()),
             double_ratchet: None,
@@ -913,14 +921,15 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
         let ratchet = e2ee::DoubleRatchet::responder(&shared, &signed_private)?;
         let old = index.map(|position| sessions[position].clone());
         let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
+        let peer_identity = optional_conversation_identity(app, conversation_id).await;
         let record = E2eeSessionRecord {
             conversation_id: conversation_id.to_string(),
-            peer_device_id: wire.d.clone(),
+            peer_device_id: peer_identity.as_ref().map(|peer| peer.device_id.clone()).unwrap_or_else(|| wire.d.clone()),
             shared_key: String::new(),
             sender_identity_key: prekeys.identity_public.clone(),
             ephemeral_key: wire.ek.clone(),
             used_one_time_prekey_id: wire.opk,
-            peer_public_key: old.as_ref().map(|session| session.peer_public_key.clone()).unwrap_or_default(),
+            peer_public_key: peer_identity.as_ref().map(|peer| peer.public_key.clone()).or_else(|| old.as_ref().map(|session| session.peer_public_key.clone())).unwrap_or_default(),
             legacy_shared_key,
             ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
             double_ratchet: Some(ratchet.snapshot()),
