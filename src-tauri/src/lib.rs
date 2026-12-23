@@ -1920,3 +1920,25 @@ mod prekey_verify_tests {
         assert!(!peer_prekey_verify(wrong_length).unwrap());
     }
 }
+
+#[cfg(test)]
+mod attachment_crypto_tests {
+    use super::{decrypt_attachment_bytes, encrypt_attachment_bytes, ATTACH_FILE_MAGIC};
+
+    #[test]
+    fn attachment_roundtrip_and_tamper_detection() {
+        let plaintext = b"PNG-like attachment bytes with secret content";
+        let (encrypted, key) = encrypt_attachment_bytes(plaintext).unwrap();
+        assert!(encrypted.starts_with(ATTACH_FILE_MAGIC));
+        assert!(!encrypted.windows(plaintext.len()).any(|window| window == plaintext));
+        assert_eq!(decrypt_attachment_bytes(&key, &encrypted).unwrap(), plaintext);
+        let mut tampered = encrypted.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(decrypt_attachment_bytes(&key, &tampered).is_err());
+        let mut wrong_key = key;
+        wrong_key[0] ^= 1;
+        assert!(decrypt_attachment_bytes(&wrong_key, &encrypted).is_err());
+        assert!(decrypt_attachment_bytes(&key, b"short").is_err());
+    }
+}
