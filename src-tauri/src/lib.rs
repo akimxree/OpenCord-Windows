@@ -504,6 +504,27 @@ fn verify_update_manifest(current_version: String, manifest_json: String, public
 }
 
 #[tauri::command]
+async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, String> {
+    let manifest_url = std::env::var("OPENCORD_UPDATE_MANIFEST_URL")
+        .map_err(|_| "Обновления не настроены: задайте OPENCORD_UPDATE_MANIFEST_URL и OPENCORD_UPDATE_PUBLIC_KEY.".to_string())?;
+    let public_key = std::env::var("OPENCORD_UPDATE_PUBLIC_KEY")
+        .map_err(|_| "Обновления не настроены: задайте OPENCORD_UPDATE_MANIFEST_URL и OPENCORD_UPDATE_PUBLIC_KEY.".to_string())?;
+    if !manifest_url.starts_with("https://") && !manifest_url.starts_with("http://127.0.0.1") {
+        return Err("Манифест обновлений должен быть доступен по HTTPS.".to_string());
+    }
+    let response = http_client().get(&manifest_url).send().await
+        .map_err(|_| "Не удалось загрузить манифест обновлений.".to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("Сервер обновлений вернул HTTP {}.", response.status()));
+    }
+    let body = response.text().await.map_err(|_| "Не удалось прочитать манифест обновлений.".to_string())?;
+    let manifest: updates::UpdateManifest = serde_json::from_str(&body)
+        .map_err(|_| "Некорректный JSON манифеста обновления.".to_string())?;
+    let current_version = app.package_info().version.to_string();
+    updates::verify_and_check(&current_version, &manifest, &public_key)
+}
+
+#[tauri::command]
 async fn e2ee_session_status(app: tauri::AppHandle, conversation_id: String) -> Result<E2eeSessionStatus, String> {
     Ok(E2eeSessionStatus { protocol: e2ee_session_protocol(&app, &conversation_id).await? })
 }
@@ -1835,7 +1856,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

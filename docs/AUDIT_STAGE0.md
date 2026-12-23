@@ -659,6 +659,13 @@
 - Tauri-команда `verify_update_manifest(current_version, manifest_json, public_key_base64)` зарегистрирована в `generate_handler!`.
 - Unit-тесты (3): валидный подписанный манифест и версии 1.9.9→2.0.0 / 2.0.0 / 2.1.0; подмена notes/подписи/чужой ключ; парсер `v1.2.3`, `1.2`, `1` и ошибки мусора/4 компонентов. Tauri: **27 passed, 0 failed**; `tauri build` exit 0.
 - Ограничение Stage 8: это только проверка манифеста. Нет сетевой загрузки манифеста, Tauri updater-плагина, скачивания/установки, подписанных релизов/ключа подписи и UI-вкладки «Обновления»; реальные проверки отложены по решению пользователя.
+
+## 63. Stage 8.2 — сетевая проверка обновлений и UI-модалка
+
+- Tauri `check_updates(app)`: читает `OPENCORD_UPDATE_MANIFEST_URL` и `OPENCORD_UPDATE_PUBLIC_KEY` из окружения; разрешает только `https://` (или `http://127.0.0.1` для локальной разработки); загружает манифест `http_client().get(url)`, проверяет HTTP-статус/JSON, вызывает `updates::verify_and_check(app.package_info().version, manifest, public_key)`. При отсутствии env — понятная ошибка «Обновления не настроены…». Команда зарегистрирована.
+- React: состояния `updatesOpen/updateCheck/updateError/updateLoading`, `checkUpdates()` → `invoke('check_updates')`; кнопка с иконкой `Download` в боковой панели перед safety number; модалка «Обновления / Updates» с loading/error, `available`+`latestVersion`+notes+SHA-256+URL либо `upToDate`+currentVersion, кнопка повторной проверки. Ключи `updates.title/hint/check/available/upToDate` ru/en.
+- Проверки: сервер не менялся (13 passed); Tauri **27 passed**; `tsc --noEmit` 0; `tauri build` exit 0. Онлайн-проверка/подпись реальным релизным ключом не выполнялась (отложено по решению пользователя).
+- Ограничение: скачивание/установка/перезапуск не реализованы; manifest URL/публичный ключ должны задаваться окружением; манифест не публикуется сервером/CI.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
