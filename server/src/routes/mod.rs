@@ -11,3 +11,4 @@ pub mod presence;
 
 pub mod message_actions;
 pub mod devices;
+pub mod friends;
