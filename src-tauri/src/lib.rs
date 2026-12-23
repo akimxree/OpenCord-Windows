@@ -900,14 +900,15 @@ fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>) -> Resul
 }
 
 #[tauri::command]
-fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, action: remote_control::RemoteInputAction) -> Result<(), String> {
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, action: remote_control::RemoteInputAction) -> Result<bool, String> {
     let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     let session = guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?;
     session.authorize_input(seq, action.area())?;
     // Sequence is consumed even if the event is dropped to keep the controller
     // and owner in sync under a flood.
-    if !remote_input_rate_allows(&state) { return Ok(()); }
-    remote_control::execute_input_action(&action)
+    if !remote_input_rate_allows(&state) { return Ok(false); }
+    remote_control::execute_input_action(&action)?;
+    Ok(true)
 }
 
 #[tauri::command]

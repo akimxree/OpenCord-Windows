@@ -374,10 +374,12 @@ export default function App() {
         } else if (payload.signalType === 'remote_stop') {
           void invoke('remote_input_stop').catch(() => {});
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+        } else if (payload.signalType === 'remote_input_drop') {
+          announce(t('remote.dropFeedback'));
         } else if (payload.signalType === 'remote_input') {
           const seq = typeof data.seq === 'number' ? data.seq : null;
           const action = data.action as Record<string, unknown> | undefined;
-          if (seq !== null && action) void invoke('remote_input_execute', { seq, action }).catch(() => { void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {}); });
+          if (seq !== null && action) void invoke<boolean>('remote_input_execute', { seq, action }).then((executed) => { if (!executed) { void sendRemoteSignalRef.current?.('remote_input_drop', {}); void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {}); } }).catch(() => { void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {}); });
         }
         })();
         return;

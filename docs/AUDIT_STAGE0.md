@@ -932,3 +932,10 @@
 - React: `RemoteAuditEntry` type; состояния auditOpen/auditEntries/auditError/auditLoading; `openAudit()` загружает последние записи; в поповере профиля кнопка «Журнал удалённого управления», модалка показывает signalType, локализованное время, кто (вы/собеседник) и начало payload; hint объясняет что input не пишется; ключи `audit.*` ru/en, CSS `.audit-list/.audit-row`.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; миграция dry-run. VPS: бэкап `/opt/opencord/backups/20261223T182139Z`, тег `opencord-backend:pre-remoteaudit-20261223`, миграция `20270102000000|t`, образ `sha256:d3b9f9747a02…` healthy, `/health/ready` ready.
 - Ограничения: аудит best-effort (сбой INSERT не блокирует сигнал); нет remote_input/дропов/429; payload не шифруется (подписанный envelope); просмотр только последних 100 без пагинации; live не проверялось.
+
+## 98. Stage 6.11 — обратная связь о дропах удалённого ввода
+
+- Tauri `remote_input_execute` теперь `Result<bool,String>`: false при срабатывании `remote_input_rate_allows` (sequence всё ещё расходуется), true после успешного `execute_input_action`; ошибка SendInput → Err.
+- React (owner, внутри проверенного signed remote_input): `invoke<boolean>('remote_input_execute')`; при false отправляет `sendRemoteSignalRef.current?.('remote_input_drop', {})` и пишет локальный `input_ignored`; контроллёр в signed-ветке при `remote_input_drop` показывает `remote.dropFeedback` (ru/en). Сервер `ALLOWED` расширен `remote_input_drop`; аудит пишет его как remote-событие (не remote_input).
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T183202Z`, тег `opencord-backend:pre-dropfeedback-20261223`, образ `sha256:6469fbacb679…` healthy, `/health/ready` ready.
+- Ограничения: feedback только при Tauri rate-limit drop; серверные 429 контроллёр получает как ошибку invoke (`sendRemoteSignal` catch → announce), отдельного события нет; частота `remote_input_drop` не ограничена; live не проверялось.

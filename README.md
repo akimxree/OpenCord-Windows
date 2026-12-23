@@ -162,3 +162,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 14.2: публичная регистрация — POST /auth/register + Tauri auth_register + режим регистрации на экране входа (без восстановления доступа).
 - Stage 14.3: восстановление доступа recovery-кодами — POST /auth/recovery-codes, POST /auth/recover, Tauri-команды и режим «Забыли пароль?»; старые коды инвалидируются, успешное восстановление отзывает все сессии.
 - Stage 6.10: серверный аудит remote request/consent/stop — таблица `remote_audit_events`, GET /calls/remote-audit, Tauri `remote_audit_list` и модалка в профиле.
+- Stage 6.11: обратная связь о дропах ввода — owner отправляет подписанный `remote_input_drop`, контроллёр видит предупреждение.

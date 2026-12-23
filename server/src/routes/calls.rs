@@ -30,7 +30,7 @@ pub async fn signal(
     Json(input): Json<SignalRequest>,
 ) -> Result<(StatusCode, Json<SignalAccepted>), AppError> {
     let sender_id = authenticated_user(&state, &headers).await?;
-const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer", "ice", "sticker", "remote_request", "remote_consent", "remote_stop", "remote_input"];
+const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer", "ice", "sticker", "remote_request", "remote_consent", "remote_stop", "remote_input", "remote_input_drop"];
     if !ALLOWED.contains(&input.signal_type.as_str()) || input.target_user_id == sender_id {
         return Err(AppError::BadRequest);
     }
