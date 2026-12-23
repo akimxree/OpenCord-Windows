@@ -33,6 +33,7 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/banner", post(routes::auth::upload_banner))
         .route("/users/{id}/banner", get(routes::auth::get_banner))
         .route("/auth/logout", post(routes::auth::logout))
+        .route("/auth/password", post(routes::auth::change_password))
         .route("/messages/direct", get(routes::messages::direct_conversation))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))
         .route("/messages/{id}", axum::routing::put(routes::messages::edit).delete(routes::messages::delete))

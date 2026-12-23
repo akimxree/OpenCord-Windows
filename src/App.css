@@ -1525,3 +1525,6 @@ textarea:focus-visible,
 .friend-row > div { flex: 1; min-width: 0; }
 .friend-row strong, .friend-row small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .friend-row small { color: #9a9ca8; font-size: 10px; }
+
+.password-form { display: grid; gap: 7px; margin: 8px 0; }
+.password-form input { padding: 7px 9px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; background: rgba(255,255,255,.05); color: inherit; font: inherit; font-size: 11px; }

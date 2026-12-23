@@ -372,3 +372,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Блокировка всё ещё не применяется к сообщениям/звонкам/поиску; дружба не гейтит переписку, нет unblock/жалоб; live не проверялось
 - [x] Stage 15.1c: блокировка применяется — `friendships.status='blocked'` проверяется в `messages::send`, `attachments::upload`, `calls::signal` (BadRequest), `friends::search` исключает заблокированных; unblock UI/API всё ещё нет
 - [x] Stage 15.1d: unblock — `GET /friends` возвращает `blocked` (только собственные блокировки), `POST /friends/{id}/unblock` удаляет запись где requested_by=me; Tauri `friends_unblock`; в UI секция «Заблокированные» с кнопкой «Разблокировать»
+- [x] Stage 14.1: смена пароля — `POST /auth/password` (auth, проверка текущего Argon2, новый 8..128, запрет совпадения, hash_password), Tauri `password_change`, UI-модалка в профиле (current/new password, submit, ошибки/успех)
+- [ ] Нет восстановления доступа/публичной регистрации; смена пароля не отзывает другие сессии и не имеет отдельного rate limit; подтверждение только текущим паролем

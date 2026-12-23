@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::{auth::{generate_session_token, hash_session_token, verify_password}, error::AppError, state::AppState};
+use crate::{auth::{generate_session_token, hash_password, hash_session_token, verify_password}, error::AppError, state::AppState};
 
 const SESSION_DAYS: i64 = 30;
 
@@ -184,6 +184,23 @@ pub async fn get_banner(State(state): State<AppState>, Path(user_id): Path<Uuid>
     let mut response = bytes.into_response();
     response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(mime));
     Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordChange { pub current_password: String, pub new_password: String }
+
+pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<PasswordChange>) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let new_password = input.new_password;
+    if new_password.chars().count() < 8 || new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    let Some(stored) = stored else { return Err(AppError::Unauthorized); };
+    if !verify_password(&input.current_password, &stored) { return Err(AppError::Unauthorized); }
+    if verify_password(&new_password, &stored) { return Err(AppError::BadRequest); }
+    let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {

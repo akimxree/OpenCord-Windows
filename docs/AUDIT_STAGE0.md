@@ -874,3 +874,11 @@
 - React: FriendsOverview type с blocked; в модалке друзей секция «Заблокированные» (только если непустая) с кнопкой «Разблокировать» → `friends_unblock`, затем перезагрузка overview. Ключи `friends.blocked/unblock` ru/en.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T171552Z`, тег `opencord-backend:pre-unblock-20261223`, образ `sha256:3103a626cb2a…` healthy, `/health/ready` ready.
 - Ограничения: unblock возможен только для собственной блокировки; если заблокировал собеседник, пользователь этого не видит в blocked-списке и не может снять блокировку; live не проверялось.
+
+## 91. Stage 14.1 — смена пароля
+
+- Сервер `auth::change_password` (POST /auth/password, route в lib.rs): `authenticated_user`, новый пароль 8..128 chars, SELECT password_hash, `verify_password` текущего (иначе Unauthorized), запрет совпадения (BadRequest), `hash_password` Argon2 и UPDATE users; 204. Миграций нет.
+- Tauri `password_change(current_password,new_password)`: локальная проверка 8..128, POST `/auth/password` с Bearer и JSON `{currentPassword,newPassword}`, `api_error`; зарегистрирована в generate_handler.
+- React: состояния `passwordOpen/passwordCurrent/passwordNew/passwordSaving/passwordError/passwordDone`; кнопка «Сменить пароль» в поповере; модалка с current/new password, submit, ошибки и успех; ключи `password.*` ru/en, CSS `.password-form`.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T172551Z`, тег `opencord-backend:pre-password-20261223`, образ `sha256:02bad994943e…` healthy, `/health/ready` ready.
+- Ограничения: смена пароля не отзывает другие сессии; нет rate limit на attempts; нет восстановления доступа/публичной регистрации; live не проверялось.
