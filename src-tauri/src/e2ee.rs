@@ -96,6 +96,29 @@ pub fn chain_step(chain_key: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (hmac_sha256(chain_key, b"opencord-msg-key-v1"), hmac_sha256(chain_key, b"opencord-chain-step-v1"))
 }
 
+/// Double Ratchet DH step: mixes a fresh Diffie-Hellman output into the root
+/// key and derives a new receiving/sending chain key. Both outputs are
+/// independent; callers must erase the old root key after the step.
+pub fn root_ratchet(root_key: &[u8; 32], dh_output: &[u8; 32]) -> Result<([u8; 32], [u8; 32]), String> {
+    let salt = Salt::new(HKDF_SHA256, root_key);
+    let prk = salt.extract(dh_output);
+    let info: [&[u8]; 1] = [b"opencord-dh-ratchet-v1"];
+    let new_root = prk.expand(&info, X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?.fill_to_32().map_err(|_| "HKDF fill failed".to_string())?;
+    let new_chain = prk.expand(&[b"opencord-dh-chain-v1"], X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?.fill_to_32().map_err(|_| "HKDF fill failed".to_string())?;
+    Ok((new_root, new_chain))
+}
+
+trait Fill32 {
+    fn fill_to_32(self) -> Result<[u8; 32], ring::error::Unspecified>;
+}
+impl Fill32 for ring::hkdf::Okm<'_, X3dhKeyType> {
+    fn fill_to_32(self) -> Result<[u8; 32], ring::error::Unspecified> {
+        let mut out = [0u8; 32];
+        self.fill(&mut out)?;
+        Ok(out)
+    }
+}
+
 /// 60-digit Signal-style safety number for manual key verification. Both
 /// participants compute the same value regardless of argument order.
 pub fn safety_number(
@@ -293,5 +316,22 @@ mod tests {
         changed[0] ^= 1;
         assert_ne!(ab, safety_number("user-a", &a, "user-b", &changed));
         assert_ne!(ab, safety_number("user-a", &a, "user-c", &b));
+    }
+
+    #[test]
+    fn dh_root_ratchet_is_deterministic_and_dh_bound() {
+        let root = [61u8; 32];
+        let dh = [62u8; 32];
+        let (new_root, chain) = root_ratchet(&root, &dh).unwrap();
+        let (same_root, same_chain) = root_ratchet(&root, &dh).unwrap();
+        assert_eq!(new_root, same_root);
+        assert_eq!(chain, same_chain);
+        assert_ne!(new_root, chain);
+        assert_ne!(new_root, root);
+        let mut other_dh = dh;
+        other_dh[0] ^= 1;
+        let (other_root, other_chain) = root_ratchet(&root, &other_dh).unwrap();
+        assert_ne!(new_root, other_root);
+        assert_ne!(chain, other_chain);
     }
 }

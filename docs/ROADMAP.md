@@ -304,3 +304,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Stage 5.5h: UI safety number — кнопка-щит в боковой панели, модалка «Код безопасности / Safety number» с загрузкой, 60-значным кодом (12 групп), ошибкой и пояснением; ключи ru/en, CSS `.safety-code`; `tsc --noEmit` 0 ошибок, Tauri release пересобран
 - [ ] Endpoint идентичности без расхода OTP не добавлен: каждый показ кода расходует один one-time prekey
 - [x] Stage 5.5i: `GET /devices/conversation/{id}/identity` — peer identity keys (Ed25519/X25519, user/device id) только для участника переписки, без OTP; Tauri `conversation_safety_number` переведён на него, UI-пояснение обновлено; деплой VPS + Tauri release
+- [x] Stage 5.5j: `e2ee::root_ratchet(root_key, dh_output)` — HKDF-SHA256 root/chain step (`opencord-dh-ratchet-v1` / `opencord-dh-chain-v1`), 2 независимых 32-байтных вывода, unit-тест; Tauri **17 passed**
+- [ ] root_ratchet/DH-step ещё не интегрированы в сессии/конверты (нет ratchet header dh public key)

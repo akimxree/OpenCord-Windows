@@ -568,6 +568,12 @@
 - Сервер: `GET /devices/conversation/{id}/identity` возвращает `{userId, deviceId, deviceKey, publicKey, identityKeyPublic}` последнего активного устройства собеседника с Ed25519/X25519 ключами; проверяет членство через `conversation_members`, OTP не выдаёт/не расходует. Маршрут добавлен в `server/src/lib.rs`.
 - Tauri `conversation_safety_number` вместо `fetch_conversation_bundle`/`peer_prekey_verify` вызывает identity endpoint с device-заголовками, берёт `user_id`/`public_key`; UI-текст `safety.note` обновлён (показ кода больше не расходует OTP).
 - Проверки: сервер 13 passed, Tauri 16 passed, `tsc --noEmit` 0; миграций нет. VPS: бэкап `20261223T131151Z`, тег `opencord-backend:pre-d57-20261223`, образ `sha256:86e7bfd54714…` healthy, `/health/ready` ready. `tauri build` exit 0.
+
+## 49. Этап 5.5j — DH-root шаг Double Ratchet (ядро)
+
+- `src-tauri/src/e2ee.rs::root_ratchet(root_key, dh_output)` — `HKDF-SHA256(salt=root_key, ikm=dh_output)` с info `opencord-dh-ratchet-v1` → новый root key и `opencord-dh-chain-v1` → новая chain key (оба 32 байта, независимы, старые нужно удалять).
+- Unit-тест `dh_root_ratchet_is_deterministic_and_dh_bound`: детерминизм, root≠chain, root≠старый root, изменение DH выхода меняет оба ключа. Tauri: **17 passed, 0 failed**.
+- Не интегрировано: нет DH ratchet key pair/заголовка в envelope, нет хранения root/chain и skipped keys в `E2eeSessionRecord`; `OCE2E1:`-конверты по-прежнему статический X3DH shared key + random nonce. Сервер/UI не менялись.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

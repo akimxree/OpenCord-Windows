@@ -105,6 +105,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5g: Tauri-команда `conversation_safety_number` (получает peer bundle, проверяет подпись, считает 60-значный код; UI не добавлен).
 - Stage 5.5h: UI-модалка safety number (кнопка-щит в боковой панели, 60-значный код, пояснения, ru/en).
 - Stage 5.5i: identity endpoint без OTP для safety number (`GET /devices/conversation/{id}/identity`).
+- Stage 5.5j: `root_ratchet` DH-root step в `src-tauri/src/e2ee.rs` (ядро Double Ratchet, не интегрировано).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
