@@ -147,14 +147,31 @@ async fn auth_register(app: tauri::AppHandle, username: String, password: String
     let api_base = api_base()?;
     let identity = device_identity(&app).await?;
     let public_key = device_public_key(&app).await?;
-    let response = http_client()
-        .post(format!("{api_base}/auth/register"))
-        .header("x-opencord-device-id", &identity.id)
-        .header("x-opencord-device-public-key", &public_key)
-        .header("x-opencord-device-name", &identity.name)
-        .json(&serde_json::json!({ "username": username, "password": password, "displayName": display_name }))
-        .send().await
-        .map_err(|_| "Не удалось подключиться к серверу OpenCord.".to_string())?;
+    let url = format!("{api_base}/auth/register");
+    let body = serde_json::json!({ "username": username, "password": password, "displayName": display_name });
+    let mut response = None;
+    let mut last_error: Option<reqwest::Error> = None;
+    for attempt in 0..3u64 {
+        let attempt_response = http_client().post(&url)
+            .header("x-opencord-device-id", &identity.id)
+            .header("x-opencord-device-public-key", &public_key)
+            .header("x-opencord-device-name", &identity.name)
+            .json(&body)
+            .send().await;
+        match attempt_response {
+            Ok(value) => { response = Some(value); break; }
+            Err(error) => {
+                let retryable = error.is_connect() || error.is_timeout() || error.is_request();
+                last_error = Some(error);
+                if !retryable || attempt == 2 { break; }
+                tokio::time::sleep(Duration::from_millis(400 * (attempt + 1))).await;
+            }
+        }
+    }
+    let response = match response {
+        Some(value) => value,
+        None => return Err(format!("Не удалось подключиться к серверу OpenCord ({url}): {}.", last_error.map(|error| error.to_string()).unwrap_or_else(|| "нет ответа".to_string()))),
+    };
     if !response.status().is_success() {
         return Err(if response.status() == reqwest::StatusCode::BAD_REQUEST {
             "Не удалось зарегистрироваться: имя пользователя занято или данные не соответствуют требованиям.".to_string()

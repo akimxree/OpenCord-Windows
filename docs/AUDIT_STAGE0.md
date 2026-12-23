@@ -953,3 +953,9 @@
 - React: useEffect при `authUser?.id` вызывает `check_updates` (существующий custom Ed25519 manifest verification); при `available` заполняет updateCheck, очищает ошибки/путь и открывает updates modal; ошибки (включая отсутствие `OPENCORD_UPDATE_MANIFEST_URL/PUBLIC_KEY`) тихо игнорируются. Ручная кнопка «Обновления» остаётся.
 - `npm run tauri build` (full bundle) exit 0; пересобраны после всех изменений: NSIS `OpenCord_0.1.0_x64-setup.exe` 2.70 MiB SHA256 `753952d39878…2ee1`, MSI 3.78 MiB SHA256 `b99dea76348b…6e66`; `docs/RELEASE_ARTIFACTS.md` обновлён.
 - Проверки: Tauri 33 passed (сервер не менялся, 13 passed), `tsc --noEmit` 0. VPS-деплой не требовался. Установщики не подписаны, не опубликованы, установка не проверялась.
+
+## 101. Баг-фикс: регистрация — сетевая ошибка
+
+- Сообщение пользователя: при регистрации клиент показал «Не удалось подключиться к серверу OpenCord.». Проверено: `POST https://akimx.duckdns.org/auth/register` с этой машины доступен (curl: 422 на `{}`; Rust/reqwest с тем же стеком: 400 на невалидном пароле), backend healthy, образ `sha256:6469fbacb679…` (Stage 6.11) содержит `/auth/register`.
+- `auth_register`: теперь 3 попытки запроса с паузами 400/800 мс для retryable ошибок (connect/timeout/request), затем исходный статус обрабатывается как раньше; при окончательной сетевой ошибке текст включает URL и `reqwest::Error`, чтобы отличать сеть/конфигурацию. Tauri 33 passed, `tsc --noEmit` 0.
+- Пересобраны NSIS (2.71 MiB, SHA256 `b42d456b590d…f497`) и MSI (3.78 MiB, SHA256 `58b606d7963e…8674`), `docs/RELEASE_ARTIFACTS.md` обновлён. Серверных изменений нет; live-проверка регистрации пользователем ожидается.
