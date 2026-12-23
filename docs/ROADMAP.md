@@ -277,3 +277,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Честные формулировки приватности: вместо «Private connection / Приватность по умолчанию» UI показывает «TLS-соединение с сервером» и предупреждение, что сообщения хранятся на сервере, а E2EE пока не включён
 - [x] Stage 10: `docs/RELEASE_READINESS_2.0.md` — оценка по §24, **NO-GO** для 2.0
 - [x] Stage 9.1: `scripts/loadtest.mjs` + baseline `/health/ready` (5×3 c: 259 запросов, 86.3 RPS, 0 ошибок, p50 37.2 мс, p95 53.2 мс) — `docs/STAGE9_LOADTEST_BASELINE.md`; это только health-smoke, не полные performance-тесты
+- [x] Кнопка «Очистить локальные данные» в настройках → Tauri `local_cache_clear` (история, outbox, профиль, ключ устройства; серверные данные не трогаются)

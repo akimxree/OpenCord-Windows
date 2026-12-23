@@ -259,6 +259,11 @@ struct OutboxEntryDto {
 }
 
 #[tauri::command]
+async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json"]).await
+}
+
+#[tauri::command]
 async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) -> Result<(), String> {
     storage::save_json(&app, "outbox.json", &entries).await
 }
@@ -1044,7 +1049,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, device_identity_get, devices_list, device_revoke])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
