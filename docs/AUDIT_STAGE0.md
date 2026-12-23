@@ -540,6 +540,12 @@
 - Проверки: сервер 13 passed, Tauri 13 passed, `tsc --noEmit` 0 ошибок; `tauri build` exit 0; VPS бэкап `20261223T125029Z`, тег `opencord-backend:pre-d56-20261223`; образ выложен healthy, `/health/ready` ready, `sha256:cd921855153c…`.
 - Дополнение: `decrypt_reply_preview` — после расшифровки `content` превью ответа `reply_to_content` с префиксом `OCE2E1:` расшифровывается ключом E2EE-сессии переписки (AAD берётся из `d` вложенного конверта); при ошибке — «🔒 Зашифрованный ответ». Tauri: 13 passed, `npm run tauri build -- --no-bundle` exit 0.
 - UI: строки приватности обновлены под фактическое состояние (5.5d): `chat.privateConnectionHint` сообщает, что текстовые сообщения шифруются на устройстве (E2EE), а вложения/реакции/метаданные ещё нет; `composer.footnotePrivate` — «ТЕКСТ E2EE · ВЛОЖЕНИЯ НЕ ШИФРУЮТСЯ / TEXT E2EE · ATTACHMENTS NOT ENCRYPTED». `tsc --noEmit` 0 ошибок, Tauri release пересобран.
+
+## 44. Этап 5.5e — симметричные directional chain ratchets (ядро)
+
+- `src-tauri/src/e2ee.rs`: `directional_chains(shared, initiator)` выводит две цепочки через HKDF-SHA256 (`opencord-chain-a-v1` / `opencord-chain-b-v1`), инициатор отправляет по A/принимает по B, ответчик наоборот; `chain_step(chain_key)` — `message_key = HMAC-SHA256(chain, "opencord-msg-key-v1")`, `next_chain = HMAC-SHA256(chain, "opencord-chain-step-v1")`; старую цепочку вызывающий обязан не сохранять.
+- Unit-тесты: зеркальность directional chains и различие направлений; разные последовательные message keys; детерминированность. Tauri: **15 passed, 0 failed**.
+- Не интегрировано: `OCE2E1:`-конверты пока используют статический X3DH shared key с random nonce; цепочки/состояние ratchet не подключены к `E2eeSessionRecord`, нет Double Ratchet DH-step и хранения skipped keys. Сервер хранит метаданные/вложения plaintext.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

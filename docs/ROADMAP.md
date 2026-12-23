@@ -295,3 +295,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Нет Double Ratchet (статический X3DH shared key + случайный nonce на сообщение), шифрования вложений, метаданных реакций/ответов, поддержки нескольких устройств получателя, UI-индикатора и автотестов установления сессии
 - [x] Reply-превью E2EE: `reply_to_content` с префиксом `OCE2E1:` расшифровывается существующей сессией (`decrypt_reply_preview`), иначе показывается «🔒 Зашифрованный ответ»; Tauri 13 passed, release пересобран
 - [x] UI-формулировки: `composer.footnotePrivate` → «ТЕКСТ E2EE · ВЛОЖЕНИЯ НЕ ШИФРУЮТСЯ / TEXT E2EE · ATTACHMENTS NOT ENCRYPTED», `chat.privateConnectionHint` описывает шифрование текста и отсутствие шифрования вложений/реакций/метаданных
+- [x] Stage 5.5e: в `e2ee.rs` — `directional_chains(shared, initiator)` (HKDF цепочки A/B, зеркальные для сторон) и `chain_step(chain)` (HMAC-SHA256 message key + next chain key), 2 unit-теста — Tauri **15 passed**
+- [ ] Цепочки ещё не интегрированы в `OCE2E1:`-конверты/сессии (сейчас статический shared key + random nonce)

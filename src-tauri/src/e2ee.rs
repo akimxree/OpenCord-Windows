@@ -5,6 +5,7 @@
 
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
 use ring::hkdf::{Salt, HKDF_SHA256, KeyType};
+use ring::hmac;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 const X3DH_INFO: &[u8] = b"opencord-x3dh-v1";
@@ -65,6 +66,33 @@ fn derive(ikm: &[u8]) -> Result<[u8; 32], String> {
     let mut key = [0u8; 32];
     okm.fill(&mut key).map_err(|_| "HKDF fill failed".to_string())?;
     Ok(key)
+}
+
+/// Derives the two directional symmetric chain keys from the X3DH root key.
+/// The X3DH initiator sends on chain A and receives on chain B; the responder
+/// uses the opposite orientation. Each side erases old chain keys after use.
+pub fn directional_chains(shared: &[u8; 32], initiator: bool) -> Result<([u8; 32], [u8; 32]), String> {
+    let salt = Salt::new(HKDF_SHA256, &[0u8; 32]);
+    let prk = salt.extract(shared);
+    let mut a = [0u8; 32];
+    let mut b = [0u8; 32];
+    prk.expand(&[b"opencord-chain-a-v1"], X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?.fill(&mut a).map_err(|_| "HKDF fill failed".to_string())?;
+    prk.expand(&[b"opencord-chain-b-v1"], X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?.fill(&mut b).map_err(|_| "HKDF fill failed".to_string())?;
+    Ok(if initiator { (a, b) } else { (b, a) })
+}
+
+fn hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
+    let key = hmac::Key::new(hmac::HMAC_SHA256, key);
+    let tag = hmac::sign(&key, data);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(tag.as_ref());
+    out
+}
+
+/// Advances a sending chain: returns the current message key and the next chain key.
+/// The old chain key must not be retained for forward secrecy.
+pub fn chain_step(chain_key: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    (hmac_sha256(chain_key, b"opencord-msg-key-v1"), hmac_sha256(chain_key, b"opencord-chain-step-v1"))
 }
 
 /// Encrypts a message with ChaCha20-Poly1305. Caller must supply a unique
@@ -192,5 +220,29 @@ mod tests {
         let last = tampered.pop().unwrap();
         tampered.push(if last == 'A' { 'B' } else { 'A' });
         assert!(decrypt_envelope(&key, "conv-1", "device-a", &tampered).is_err());
+    }
+
+    #[test]
+    fn directional_chains_are_mirrored_and_distinct() {
+        let shared = [31u8; 32];
+        let (send_a, recv_a) = directional_chains(&shared, true).unwrap();
+        let (send_b, recv_b) = directional_chains(&shared, false).unwrap();
+        assert_eq!(send_a, recv_b);
+        assert_eq!(recv_a, send_b);
+        assert_ne!(send_a, recv_a);
+    }
+
+    #[test]
+    fn chain_step_produces_distinct_ordered_message_keys() {
+        let (mut chain, _) = directional_chains(&[32u8; 32], true).unwrap();
+        let (key1, next) = chain_step(&chain);
+        let (key2, _) = chain_step(&next);
+        assert_ne!(key1, key2);
+        assert_ne!(chain, next);
+        // A fresh chain starts deterministically with the same message key.
+        chain = [32u8; 32];
+        let _ = chain;
+        let (first, _) = chain_step(&directional_chains(&[32u8; 32], true).unwrap().0);
+        assert_eq!(first, key1);
     }
 }
