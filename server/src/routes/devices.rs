@@ -244,6 +244,24 @@ pub struct ConversationIdentityDto {
     pub identity_key_public: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrekeyStatusDto { pub available_otp: i64 }
+
+pub async fn prekey_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<axum::Json<PrekeyStatusDto>, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    let key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let available_otp: i64 = sqlx::query_scalar(
+        "SELECT COUNT(o.key_id) FROM devices d LEFT JOIN device_one_time_prekeys o \
+         ON o.device_id=d.id AND o.used_at IS NULL \
+         WHERE d.user_id=$1 AND d.device_key=$2 AND d.revoked_at IS NULL"
+    ).bind(user_id).bind(key).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    Ok(axum::Json(PrekeyStatusDto { available_otp }))
+}
+
 /// Peer identity keys for manual safety-number verification; no OTP is consumed.
 pub async fn conversation_identity(
     State(state): State<AppState>,

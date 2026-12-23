@@ -320,6 +320,8 @@ struct DevicePrekeys {
     one_time: Vec<StoredOneTimePrekey>,
     #[serde(default = "prekeys_assumed_published")]
     published: bool,
+    #[serde(default)]
+    archived_one_time: Vec<StoredOneTimePrekey>,
 }
 
 fn prekeys_assumed_published() -> bool { true }
@@ -388,6 +390,7 @@ async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, 
         identity_private: base64::engine::general_purpose::STANDARD.encode(identity_bytes),
         identity_public: base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes()),
         one_time,
+        archived_one_time: Vec::new(),
         published: false,
     };
     storage::save_json(app, "device-prekeys.json", &stored).await?;
@@ -400,8 +403,39 @@ async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
     let token = read_session_token()?;
     let identity = device_identity(app).await?;
     let keypair = device_signing_keypair(app).await?;
-    let prekeys = ensure_device_prekeys(app).await?;
-    if prekeys.published { return Ok(()); }
+    let mut prekeys = ensure_device_prekeys(app).await?;
+    if prekeys.published {
+        let status_response = http_client()
+            .get(format!("{api_base}/devices/prekeys/status"))
+            .bearer_auth(&token)
+            .header("x-opencord-device-id", &identity.id)
+            .header("x-opencord-device-name", &identity.name)
+            .send().await
+            .map_err(|_| "Не удалось проверить остаток OTP.".to_string())?;
+        if !status_response.status().is_success() { return Err(api_error(status_response.status())); }
+        let status: serde_json::Value = status_response.json().await.map_err(|_| "Сервер вернул некорректный статус OTP.".to_string())?;
+        let available = status.get("availableOtp").and_then(|value| value.as_i64()).unwrap_or(i64::MAX);
+        if available >= 5 { return Ok(()); }
+        let max_id = prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).map(|otp| otp.key_id).max().unwrap_or(0);
+        let mut new_one_time = Vec::with_capacity(20);
+        for offset in 1..=20i32 {
+            let mut bytes = [0u8; 32];
+            ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes)
+                .map_err(|_| "Не удалось создать one-time prekey.".to_string())?;
+            let secret = x25519_dalek::StaticSecret::from(bytes);
+            let public = x25519_dalek::PublicKey::from(&secret);
+            new_one_time.push(StoredOneTimePrekey {
+                key_id: max_id.saturating_add(offset),
+                private_key: base64::engine::general_purpose::STANDARD.encode(bytes),
+                public_key: base64::engine::general_purpose::STANDARD.encode(public.as_bytes()),
+            });
+        }
+        prekeys.archived_one_time.extend(std::mem::take(&mut prekeys.one_time));
+        if prekeys.archived_one_time.len() > 200 { let remove = prekeys.archived_one_time.len() - 200; prekeys.archived_one_time.drain(0..remove); }
+        prekeys.one_time = new_one_time;
+        prekeys.published = false;
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
     let message = format!("opencord-prekey-v1|{}|{}", identity.id, prekeys.signed_public);
     let signature = base64::engine::general_purpose::STANDARD.encode(keypair.sign(message.as_bytes()).as_ref());
     let one_time: Vec<serde_json::Value> = prekeys.one_time.iter().map(|otp| serde_json::json!({"keyId": otp.key_id, "publicKey": otp.public_key})).collect();
@@ -932,7 +966,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         let identity_private = decode_key_32(&prekeys.identity_private)?;
         let signed_private = decode_key_32(&prekeys.signed_private)?;
         let one_time_private = match wire.opk {
-            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
             None => None,
         };
         let sender_identity = decode_key_32(&wire.ik)?;
@@ -1015,7 +1049,7 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
         let identity_private = decode_key_32(&prekeys.identity_private)?;
         let signed_private = decode_key_32(&prekeys.signed_private)?;
         let one_time_private = match wire.opk {
-            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
             None => None,
         };
         let sender_identity = decode_key_32(&wire.ik)?;

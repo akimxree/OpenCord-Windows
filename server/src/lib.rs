@@ -30,6 +30,7 @@ pub fn app(state: AppState) -> Router {
         .route("/presence", get(routes::presence::list).put(routes::presence::update))
         .route("/devices", get(routes::devices::list))
         .route("/devices/prekeys", post(routes::devices::publish_prekeys))
+        .route("/devices/prekeys/status", get(routes::devices::prekey_status))
         .route("/devices/{id}/prekey-bundle", get(routes::devices::prekey_bundle))
         .route("/devices/conversation/{id}/bundle", get(routes::devices::conversation_prekey_bundle))
         .route("/devices/conversation/{id}/identity", get(routes::devices::conversation_identity))
