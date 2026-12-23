@@ -262,6 +262,54 @@ pub async fn prekey_status(
     Ok(axum::Json(PrekeyStatusDto { available_otp }))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationDeviceDto {
+    pub user_id: Uuid,
+    pub device_id: Uuid,
+    pub device_key: Uuid,
+    pub public_key: String,
+    pub identity_key_public: String,
+    pub own: bool,
+    pub last_seen_at: DateTime<Utc>,
+}
+
+/// Lists every active device (with E2EE keys) of all members of a conversation
+/// so clients can fan a message envelope out to each device. No OTP is consumed.
+/// Peer devices come first (most recently active first), own devices after.
+pub async fn conversation_roster(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<axum::Json<Vec<ConversationDeviceDto>>, AppError> {
+    let requester_id = authenticated_user(&state, &headers).await?;
+    let member: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2)"
+    ).bind(conversation_id).bind(requester_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if !member { return Err(AppError::Unauthorized); }
+    let rows = sqlx::query(
+        "SELECT d.user_id, d.id, d.device_key, d.public_key, d.x25519_identity_public, d.last_seen_at \
+         FROM devices d JOIN conversation_members m ON m.user_id=d.user_id \
+         WHERE m.conversation_id=$1 AND d.revoked_at IS NULL \
+         AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL AND d.signed_prekey_public IS NOT NULL \
+         ORDER BY (d.user_id=$2) ASC, d.last_seen_at DESC LIMIT 32"
+    ).bind(conversation_id).bind(requester_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let mut devices = Vec::with_capacity(rows.len());
+    for row in rows {
+        let user_id: Uuid = row.try_get("user_id").map_err(|_| AppError::Internal)?;
+        devices.push(ConversationDeviceDto {
+            user_id,
+            device_id: row.try_get("id").map_err(|_| AppError::Internal)?,
+            device_key: row.try_get("device_key").map_err(|_| AppError::Internal)?,
+            public_key: row.try_get("public_key").map_err(|_| AppError::Internal)?,
+            identity_key_public: row.try_get("x25519_identity_public").map_err(|_| AppError::Internal)?,
+            own: user_id == requester_id,
+            last_seen_at: row.try_get("last_seen_at").map_err(|_| AppError::Internal)?,
+        });
+    }
+    Ok(axum::Json(devices))
+}
+
 /// Peer identity keys for manual safety-number verification; no OTP is consumed.
 pub async fn conversation_identity(
     State(state): State<AppState>,

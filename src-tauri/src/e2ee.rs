@@ -497,6 +497,54 @@ pub fn decrypt_envelope(key: &[u8; 32], conversation_id: &str, sender_device_id:
     String::from_utf8(plaintext).map(Some).map_err(|_| "Decrypted message is not UTF-8".to_string())
 }
 
+/// Multi-device envelope container prefix (Stage 5.6 multi-device).
+/// `OCMDE1:<json>` carries the message ciphertext encrypted once with a random
+/// per-message content key (`n` nonce, `c` ciphertext, AAD binds conversation
+/// and sender device) and a `b` array of per-device key wraps:
+/// `{"t":"<target device key>","c":"OCE2E1:{...}"}`, each encrypted with an
+/// independent ratchet session for that target device. A recipient picks the
+/// wrap addressed to its own device key, recovers the content key and decrypts.
+pub const MULTI_ENVELOPE_PREFIX: &str = "OCMDE1:";
+pub const MULTI_CONTENT_AAD_PREFIX: &str = "opencord-multi-v1";
+
+pub struct MultiEnvelope {
+    pub nonce: String,
+    pub content: String,
+    pub bundles: Vec<(String, String)>,
+}
+
+pub fn multi_content_aad(conversation_id: &str, sender_device_id: &str) -> Vec<u8> {
+    format!("{MULTI_CONTENT_AAD_PREFIX}|{conversation_id}|{sender_device_id}").into_bytes()
+}
+
+/// Parses a multi-device container. Returns `None` when `content` is not one.
+pub fn parse_multi_envelope(content: &str) -> Option<MultiEnvelope> {
+    let json = content.strip_prefix(MULTI_ENVELOPE_PREFIX)?;
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    if value.get("v")?.as_u64()? != 1 { return None; }
+    let nonce = value.get("n")?.as_str()?.to_string();
+    let content = value.get("c")?.as_str()?.to_string();
+    if nonce.is_empty() || content.is_empty() { return None; }
+    let bundles = value.get("b")?.as_array()?;
+    let mut out = Vec::with_capacity(bundles.len());
+    for item in bundles {
+        let target = item.get("t")?.as_str()?.to_string();
+        let env = item.get("c")?.as_str()?.to_string();
+        if target.is_empty() || !env.starts_with(ENVELOPE_PREFIX) { return None; }
+        out.push((target, env));
+    }
+    Some(MultiEnvelope { nonce, content, bundles: out })
+}
+
+/// Builds a multi-device container from the content ciphertext and per-device wraps.
+pub fn build_multi_envelope(nonce_b64: &str, content_b64: &str, entries: &[(String, String)]) -> Result<String, String> {
+    let bundles: Vec<serde_json::Value> = entries.iter()
+        .map(|(target, envelope)| serde_json::json!({ "t": target, "c": envelope }))
+        .collect();
+    let body = serde_json::json!({ "v": 1, "n": nonce_b64, "c": content_b64, "b": bundles });
+    Ok(format!("{MULTI_ENVELOPE_PREFIX}{}", serde_json::to_string(&body).map_err(|_| "Multi-envelope encoding failed".to_string())?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,5 +774,53 @@ mod tests {
         let (as1, ak1, ah1, ap1) = alice.next_send().unwrap();
         let (as2, ak2, ah2, ap2) = restored_alice.next_send().unwrap();
         assert_eq!((as1, ak1, ah1, ap1), (as2, ak2, ah2, ap2));
+    }
+
+    #[test]
+    fn multi_envelope_roundtrips_and_rejects_tampered_content() {
+        use base64::Engine;
+        let content_key = [12u8; 32];
+        let nonce = [7u8; 12];
+        let conversation = "conv-1";
+        let sender = "device-a";
+        let ciphertext = encrypt_message(&content_key, &nonce, &multi_content_aad(conversation, sender), b"hello multi").unwrap();
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce);
+        let ct_b64 = base64::engine::general_purpose::STANDARD.encode(&ciphertext);
+        let entries = vec![
+            ("dev-b".to_string(), format!("{ENVELOPE_PREFIX}{{\"x\":1}}")),
+            ("dev-c".to_string(), format!("{ENVELOPE_PREFIX}{{\"x\":2}}")),
+        ];
+        let container = build_multi_envelope(&nonce_b64, &ct_b64, &entries).unwrap();
+        assert!(container.starts_with(MULTI_ENVELOPE_PREFIX));
+        let parsed = parse_multi_envelope(&container).unwrap();
+        assert_eq!(parsed.bundles.len(), 2);
+        assert_eq!(parsed.bundles[0].0, "dev-b");
+        let decoded_ct = base64::engine::general_purpose::STANDARD.decode(parsed.content.as_bytes()).unwrap();
+        let plaintext = decrypt_message(&content_key, &nonce, &multi_content_aad(conversation, sender), &decoded_ct).unwrap();
+        assert_eq!(String::from_utf8(plaintext).unwrap(), "hello multi");
+        // AAD binds the sender device: another device cannot decrypt.
+        assert!(decrypt_message(&content_key, &nonce, &multi_content_aad(conversation, "device-x"), &decoded_ct).is_err());
+        // Malformed containers are rejected rather than panicking.
+        assert!(parse_multi_envelope("OCMDE1:not-json").is_none());
+        assert!(parse_multi_envelope(&format!("{ENVELOPE_PREFIX}{{}}")).is_none());
+    }
+
+    #[test]
+    fn device_ratchets_are_independent_per_target() {
+        // Two separate X3DH sessions to two devices of the same peer must not
+        // share message keys, and one device's traffic cannot decrypt the other.
+        let shared_b = [21u8; 32];
+        let shared_c = [22u8; 32];
+        let spk_b = random_32().unwrap();
+        let spk_c = random_32().unwrap();
+        let mut alice_to_b = DoubleRatchet::initiator(&shared_b, &x25519_public(&spk_b)).unwrap();
+        let mut bob_b = DoubleRatchet::responder(&shared_b, &spk_b).unwrap();
+        let mut alice_to_c = DoubleRatchet::initiator(&shared_c, &x25519_public(&spk_c)).unwrap();
+        let mut bob_c = DoubleRatchet::responder(&shared_c, &spk_c).unwrap();
+        let (seq_b, key_b, header_b, pn_b) = alice_to_b.next_send().unwrap();
+        let (seq_c, key_c, header_c, pn_c) = alice_to_c.next_send().unwrap();
+        assert_ne!(key_b, key_c);
+        assert_eq!(bob_b.receive(&header_b, pn_b, seq_b).unwrap(), key_b);
+        assert_eq!(bob_c.receive(&header_c, pn_c, seq_c).unwrap(), key_c);
     }
 }
