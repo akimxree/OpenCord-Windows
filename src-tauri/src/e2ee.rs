@@ -319,6 +319,74 @@ impl DoubleRatchet {
         self.recv_seq += 1;
         Ok(key)
     }
+
+    pub fn snapshot(&self) -> DoubleRatchetSnapshot {
+        use base64::Engine;
+        let e = base64::engine::general_purpose::STANDARD;
+        DoubleRatchetSnapshot {
+            root_key: e.encode(self.root_key),
+            self_private: e.encode(self.self_private),
+            self_public: e.encode(self.self_public),
+            peer_public: e.encode(self.peer_public),
+            send_chain: self.send_chain.map(|value| e.encode(value)),
+            recv_chain: self.recv_chain.map(|value| e.encode(value)),
+            send_seq: self.send_seq,
+            recv_seq: self.recv_seq,
+            prev_send_count: self.prev_send_count,
+            skipped: self.skipped.iter().map(|item| DhSkippedKeySnapshot {
+                ratchet_pub: e.encode(item.ratchet_pub), seq: item.seq, key: e.encode(item.key),
+            }).collect(),
+        }
+    }
+
+    pub fn from_snapshot(snapshot: &DoubleRatchetSnapshot) -> Result<Self, String> {
+        use base64::Engine;
+        let d = base64::engine::general_purpose::STANDARD;
+        let decode = |value: &str| -> Result<[u8; 32], String> {
+            let bytes = d.decode(value).map_err(|_| "Double Ratchet key is malformed".to_string())?;
+            bytes.try_into().map_err(|_| "Double Ratchet key length is invalid".to_string())
+        };
+        let option_chain = |value: &Option<String>| -> Result<Option<[u8; 32]>, String> {
+            match value { Some(text) => Ok(Some(decode(text)?)), None => Ok(None) }
+        };
+        let mut skipped = Vec::with_capacity(snapshot.skipped.len());
+        for item in &snapshot.skipped {
+            skipped.push(DhSkippedKey { ratchet_pub: decode(&item.ratchet_pub)?, seq: item.seq, key: decode(&item.key)? });
+        }
+        Ok(Self {
+            root_key: decode(&snapshot.root_key)?,
+            self_private: decode(&snapshot.self_private)?,
+            self_public: decode(&snapshot.self_public)?,
+            peer_public: decode(&snapshot.peer_public)?,
+            send_chain: option_chain(&snapshot.send_chain)?,
+            recv_chain: option_chain(&snapshot.recv_chain)?,
+            send_seq: snapshot.send_seq,
+            recv_seq: snapshot.recv_seq,
+            prev_send_count: snapshot.prev_send_count,
+            skipped,
+        })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DoubleRatchetSnapshot {
+    pub root_key: String,
+    pub self_private: String,
+    pub self_public: String,
+    pub peer_public: String,
+    pub send_chain: Option<String>,
+    pub recv_chain: Option<String>,
+    pub send_seq: u64,
+    pub recv_seq: u64,
+    pub prev_send_count: u64,
+    pub skipped: Vec<DhSkippedKeySnapshot>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DhSkippedKeySnapshot {
+    pub ratchet_pub: String,
+    pub seq: u64,
+    pub key: String,
 }
 
 trait Fill32 {
@@ -637,5 +705,26 @@ mod tests {
         let (seq2, key2, _header2, _pn2) = alice.next_send().unwrap();
         assert_eq!(bob.receive(&header1, pn1, seq2).unwrap(), key2);
         assert_eq!(bob.receive(&header1, pn1, seq1).unwrap(), key1);
+    }
+
+    #[test]
+    fn double_ratchet_snapshot_roundtrip_preserves_keys() {
+        let shared = [83u8; 32];
+        let spk_private = random_32().unwrap();
+        let spk_public = x25519_public(&spk_private);
+        let mut alice = DoubleRatchet::initiator(&shared, &spk_public).unwrap();
+        let mut bob = DoubleRatchet::responder(&shared, &spk_private).unwrap();
+        let (seq, key, header, pn) = alice.next_send().unwrap();
+        assert_eq!(bob.receive(&header, pn, seq).unwrap(), key);
+        let bob_json = serde_json::to_string(&bob.snapshot()).unwrap();
+        let mut restored_bob = DoubleRatchet::from_snapshot(&serde_json::from_str(&bob_json).unwrap()).unwrap();
+        let (bs1, bk1, bh1, bp1) = bob.next_send().unwrap();
+        let (bs2, bk2, bh2, bp2) = restored_bob.next_send().unwrap();
+        assert_eq!((bs1, bk1, bh1, bp1), (bs2, bk2, bh2, bp2));
+        let alice_json = serde_json::to_string(&alice.snapshot()).unwrap();
+        let mut restored_alice = DoubleRatchet::from_snapshot(&serde_json::from_str(&alice_json).unwrap()).unwrap();
+        let (as1, ak1, ah1, ap1) = alice.next_send().unwrap();
+        let (as2, ak2, ah2, ap2) = restored_alice.next_send().unwrap();
+        assert_eq!((as1, ak1, ah1, ap1), (as2, ak2, ah2, ap2));
     }
 }

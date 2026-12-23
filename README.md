@@ -111,6 +111,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5m: состояние `SymmetricRatchet` (send/recv chains, счётчики, skipped keys) в `e2ee.rs` — ядро, ещё не подключено к конвертам.
 - Stage 5.5n: `SymmetricRatchet` подключён к E2EE-сессиям/конвертам (seq, skipped keys, legacy fallback, sent key cache); DH-ratchet step ещё нет.
 - Stage 5.5o: ядро `DoubleRatchet` (DH-step, ротация ratchet keypair, skipped keys) в `e2ee.rs` с тестами — пока не подключено к сессиям.
+- Stage 5.5p: `DoubleRatchet` интегрирован в E2EE-сессии/конверты (`dr:2, r, pn, s`, DH-step, skipped keys, legacy fallback).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

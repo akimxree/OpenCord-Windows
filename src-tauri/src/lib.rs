@@ -624,6 +624,8 @@ struct E2eeSessionRecord {
     #[serde(default)]
     ratchet: Option<e2ee::RatchetSnapshot>,
     #[serde(default)]
+    double_ratchet: Option<e2ee::DoubleRatchetSnapshot>,
+    #[serde(default)]
     sent_keys: Vec<SentMessageKey>,
 }
 
@@ -631,6 +633,8 @@ struct E2eeSessionRecord {
 struct SentMessageKey {
     seq: u64,
     key: String,
+    #[serde(default)]
+    ratchet_pub: String,
 }
 
 #[derive(Deserialize)]
@@ -645,6 +649,12 @@ struct WireEnvelope {
     opk: Option<i32>,
     #[serde(default)]
     s: Option<u64>,
+    #[serde(default)]
+    dr: Option<u8>,
+    #[serde(default)]
+    r: String,
+    #[serde(default)]
+    pn: Option<u64>,
 }
 
 const E2EE_DECRYPT_PLACEHOLDER: &str = "🔒 Не удалось расшифровать сообщение";
@@ -691,6 +701,8 @@ async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &Dev
 async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity) -> Result<E2eeSessionRecord, String> {
     let mut sessions = load_e2ee_sessions(app).await?;
     let mut legacy_key: Option<String> = None;
+    let mut legacy_symmetric: Option<e2ee::RatchetSnapshot> = None;
+    let mut legacy_sent_keys: Vec<SentMessageKey> = Vec::new();
     if let Some(current) = sessions.iter().find(|session| session.conversation_id == conversation_id).cloned() {
         let mut current = current;
         if let Ok(peer) = fetch_conversation_identity(api_base, token, identity, conversation_id).await {
@@ -704,8 +716,10 @@ async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &st
                 }
             }
         }
-        if current.ratchet.is_some() { return Ok(current); }
-        if !current.shared_key.is_empty() { legacy_key = Some(current.shared_key.clone()); }
+        if current.double_ratchet.is_some() { return Ok(current); }
+        legacy_key = if !current.shared_key.is_empty() { Some(current.shared_key.clone()) } else { current.legacy_shared_key.clone() };
+        legacy_symmetric = current.ratchet.clone();
+        legacy_sent_keys = current.sent_keys.clone();
     }
     let bundle = fetch_conversation_bundle(api_base, token, identity, conversation_id).await?;
     if !peer_prekey_verify(bundle.clone())? {
@@ -724,7 +738,7 @@ async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &st
         .map_err(|_| "Не удалось создать эфемерный ключ X3DH.".to_string())?;
     let ephemeral_public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(ephemeral_private));
     let shared = e2ee::initiator_shared_secret(&identity_private, &ephemeral_private, &peer_identity, &peer_signed, peer_otp.as_ref())?;
-    let ratchet = e2ee::SymmetricRatchet::new(&shared, true)?;
+    let double_ratchet = e2ee::DoubleRatchet::initiator(&shared, &peer_signed)?;
     use base64::Engine;
     let session = E2eeSessionRecord {
         conversation_id: conversation_id.to_string(),
@@ -735,8 +749,9 @@ async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &st
         used_one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|otp| otp.key_id),
         peer_public_key: bundle.public_key.clone(),
         legacy_shared_key: legacy_key,
-        ratchet: Some(ratchet.snapshot()),
-        sent_keys: Vec::new(),
+        ratchet: legacy_symmetric,
+        double_ratchet: Some(double_ratchet.snapshot()),
+        sent_keys: legacy_sent_keys,
     };
     sessions.retain(|item| item.conversation_id != conversation_id);
     sessions.push(session.clone());
@@ -748,11 +763,13 @@ async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, ap
     if plaintext.chars().count() > 6500 {
         return Err("Для E2EE-сообщения максимум 6500 символов (конверт не должен превышать лимит сервера 10000).".to_string());
     }
+    use base64::Engine;
     let session = get_or_create_e2ee_session(app, conversation_id, api_base, token, identity).await?;
-    let snapshot = session.ratchet.as_ref().ok_or_else(|| "E2EE ratchet missing".to_string())?;
-    let mut ratchet = e2ee::SymmetricRatchet::from_snapshot(snapshot)?;
-    let (seq, key) = ratchet.next_send_key();
-    let aad_device = format!("{}|seq:{}", identity.id, seq);
+    let snapshot = session.double_ratchet.as_ref().ok_or_else(|| "E2EE Double Ratchet missing".to_string())?;
+    let mut ratchet = e2ee::DoubleRatchet::from_snapshot(snapshot)?;
+    let (seq, key, ratchet_pub, prev_count) = ratchet.next_send()?;
+    let ratchet_pub_b64 = base64::engine::general_purpose::STANDARD.encode(ratchet_pub);
+    let aad_device = format!("{}|seq:{}|r:{}|pn:{}", identity.id, seq, ratchet_pub_b64, prev_count);
     let envelope = e2ee::encrypt_envelope(&key, conversation_id, &aad_device, plaintext)?;
     let body = envelope.strip_prefix(e2ee::ENVELOPE_PREFIX).ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
     let mut value: serde_json::Value = serde_json::from_str(body).map_err(|_| "Некорректный E2EE-конверт.".to_string())?;
@@ -762,11 +779,13 @@ async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, ap
     object.insert("ek".into(), serde_json::json!(session.ephemeral_key));
     object.insert("opk".into(), serde_json::json!(session.used_one_time_prekey_id));
     object.insert("s".into(), serde_json::json!(seq));
+    object.insert("dr".into(), serde_json::json!(2));
+    object.insert("r".into(), serde_json::json!(ratchet_pub_b64));
+    object.insert("pn".into(), serde_json::json!(prev_count));
     let mut sessions = load_e2ee_sessions(app).await?;
     if let Some(slot) = sessions.iter_mut().find(|item| item.conversation_id == conversation_id) {
-        use base64::Engine;
-        slot.ratchet = Some(ratchet.snapshot());
-        slot.sent_keys.push(SentMessageKey { seq, key: base64::engine::general_purpose::STANDARD.encode(key) });
+        slot.double_ratchet = Some(ratchet.snapshot());
+        slot.sent_keys.push(SentMessageKey { seq, key: base64::engine::general_purpose::STANDARD.encode(key), ratchet_pub: ratchet_pub_b64 });
         if slot.sent_keys.len() > 1000 { let remove = slot.sent_keys.len() - 1000; slot.sent_keys.drain(0..remove); }
         save_e2ee_sessions(app, &sessions).await?;
     }
@@ -780,6 +799,9 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         Ok(wire) => wire,
         Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); }
     };
+    if wire.dr == Some(2) {
+        return decrypt_dr_message(app, conversation_id, message, &wire).await;
+    }
     let mut sessions = load_e2ee_sessions(app).await?;
     let existing_index = sessions.iter().position(|session| session.conversation_id == conversation_id);
     if wire.s.is_none() {
@@ -828,6 +850,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             peer_public_key: String::new(),
             legacy_shared_key,
             ratchet: Some(ratchet.snapshot()),
+            double_ratchet: None,
             sent_keys: Vec::new(),
         };
         sessions.retain(|item| item.conversation_id != conversation_id);
@@ -857,6 +880,79 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
     if let Some(text) = decrypted {
         if let Some(snapshot) = advanced {
             sessions[position].ratchet = Some(snapshot);
+            save_e2ee_sessions(app, &sessions).await?;
+        }
+        message.content = text;
+    } else {
+        message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+    }
+    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+    Ok(())
+}
+
+async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto, wire: &WireEnvelope) -> Result<(), String> {
+    let Some(seq) = wire.s else { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); };
+    let r_pub = match decode_key_32(&wire.r) {
+        Ok(key) => key,
+        Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); }
+    };
+    let prev_count = wire.pn.unwrap_or(0);
+    let mut sessions = load_e2ee_sessions(app).await?;
+    let mut index = sessions.iter().position(|session| session.conversation_id == conversation_id);
+    if index.map(|position| sessions[position].double_ratchet.is_none()).unwrap_or(true) {
+        let prekeys = ensure_device_prekeys(app).await?;
+        let identity_private = decode_key_32(&prekeys.identity_private)?;
+        let signed_private = decode_key_32(&prekeys.signed_private)?;
+        let one_time_private = match wire.opk {
+            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+            None => None,
+        };
+        let sender_identity = decode_key_32(&wire.ik)?;
+        let ephemeral = decode_key_32(&wire.ek)?;
+        let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
+        let ratchet = e2ee::DoubleRatchet::responder(&shared, &signed_private)?;
+        let old = index.map(|position| sessions[position].clone());
+        let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
+        let record = E2eeSessionRecord {
+            conversation_id: conversation_id.to_string(),
+            peer_device_id: wire.d.clone(),
+            shared_key: String::new(),
+            sender_identity_key: prekeys.identity_public.clone(),
+            ephemeral_key: wire.ek.clone(),
+            used_one_time_prekey_id: wire.opk,
+            peer_public_key: old.as_ref().map(|session| session.peer_public_key.clone()).unwrap_or_default(),
+            legacy_shared_key,
+            ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
+            double_ratchet: Some(ratchet.snapshot()),
+            sent_keys: old.as_ref().map(|session| session.sent_keys.clone()).unwrap_or_default(),
+        };
+        sessions.retain(|item| item.conversation_id != conversation_id);
+        sessions.push(record);
+        index = Some(sessions.len() - 1);
+    }
+    let position = index.unwrap();
+    let own_id = device_identity(app).await?.id;
+    let aad_device = format!("{}|seq:{}|r:{}|pn:{}", wire.d, seq, wire.r, prev_count);
+    let mut decrypted: Option<String> = None;
+    let mut advanced: Option<e2ee::DoubleRatchetSnapshot> = None;
+    if wire.d == own_id {
+        if let Some(item) = sessions[position].sent_keys.iter().find(|item| item.seq == seq && item.ratchet_pub == wire.r) {
+            if let Ok(key) = decode_key_32(&item.key) {
+                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) { decrypted = Some(text); }
+            }
+        }
+    } else if let Some(snapshot) = sessions[position].double_ratchet.clone() {
+        let mut ratchet = e2ee::DoubleRatchet::from_snapshot(&snapshot)?;
+        if let Ok(key) = ratchet.receive(&r_pub, prev_count, seq) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) {
+                decrypted = Some(text);
+                advanced = Some(ratchet.snapshot());
+            }
+        }
+    }
+    if let Some(text) = decrypted {
+        if let Some(snapshot) = advanced {
+            sessions[position].double_ratchet = Some(snapshot);
             save_e2ee_sessions(app, &sessions).await?;
         }
         message.content = text;
