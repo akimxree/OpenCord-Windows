@@ -495,6 +495,10 @@
 - Tauri-команда `local_cache_clear(app)` удаляет `history-cache.json`, `outbox.json`, `user-cache.json`, `device-signing-key.json` из зашифрованного кэша (через существующий `storage::clear_cache`); серверные данные и device id остаются.
 - В настройках (`AudioVideoSettings`) добавлена кнопка «Очистить локальные данные / Clear local data» с подтверждением и уведомлением; ключи `settings.clearLocal*` ru/en.
 - Ограничения: после очистки полный эффект — после перезапуска; ключ шифрования кэша в Credential Manager остаётся (файлов уже нет); UI-тест вживую не выполнялся.
+
+## 38. Stage 5.4 — план prekey bundles
+
+- Добавлен `docs/NEXT_STAGE_5.4_PLAN.md`: миграция `devices.signed_prekey_*` + `device_one_time_prekeys`, Tauri X25519 signed prekey с Ed25519-подписью и OTP, серверные `POST /devices/prekeys` и `GET /devices/{id}/prekey-bundle` (OTP одноразово), unit-тесты, UI-статус, критерии выхода и риски. Реализация не начата; код в этом шаге не менялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
