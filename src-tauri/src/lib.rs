@@ -589,6 +589,7 @@ struct WireEnvelope {
 }
 
 const E2EE_DECRYPT_PLACEHOLDER: &str = "🔒 Не удалось расшифровать сообщение";
+const E2EE_REPLY_PLACEHOLDER: &str = "🔒 Зашифрованный ответ";
 
 fn decode_key_32(value: &str) -> Result<[u8; 32], String> {
     use base64::Engine;
@@ -681,6 +682,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         if let Ok(key) = decode_key_32(&session.shared_key) {
             if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &message.content) {
                 message.content = text;
+                let _ = decrypt_reply_preview(app, conversation_id, message).await;
                 return Ok(());
             }
         }
@@ -713,6 +715,32 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         }
         _ => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); }
     }
+    let _ = decrypt_reply_preview(app, conversation_id, message).await;
+    Ok(())
+}
+
+async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    let Some(reply) = message.reply_to_content.clone() else { return Ok(()); };
+    if !reply.starts_with(e2ee::ENVELOPE_PREFIX) { return Ok(()); }
+    let parsed = reply[e2ee::ENVELOPE_PREFIX.len()..].parse::<serde_json::Value>();
+    let Ok(value) = parsed else {
+        message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+        return Ok(());
+    };
+    let Ok(wire) = serde_json::from_value::<WireEnvelope>(value) else {
+        message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
+        return Ok(());
+    };
+    let sessions = load_e2ee_sessions(app).await?;
+    if let Some(session) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
+        if let Ok(key) = decode_key_32(&session.shared_key) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &reply) {
+                message.reply_to_content = Some(text);
+                return Ok(());
+            }
+        }
+    }
+    message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
     Ok(())
 }
 
