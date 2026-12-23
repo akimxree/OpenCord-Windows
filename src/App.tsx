@@ -424,7 +424,7 @@ export default function App() {
 
     const refreshHistory = async () => {
       try {
-        const history = await invoke<ApiMessage[]>('messages_history', { before: null });
+        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId });
         if (!active) return;
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
@@ -451,7 +451,7 @@ export default function App() {
     if (!oldest) { setHasMoreHistory(false); return; }
     setHistoryLoading(true);
     try {
-      const older = await invoke<ApiMessage[]>('messages_history', { before: oldest });
+      const older = await invoke<ApiMessage[]>('messages_history', { before: oldest, conversationId });
       if (!older.length) { setHasMoreHistory(false); return; }
       const mapped = older.filter((item) => !messageIdsRef.current.has(item.id)).map((item) => ({
         id: item.id, text: item.content, time: formatMessageTime(item.createdAt),

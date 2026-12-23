@@ -31,6 +31,7 @@ pub fn app(state: AppState) -> Router {
         .route("/devices", get(routes::devices::list))
         .route("/devices/prekeys", post(routes::devices::publish_prekeys))
         .route("/devices/{id}/prekey-bundle", get(routes::devices::prekey_bundle))
+        .route("/devices/conversation/{id}/bundle", get(routes::devices::conversation_prekey_bundle))
         .route("/devices/{id}", axum::routing::delete(routes::devices::revoke))
         .route("/calls/signal", post(routes::calls::signal))
         .route("/calls/ice-config", get(routes::calls::ice_config))

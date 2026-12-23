@@ -263,7 +263,7 @@ struct OutboxEntryDto {
 
 #[tauri::command]
 async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
-    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json"]).await
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json"]).await
 }
 
 #[tauri::command]
@@ -565,8 +565,159 @@ fn api_error(status: reqwest::StatusCode) -> String {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeSessionRecord {
+    conversation_id: String,
+    peer_device_id: String,
+    shared_key: String,
+    sender_identity_key: String,
+    ephemeral_key: String,
+    used_one_time_prekey_id: Option<i32>,
+}
+
+#[derive(Deserialize)]
+struct WireEnvelope {
+    #[serde(default)]
+    d: String,
+    #[serde(default)]
+    ik: String,
+    #[serde(default)]
+    ek: String,
+    #[serde(default)]
+    opk: Option<i32>,
+}
+
+const E2EE_DECRYPT_PLACEHOLDER: &str = "🔒 Не удалось расшифровать сообщение";
+
+fn decode_key_32(value: &str) -> Result<[u8; 32], String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ E2EE.".to_string())?;
+    bytes.try_into().map_err(|_| "Некорректная длина ключа E2EE.".to_string())
+}
+
+async fn load_e2ee_sessions(app: &tauri::AppHandle) -> Result<Vec<E2eeSessionRecord>, String> {
+    Ok(storage::load_json::<Vec<E2eeSessionRecord>>(app, "e2ee-sessions.json").await?.unwrap_or_default())
+}
+
+async fn save_e2ee_sessions(app: &tauri::AppHandle, sessions: &[E2eeSessionRecord]) -> Result<(), String> {
+    storage::save_json(app, "e2ee-sessions.json", &sessions).await
+}
+
+async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerPrekeyBundleDto, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/bundle"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи собеседника для E2EE.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
+}
+
+async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity) -> Result<E2eeSessionRecord, String> {
+    let mut sessions = load_e2ee_sessions(app).await?;
+    if let Some(existing) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
+        return Ok(existing.clone());
+    }
+    let bundle = fetch_conversation_bundle(api_base, token, identity, conversation_id).await?;
+    if !peer_prekey_verify(bundle.clone())? {
+        return Err("Подпись prekey bundle собеседника недействительна.".to_string());
+    }
+    let prekeys = ensure_device_prekeys(app).await?;
+    let identity_private = decode_key_32(&prekeys.identity_private)?;
+    let peer_identity = decode_key_32(&bundle.identity_key_public)?;
+    let peer_signed = decode_key_32(&bundle.signed_prekey_public)?;
+    let peer_otp = match &bundle.one_time_prekey {
+        Some(otp) => Some(decode_key_32(&otp.public_key)?),
+        None => None,
+    };
+    let mut ephemeral_private = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut ephemeral_private)
+        .map_err(|_| "Не удалось создать эфемерный ключ X3DH.".to_string())?;
+    let ephemeral_public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(ephemeral_private));
+    let shared = e2ee::initiator_shared_secret(&identity_private, &ephemeral_private, &peer_identity, &peer_signed, peer_otp.as_ref())?;
+    use base64::Engine;
+    let session = E2eeSessionRecord {
+        conversation_id: conversation_id.to_string(),
+        peer_device_id: bundle.device_id.clone(),
+        shared_key: base64::engine::general_purpose::STANDARD.encode(shared),
+        sender_identity_key: prekeys.identity_public.clone(),
+        ephemeral_key: base64::engine::general_purpose::STANDARD.encode(ephemeral_public.as_bytes()),
+        used_one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|otp| otp.key_id),
+    };
+    sessions.push(session.clone());
+    save_e2ee_sessions(app, &sessions).await?;
+    Ok(session)
+}
+
+async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity, plaintext: &str) -> Result<String, String> {
+    if plaintext.chars().count() > 6500 {
+        return Err("Для E2EE-сообщения максимум 6500 символов (конверт не должен превышать лимит сервера 10000).".to_string());
+    }
+    let session = get_or_create_e2ee_session(app, conversation_id, api_base, token, identity).await?;
+    let key = decode_key_32(&session.shared_key)?;
+    let envelope = e2ee::encrypt_envelope(&key, conversation_id, &identity.id, plaintext)?;
+    let body = envelope.strip_prefix(e2ee::ENVELOPE_PREFIX).ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    let mut value: serde_json::Value = serde_json::from_str(body).map_err(|_| "Некорректный E2EE-конверт.".to_string())?;
+    let object = value.as_object_mut().ok_or_else(|| "Некорректный E2EE-конверт.".to_string())?;
+    object.insert("d".into(), serde_json::json!(identity.id));
+    object.insert("ik".into(), serde_json::json!(session.sender_identity_key));
+    object.insert("ek".into(), serde_json::json!(session.ephemeral_key));
+    object.insert("opk".into(), serde_json::json!(session.used_one_time_prekey_id));
+    Ok(format!("{}{}", e2ee::ENVELOPE_PREFIX, value))
+}
+
+async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    if !message.content.starts_with(e2ee::ENVELOPE_PREFIX) { return Ok(()); }
+    let body = &message.content[e2ee::ENVELOPE_PREFIX.len()..];
+    let wire: WireEnvelope = match serde_json::from_str(body) {
+        Ok(wire) => wire,
+        Err(_) => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); return Ok(()); }
+    };
+    let mut sessions = load_e2ee_sessions(app).await?;
+    if let Some(session) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
+        if let Ok(key) = decode_key_32(&session.shared_key) {
+            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &message.content) {
+                message.content = text;
+                return Ok(());
+            }
+        }
+    }
+    let prekeys = ensure_device_prekeys(app).await?;
+    let identity_private = decode_key_32(&prekeys.identity_private)?;
+    let signed_private = decode_key_32(&prekeys.signed_private)?;
+    let one_time_private = match wire.opk {
+        Some(id) => Some(decode_key_32(&prekeys.one_time.iter().find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+        None => None,
+    };
+    let sender_identity = decode_key_32(&wire.ik)?;
+    let ephemeral = decode_key_32(&wire.ek)?;
+    let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
+    match e2ee::decrypt_envelope(&shared, conversation_id, &wire.d, &message.content) {
+        Ok(Some(text)) => {
+            use base64::Engine;
+            let session = E2eeSessionRecord {
+                conversation_id: conversation_id.to_string(),
+                peer_device_id: wire.d.clone(),
+                shared_key: base64::engine::general_purpose::STANDARD.encode(shared),
+                sender_identity_key: prekeys.identity_public.clone(),
+                ephemeral_key: wire.ek.clone(),
+                used_one_time_prekey_id: wire.opk,
+            };
+            sessions.retain(|item| item.conversation_id != conversation_id);
+            sessions.push(session);
+            save_e2ee_sessions(app, &sessions).await?;
+            message.content = text;
+        }
+        _ => { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); }
+    }
+    Ok(())
+}
+
 #[tauri::command]
-async fn messages_direct() -> Result<DirectConversationDto, String> {
+async fn messages_direct(app: tauri::AppHandle) -> Result<DirectConversationDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
     let response = http_client()
@@ -577,12 +728,17 @@ async fn messages_direct() -> Result<DirectConversationDto, String> {
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
-    response.json().await
-        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())
+    let mut conversation: DirectConversationDto = response.json().await
+        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    let conversation_id = conversation.conversation_id.clone();
+    for message in &mut conversation.messages {
+        let _ = decrypt_message_content(&app, &conversation_id, message).await;
+    }
+    Ok(conversation)
 }
 
 #[tauri::command]
-async fn messages_history(before: Option<String>) -> Result<Vec<MessageDto>, String> {
+async fn messages_history(app: tauri::AppHandle, before: Option<String>, conversation_id: Option<String>) -> Result<Vec<MessageDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
     let mut request = http_client()
@@ -595,8 +751,14 @@ async fn messages_history(before: Option<String>) -> Result<Vec<MessageDto>, Str
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
-    response.json().await
-        .map_err(|_| "Сервер вернул некорректную историю сообщений.".to_string())
+    let mut messages: Vec<MessageDto> = response.json().await
+        .map_err(|_| "Сервер вернул некорректную историю сообщений.".to_string())?;
+    if let Some(conversation_id) = conversation_id {
+        for message in &mut messages {
+            let _ = decrypt_message_content(&app, &conversation_id, message).await;
+        }
+    }
+    Ok(messages)
 }
 
 #[derive(Serialize)]
@@ -611,16 +773,26 @@ struct SendMessageBody<'a> {
 struct EditMessageBody<'a> { content: &'a str }
 
 #[tauri::command]
-async fn messages_edit(message_id: String, content: String) -> Result<MessageDto, String> {
+async fn messages_edit(app: tauri::AppHandle, message_id: String, content: String) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
     let token = read_session_token()?;
+    let conversation_response = http_client().get(format!("{api_base}/messages/direct"))
+        .bearer_auth(&token).send().await
+        .map_err(|_| "Не удалось определить переписку для E2EE-редактирования.".to_string())?;
+    if !conversation_response.status().is_success() { return Err(api_error(conversation_response.status())); }
+    let conversation: DirectConversationDto = conversation_response.json().await
+        .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    let identity = device_identity(&app).await?;
+    let encrypted = encrypt_outgoing_text(&app, &conversation.conversation_id, &api_base, &token, &identity, content).await?;
     let response = http_client().put(format!("{api_base}/messages/{message_id}"))
-        .bearer_auth(token).header("x-opencord-fanout", "self").json(&EditMessageBody { content }).send().await
+        .bearer_auth(token).header("x-opencord-fanout", "self").json(&EditMessageBody { content: &encrypted }).send().await
         .map_err(|_| "Не удалось изменить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
-    response.json().await.map_err(|_| "Сервер вернул некорректный ответ после редактирования.".into())
+    let mut message: MessageDto = response.json().await.map_err(|_| "Сервер вернул некорректный ответ после редактирования.".to_string())?;
+    let _ = decrypt_message_content(&app, &conversation.conversation_id, &mut message).await;
+    Ok(message)
 }
 
 #[tauri::command]
@@ -635,25 +807,29 @@ async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
 }
 
 #[tauri::command]
-async fn messages_send(conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>) -> Result<MessageDto, String> {
+async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>) -> Result<MessageDto, String> {
     let api_base = api_base()?;
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 {
         return Err("Сообщение должно содержать от 1 до 10 000 символов.".to_string());
     }
     let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
     let response = http_client()
         .post(format!("{api_base}/messages"))
         .bearer_auth(token)
         .header("x-opencord-fanout", "self")
-        .json(&SendMessageBody { conversation_id: &conversation_id, content, reply_to_message_id: reply_to_message_id.as_deref(), client_id: client_id.as_deref() })
+        .json(&SendMessageBody { conversation_id: &conversation_id, content: &encrypted, reply_to_message_id: reply_to_message_id.as_deref(), client_id: client_id.as_deref() })
         .send().await
         .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
-    response.json().await
-        .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())
+    let mut message: MessageDto = response.json().await
+        .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())?;
+    let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+    Ok(message)
 }
 
 
@@ -1182,7 +1358,7 @@ async fn websocket_loop(
                             match incoming {
                                 Some(Ok(frame)) if frame.is_text() => {
                                     if let Ok(text) = frame.into_text() {
-                                        if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&text) {
+                                        if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&text) {
                                             if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
                                                 let _ = app.emit("call-event", payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
@@ -1190,6 +1366,18 @@ async fn websocket_loop(
                                             } else if payload.get("event").and_then(|v| v.as_str()).is_some_and(|event| event.starts_with("message.reaction_") || event == "message.receipt_updated") {
                                                 let _ = app.emit("message-action-event", payload);
                                             } else {
+                                                let event_name = payload.get("event").and_then(|value| value.as_str()).unwrap_or("").to_string();
+                                                if event_name.starts_with("message.") {
+                                                    let conversation_id = payload.get("conversationId").and_then(|value| value.as_str()).unwrap_or("").to_string();
+                                                    if let Some(message_value) = payload.get("message").cloned() {
+                                                        if let Ok(mut message) = serde_json::from_value::<MessageDto>(message_value) {
+                                                            let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+                                                            if let Ok(decrypted) = serde_json::to_value(&message) {
+                                                                if let Some(object) = payload.as_object_mut() { object.insert("message".to_string(), decrypted); }
+                                                            }
+                                                        }
+                                                    }
+                                                }
                                                 let _ = app.emit("message-created", payload);
                                             }
                                         }

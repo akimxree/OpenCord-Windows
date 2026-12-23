@@ -177,12 +177,7 @@ pub struct PrekeyBundleDto {
 #[serde(rename_all = "camelCase")]
 pub struct OneTimePrekeyOutput { pub key_id: i32, pub public_key: String }
 
-pub async fn prekey_bundle(
-    State(state): State<AppState>,
-    Path(device_id): Path<Uuid>,
-    headers: HeaderMap,
-) -> Result<axum::Json<PrekeyBundleDto>, AppError> {
-    let requester_id = authenticated_user(&state, &headers).await?;
+async fn load_prekey_bundle(state: &AppState, requester_id: Uuid, device_id: Uuid) -> Result<PrekeyBundleDto, AppError> {
     let row = sqlx::query(
         "SELECT d.user_id, d.device_key, d.public_key, d.x25519_identity_public, d.signed_prekey_public, d.signed_prekey_signature, d.signed_prekey_created_at \
          FROM devices d WHERE d.id=$1 AND d.revoked_at IS NULL AND EXISTS ( \
@@ -208,9 +203,35 @@ pub async fn prekey_bundle(
         None => None,
     };
     tx.commit().await.map_err(|_| AppError::Internal)?;
-    Ok(axum::Json(PrekeyBundleDto {
+    Ok(PrekeyBundleDto {
         device_id, device_key, user_id: owner_id, public_key, identity_key_public, signed_prekey_public, signed_prekey_signature, signed_prekey_created_at: created_at, one_time_prekey,
-    }))
+    })
+}
+
+pub async fn prekey_bundle(
+    State(state): State<AppState>,
+    Path(device_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<axum::Json<PrekeyBundleDto>, AppError> {
+    let requester_id = authenticated_user(&state, &headers).await?;
+    Ok(axum::Json(load_prekey_bundle(&state, requester_id, device_id).await?))
+}
+
+/// Returns a bundle of the peer device with prekeys in this conversation.
+pub async fn conversation_prekey_bundle(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<axum::Json<PrekeyBundleDto>, AppError> {
+    let requester_id = authenticated_user(&state, &headers).await?;
+    let device_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT d.id FROM devices d JOIN conversation_members m ON m.user_id=d.user_id \
+         WHERE m.conversation_id=$1 AND d.user_id<>$2 AND d.revoked_at IS NULL \
+         AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL AND d.signed_prekey_public IS NOT NULL \
+         ORDER BY d.last_seen_at DESC LIMIT 1"
+    ).bind(conversation_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    let device_id = device_id.ok_or(AppError::NotFound)?;
+    Ok(axum::Json(load_prekey_bundle(&state, requester_id, device_id).await?))
 }
 
 #[cfg(test)]

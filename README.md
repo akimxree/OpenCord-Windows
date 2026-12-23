@@ -99,6 +99,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - E2EE crypto core (5.5a): `src-tauri/src/e2ee.rs` — X3DH shared secret + ChaCha20-Poly1305 AEAD с unit-тестами (ещё не подключён к сообщениям).
 - Stage 5.5b: X25519 identity key устройства в `device-prekeys.json`, публикации prekeys и `GET /devices/{id}/prekey-bundle` (миграция `20261227000000_prekey_identity`).
 - Stage 5.5c: AEAD-конверт сообщения `OCE2E1:` (`encrypt_envelope`/`decrypt_envelope`) в `src-tauri/src/e2ee.rs` (ещё не подключён к отправке/приёму).
+- Stage 5.5d: E2EE текстовых сообщений подключён в Tauri (`messages_send`/`messages_edit` шифруют, `messages_direct`/`messages_history`/WS расшифровывают; сессии в зашифрованном `e2ee-sessions.json`). Вложения/реакции/метаданные и Double Ratchet — ещё нет.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
