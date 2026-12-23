@@ -82,10 +82,12 @@ fn token_entry() -> Result<Entry, String> {
 async fn auth_login(app: tauri::AppHandle, username: String, password: String) -> Result<UserDto, String> {
     let api_base = api_base()?;
     let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
     let client = http_client();
     let response = client
         .post(format!("{api_base}/auth/login"))
         .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
         .header("x-opencord-device-name", &identity.name)
         .json(&serde_json::json!({ "username": username, "password": password }))
         .send()
@@ -119,6 +121,7 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
 async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> {
     let api_base = api_base()?;
     let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
     let entry = token_entry()?;
     let token = match entry.get_password() {
         Ok(token) => token,
@@ -130,6 +133,7 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         .get(format!("{api_base}/auth/me"))
         .bearer_auth(&token)
         .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
         .header("x-opencord-device-name", &identity.name)
         .send()
         .await;
@@ -270,6 +274,29 @@ struct DeviceIdentity { id: String, name: String }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DeviceSigningKey { pkcs8: String }
+
+/// Base64 raw Ed25519 public key of this installation. The private key is
+/// generated once by ring and stored only in the encrypted local cache.
+async fn device_public_key(app: &tauri::AppHandle) -> Result<String, String> {
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use base64::Engine;
+    let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
+    let pkcs8 = if let Some(stored) = stored {
+        base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
+    } else {
+        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "Не удалось создать ключ устройства.".to_string())?;
+        let value = DeviceSigningKey { pkcs8: base64::engine::general_purpose::STANDARD.encode(document.as_ref()) };
+        storage::save_json(app, "device-signing-key.json", &value).await?;
+        document.as_ref().to_vec()
+    };
+    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DeviceInfoDto {
     id: String,
     name: String,
@@ -309,10 +336,12 @@ async fn devices_list(app: tauri::AppHandle) -> Result<Vec<DeviceInfoDto>, Strin
     let api_base = api_base()?;
     let token = read_session_token()?;
     let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
     let response = http_client()
         .get(format!("{api_base}/devices"))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
         .header("x-opencord-device-name", &identity.name)
         .send().await
         .map_err(|_| "Не удалось получить список устройств.".to_string())?;
@@ -325,10 +354,12 @@ async fn device_revoke(app: tauri::AppHandle, device_id: String) -> Result<(), S
     let api_base = api_base()?;
     let token = read_session_token()?;
     let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
     let response = http_client()
         .delete(format!("{api_base}/devices/{device_id}"))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
         .send().await
         .map_err(|_| "Не удалось отозвать устройство.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }

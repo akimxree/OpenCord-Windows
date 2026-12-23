@@ -260,3 +260,11 @@ See `docs/E2EE_THREAT_MODEL.md`.
 - [x] Модель угроз STRIDE, trust boundaries, криптографическая архитектура (X25519/Ed25519/HKDF/ChaCha20-Poly1305, X3DH + Double Ratchet, шифрование вложений), поэтапная миграция 5.3–5.6 и риски
 - [x] Явно зафиксировано: E2EE ещё НЕ реализовано, сервер хранит plaintext, локальный ключ кэша (5.1) нельзя использовать как ключ E2EE
 - [ ] Открытые вопросы владельцу продукта (метаданные, синхронизация истории/новые устройства, бэкап ключей, TOFU/верификация); код E2EE — только после их решения
+
+
+## OpenCord 2.0 — этап 5, пакет 5.3 (криптографическая идентичность устройства)
+See `docs/PACKAGE-2.0-STAGE5.3.md`.
+- [x] Tauri генерирует Ed25519 PKCS#8 (`ring`), приватный ключ — только в зашифрованном `device-signing-key.json` (ChaCha20-Poly1305 + keyring), публичный base64 отправляется в `x-opencord-device-public-key` для login/restore/devices
+- [x] Миграция `20261225000000_device_public_keys` (`devices.public_key`, `public_key_updated_at`); валидация 32-байтного base64, единый `upsert_current_device`, `publicKey` в `GET /devices`, unit-тест
+- [x] Сервер 13 passed, Tauri 8 passed; миграция dry-run; сервер выложен с бэкапом/тегом отката, Tauri release пересобран
+- [ ] Это лишь публичный ключ устройства; E2EE/prekeys/ratchet/safety number ещё не реализованы; UI отпечатка ключа — позже

@@ -8,6 +8,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{error::AppError, state::AppState};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
 
 use super::messages::authenticated_user;
 
@@ -25,6 +26,27 @@ pub(crate) fn header_device_name(headers: &HeaderMap) -> String {
     if cleaned.is_empty() { "Windows PC".to_string() } else { cleaned.to_string() }
 }
 
+/// A device public key is a raw 32-byte Ed25519 public key, base64-encoded.
+pub(crate) fn header_device_public_key(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get("x-opencord-device-public-key")?.to_str().ok()?.trim();
+    let bytes = B64.decode(raw).ok()?;
+    if bytes.len() != 32 { return None; }
+    Some(B64.encode(bytes))
+}
+
+/// Registers or updates the device identified by request headers for a user.
+pub(crate) async fn upsert_current_device(state: &AppState, user_id: Uuid, headers: &HeaderMap) -> Result<Option<Uuid>, sqlx::Error> {
+    let Some(key) = header_device_key(headers) else { return Ok(None); };
+    let name = header_device_name(headers);
+    let public_key = header_device_public_key(headers);
+    sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO devices (id, user_id, device_key, name, public_key, public_key_updated_at) VALUES ($1,$2,$3,$4,$5,CASE WHEN $5 IS NULL THEN NULL ELSE now() END) \
+         ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL, \
+         public_key=COALESCE(EXCLUDED.public_key, devices.public_key), \
+         public_key_updated_at=CASE WHEN EXCLUDED.public_key IS NOT NULL THEN now() ELSE devices.public_key_updated_at END RETURNING id"
+    ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).bind(public_key).fetch_one(&state.db).await.map(Some)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceDto {
@@ -34,13 +56,14 @@ pub struct DeviceDto {
     pub last_seen_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
     pub current: bool,
+    pub public_key: Option<String>,
 }
 
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<axum::Json<Vec<DeviceDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let current_key = header_device_key(&headers);
     let rows = sqlx::query(
-        "SELECT id, device_key, name, created_at, last_seen_at, revoked_at FROM devices WHERE user_id=$1 ORDER BY last_seen_at DESC"
+        "SELECT id, device_key, name, created_at, last_seen_at, revoked_at, public_key FROM devices WHERE user_id=$1 ORDER BY last_seen_at DESC"
     ).bind(user_id).fetch_all(&state.db).await.map_err(|e| { tracing::error!(error = %e, "device list failed"); AppError::Internal })?;
     let devices = rows.into_iter().map(|row| {
         let key: Uuid = row.try_get("device_key").map_err(|_| AppError::Internal)?;
@@ -51,6 +74,7 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<a
             last_seen_at: row.try_get("last_seen_at").map_err(|_| AppError::Internal)?,
             revoked_at: row.try_get("revoked_at").map_err(|_| AppError::Internal)?,
             current: current_key == Some(key),
+            public_key: row.try_get("public_key").map_err(|_| AppError::Internal)?,
         })
     }).collect::<Result<Vec<_>, AppError>>()?;
     Ok(axum::Json(devices))
@@ -77,7 +101,8 @@ pub async fn revoke(
 
 #[cfg(test)]
 mod tests {
-    use super::{header_device_key, header_device_name};
+    use super::{header_device_key, header_device_name, B64};
+    use base64::Engine;
     use axum::http::{HeaderMap, HeaderValue};
     use uuid::Uuid;
 
@@ -95,5 +120,12 @@ mod tests {
         let name = header_device_name(&headers);
         assert!(name.chars().count() <= 80);
         assert!(name.starts_with("Desk"));
+        let mut key_headers = HeaderMap::new();
+        assert!(super::header_device_public_key(&key_headers).is_none());
+        key_headers.insert("x-opencord-device-public-key", HeaderValue::from_static("not-base64"));
+        assert!(super::header_device_public_key(&key_headers).is_none());
+        let valid = B64.encode([7u8; 32]);
+        key_headers.insert("x-opencord-device-public-key", HeaderValue::from_str(&valid).unwrap());
+        assert_eq!(super::header_device_public_key(&key_headers), Some(valid));
     }
 }

@@ -33,16 +33,10 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
     if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
 
     let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
-    let device_row_id: Option<Uuid> = if let Some(key) = super::devices::header_device_key(&headers) {
-        let name = super::devices::header_device_name(&headers);
-        match sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO devices (id, user_id, device_key, name) VALUES ($1,$2,$3,$4) \
-             ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL RETURNING id"
-        ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).fetch_one(&state.db).await {
-            Ok(id) => Some(id),
-            Err(error) => { tracing::warn!(error = %error, "device registration failed"); None }
-        }
-    } else { None };
+    let device_row_id = match super::devices::upsert_current_device(&state, user_id, &headers).await {
+        Ok(id) => id,
+        Err(error) => { tracing::warn!(error = %error, "device registration failed"); None }
+    };
 
     let token = generate_session_token();
     let token_hash = hash_session_token(&token);
@@ -61,15 +55,9 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
         .bind(&token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
         .ok_or(AppError::Unauthorized)?;
     let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
-    if let Some(key) = super::devices::header_device_key(&headers) {
-        let name = super::devices::header_device_name(&headers);
-        if let Ok(device_id) = sqlx::query_scalar::<_, Uuid>(
-            "INSERT INTO devices (id, user_id, device_key, name) VALUES ($1,$2,$3,$4) \
-             ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL RETURNING id"
-        ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).fetch_one(&state.db).await {
-            let _ = sqlx::query("UPDATE sessions SET device_id=$1 WHERE token_hash=$2 AND device_id IS DISTINCT FROM $1")
-                .bind(device_id).bind(&token_hash).execute(&state.db).await;
-        }
+    if let Ok(Some(device_id)) = super::devices::upsert_current_device(&state, user_id, &headers).await {
+        let _ = sqlx::query("UPDATE sessions SET device_id=$1 WHERE token_hash=$2 AND device_id IS DISTINCT FROM $1")
+            .bind(device_id).bind(&token_hash).execute(&state.db).await;
     }
     Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? }))
 }
