@@ -547,6 +547,32 @@ fn verify_update_manifest(current_version: String, manifest_json: String, public
     updates::verify_and_check(&current_version, &manifest, &public_key_base64)
 }
 
+#[tauri::command]
+async fn remote_sign_signal(app: tauri::AppHandle, payload: String) -> Result<String, String> {
+    use base64::Engine;
+    let pair = device_signing_keypair(&app).await?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(pair.sign(payload.as_bytes()).as_ref()))
+}
+
+#[tauri::command]
+async fn remote_verify_peer_signal(app: tauri::AppHandle, conversation_id: String, payload: String, signature: String) -> Result<bool, String> {
+    use base64::Engine;
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let peer = fetch_conversation_identity(&api_base, &token, &identity, &conversation_id).await?;
+    if let Ok(sessions) = load_e2ee_sessions(&app).await {
+        if let Some(session) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
+            if !session.peer_public_key.is_empty() && session.peer_public_key != peer.public_key { return Ok(false); }
+        }
+    }
+    let key = base64::engine::general_purpose::STANDARD.decode(peer.public_key.trim()).map_err(|_| "Некорректный публичный ключ собеседника.".to_string())?;
+    let signature = base64::engine::general_purpose::STANDARD.decode(signature.trim()).map_err(|_| "Некорректная подпись remote-сигнала.".to_string())?;
+    if key.len() != 32 || signature.len() != 64 { return Ok(false); }
+    Ok(UnparsedPublicKey::new(&ED25519, &key).verify(payload.as_bytes(), &signature).is_ok())
+}
+
 #[derive(Default)]
 struct RemoteInputManager {
     session: std::sync::Mutex<Option<remote_control::RemoteControlSession>>,
@@ -2029,7 +2055,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

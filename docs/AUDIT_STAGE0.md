@@ -765,6 +765,13 @@
 - `routes/calls.rs::signal`: после проверки `sticker` для `signal_type == "remote_input"` вызывается `try_acquire(sender_id)`; превышение → `AppError::TooManyRequests` (429) до доставки получателю. Tauri локальный лимит 400 событий/с остаётся вторым слоем (дропает без 429).
 - Сервер 13 passed. VPS: бэкап `/opt/opencord/backups/20261223T152935Z`, тег `opencord-backend:pre-remote-ratelimit-20261223`, образ `sha256:efa902527b90…` healthy, `/health/ready` ready, миграций нет. Tauri не менялся (33 passed).
 - Ограничения: 429 не доставляется контроллеру как событие (он увидит только ошибку `call_signal` в своём invoke, если она возникнет); серверного журнала сеансов нет; лимит in-memory на процесс; живой ввод не проверялся.
+
+## 79. Stage 6.9 — подпись remote-сигналов Ed25519
+
+- Tauri: `remote_sign_signal(payload)` → подпись Ed25519 device signing key (base64); `remote_verify_peer_signal(conversation_id,payload,signature)` → получает peer Ed25519 public key через `/devices/conversation/{id}/identity`, при наличии E2EE-сессии сначала проверяет совпадение с сохранённым `peer_public_key` (иначе false), затем `ring` ED25519 verify. Команды зарегистрированы.
+- React: `sendRemoteSignal` для `remote_*` формирует `body=JSON.stringify(payload)` и canonical `opencord-remote-v1|callId|conversationId|fromUserId|signalType|body`, получает подпись `remote_sign_signal`, отправляет через `call_signal` payload `{body,signature}`. Входящие remote_* больше не обрабатываются как raw payload: асинхронный listener проверяет подпись через `remote_verify_peer_signal`, затем парсит body; unsigned/невалидные сигналы отклоняются.
+- Покрыты request/consent/stop/input; `remote_sign_signal` не доступен без локального Tauri IPC; подпись привязана к callId/conversationId/fromUserId/signalType/body, sequence для input дополнительно проверяется Tauri state.
+- Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), VPS-деплой не требовался. Ограничения: payload не шифруется (сервер видит тело), серверного журнала/аудита и обратной связи по 429 нет; живой сценарий не проверялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

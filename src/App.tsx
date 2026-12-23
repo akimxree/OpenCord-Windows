@@ -284,7 +284,7 @@ export default function App() {
   useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended').catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming]);
   useEffect(() => {
     if (remotePhase === 'active-owner' && !voiceCall.screenSharing) {
-      if (voiceCall.call.callId && peer?.id && conversationId) void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'remote_stop', payload: {} }).catch(() => {});
+      void sendRemoteSignalRef.current?.('remote_stop', {});
       void invoke('remote_input_call_ended').catch(() => {});
       setRemotePhase('idle'); setRemoteGranted(null);
       void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {});
@@ -299,7 +299,16 @@ export default function App() {
       if (!conversationId || payload.conversationId !== conversationId) return;
       if (peerRef.current && payload.fromUserId !== peerRef.current.id) return;
       if (payload.signalType.startsWith('remote_')) {
-        const data = payload.payload ?? {};
+        void (async () => {
+          const envelope = payload.payload ?? {};
+          const body = typeof envelope.body === 'string' ? envelope.body : '';
+          const signature = typeof envelope.signature === 'string' ? envelope.signature : '';
+          if (!body || !signature) return;
+          const canonical = `opencord-remote-v1|${payload.callId}|${payload.conversationId}|${payload.fromUserId}|${payload.signalType}|${body}`;
+          const valid = await invoke<boolean>('remote_verify_peer_signal', { conversationId, payload: canonical, signature }).catch(() => false);
+          if (!valid) return;
+          let data: Record<string, unknown>;
+          try { data = JSON.parse(body) as Record<string, unknown>; } catch { return; }
         if (payload.signalType === 'remote_request') {
           if (callStatusRef.current !== 'connected') return;
           const requested = data.permissions as Partial<RemotePermissions> | undefined;
@@ -323,6 +332,7 @@ export default function App() {
           const action = data.action as Record<string, unknown> | undefined;
           if (seq !== null && action) void invoke('remote_input_execute', { seq, action }).catch(() => { void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {}); });
         }
+        })();
         return;
       }
       if (payload.signalType !== 'sticker') return;
@@ -813,16 +823,27 @@ export default function App() {
   const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
     void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
   };
-  const sendRemoteSignal = (signalType: string, remotePayload: Record<string, unknown>) => {
-    if (!voiceCall.call.callId || !peer?.id || !conversationId) return;
-    void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload }).catch((error) => announce(String(error)));
+  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>) => {
+    if (!voiceCall.call.callId || !peer?.id || !conversationId || !authUser) return;
+    try {
+      if (signalType.startsWith('remote_')) {
+        const body = JSON.stringify(remotePayload);
+        const canonical = `opencord-remote-v1|${voiceCall.call.callId}|${conversationId}|${authUser.id}|${signalType}|${body}`;
+        const signature = await invoke<string>('remote_sign_signal', { payload: canonical });
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: { body, signature } });
+      } else {
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload });
+      }
+    } catch (error) { announce(localizeError(String(error))); }
   };
+  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<void>) | null>(null);
+  sendRemoteSignalRef.current = sendRemoteSignal;
   const requestRemoteControl = async () => {
     if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
     const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
     try {
       await invoke('remote_input_begin', { id: voiceCall.call.callId, requesterId: authUser.id, permissions });
-      sendRemoteSignal('remote_request', { permissions });
+      await sendRemoteSignal('remote_request', { permissions });
       setRemotePhase('requesting');
       logRemoteEvent('request', permissions);
     } catch (error) { announce(localizeError(String(error))); }
@@ -831,7 +852,7 @@ export default function App() {
     if (!remoteIncoming || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
     try {
       await invoke('remote_input_grant', { permissions: remoteSelection });
-      sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
+      await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
       setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
       logRemoteEvent('consent_granted', remoteSelection);
     } catch (error) { announce(localizeError(String(error))); }
@@ -839,19 +860,19 @@ export default function App() {
   const denyRemoteControl = async () => {
     if (!remoteIncoming) return;
     try { await invoke('remote_input_deny'); } catch { /* session may already be gone */ }
-    sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
+    await sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
     setRemoteIncoming(null);
     logRemoteEvent('consent_denied', null);
   };
   const stopRemoteControl = async () => {
-    if (remotePhase !== 'idle' || remoteIncoming) { sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
+    if (remotePhase !== 'idle' || remoteIncoming) { await sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
     try { await invoke('remote_input_stop'); } catch { /* no active Tauri session */ }
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
   };
   const sendRemoteInput = (action: Record<string, unknown>) => {
     if (remotePhase !== 'active-controller' || !voiceCall.call.callId) return;
     const seq = remoteSeqRef.current; remoteSeqRef.current += 1;
-    sendRemoteSignal('remote_input', { seq, action });
+    void sendRemoteSignal('remote_input', { seq, action });
   };
   const sendSticker = (emoji: string) => {
     if (voiceCall.call.status !== 'connected' || !peer?.id || !conversationId || !voiceCall.call.callId) return;
