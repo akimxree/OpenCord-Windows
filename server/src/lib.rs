@@ -19,6 +19,8 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/me", get(routes::auth::me))
         .route("/auth/profile", axum::routing::patch(routes::auth::update_profile))
         .route("/users/{id}/profile", get(routes::auth::profile_by_id))
+        .route("/users/{id}/avatar", get(routes::auth::get_avatar))
+        .route("/auth/avatar", post(routes::auth::upload_avatar))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/messages/direct", get(routes::messages::direct_conversation))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))

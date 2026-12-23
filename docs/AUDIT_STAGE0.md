@@ -811,3 +811,11 @@
 - Tauri `profile_update(app, display_name, bio)` отправляет `{displayName,bio}` и обновляет `user-cache.json`; `profile_get(user_id)` → `PeerProfileDto`; команды зарегистрированы.
 - React: `AuthUser.bio?`, `profileBioDraft` синхронизируется с `authUser.bio`; `saveProfile` шлёт имя+bio (сохраняет и при изменении только bio), textarea в форме профиля; кнопка Info рядом с именем собеседника открывает модалку профиля (имя/@username/bio/status). Ключи `profile.bio/peerTitle/noBio/status/viewPeer` ru/en, CSS `.profile-bio-input`.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; миграция dry-run успешна. VPS: бэкап `/opt/opencord/backups/20261223T155928Z`, тег `opencord-backend:pre-profilebio-20261223`, миграция `20261228000000|t`, образ `sha256:f9a2346dbc14…` healthy, `/health/ready` ready. Ограничения: без аватара/баннера/медиа/privacy; профиль читает любой аутентифицированный; live не проверялось.
+
+## 83. Stage 13.3 — аватар профиля
+
+- Сервер `routes/auth.rs`: `upload_avatar` (POST /auth/avatar, auth) — `to_bytes` с лимитом 2 MiB+1, magic PNG/JPEG/WebP, иначе 400; атомарная запись `.part` → `storage/avatars/{user_id}`; `get_avatar` (GET /users/{id}/avatar, auth) возвращает файл с Content-Type по magic или 404. Маршруты в `lib.rs`, миграций нет (файл отдельно от users).
+- Tauri `profile_avatar_upload(app)` (rfd picker png/jpg/jpeg/webp, ≤2 MiB, POST raw bytes), `profile_avatar_get(user_id)` (404→None, иначе data URL); команды зарегистрированы.
+- React: `ownAvatarUrl/peerAvatarUrl/avatarUploading`; загрузка по authUser.id/peer.id; `uploadAvatar()`; `<Avatar src>` в поповере, шапке чата и списке переписки; Avatar в профиле собеседника; кнопка «Изменить аватар» (`profile.changeAvatar`), CSS `.peer-profile-head`.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T161243Z`, тег `opencord-backend:pre-avatar-20261223`, образ `sha256:4311fe73c819…` healthy, `/health/ready` ready.
+- Ограничения: без кропа/сжатия/приватности; avatar доступен любому аутентифицированному; старый файл перезаписывается; live не проверялось.

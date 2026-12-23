@@ -1,4 +1,4 @@
-use axum::{extract::{Path, State}, http::{header::AUTHORIZATION, HeaderMap, StatusCode}, Json};
+use axum::{body::Body, extract::{Path, State}, http::{header::{AUTHORIZATION, CONTENT_TYPE}, HeaderMap, HeaderValue, StatusCode}, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -104,6 +104,42 @@ pub async fn profile_by_id(State(state): State<AppState>, Path(user_id): Path<Uu
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
         bio: row.try_get("bio").map_err(|_| AppError::Internal)?,
     }))
+}
+
+const MAX_AVATAR_BYTES: usize = 2 * 1024 * 1024;
+
+fn avatar_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) { Some("image/png") }
+    else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { Some("image/jpeg") }
+    else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
+}
+
+pub async fn upload_avatar(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let bytes = axum::body::to_bytes(body, MAX_AVATAR_BYTES + 1).await.map_err(|_| AppError::BadRequest)?;
+    if bytes.is_empty() || bytes.len() > MAX_AVATAR_BYTES || avatar_mime(&bytes).is_none() { return Err(AppError::BadRequest); }
+    let dir = state.storage_dir.join("avatars");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| AppError::Internal)?;
+    let path = dir.join(user_id.to_string());
+    let temp = dir.join(format!(".{user_id}.part"));
+    tokio::fs::write(&temp, &bytes).await.map_err(|_| AppError::Internal)?;
+    tokio::fs::rename(&temp, &path).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_avatar(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
+    let _requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let path = state.storage_dir.join("avatars").join(user_id.to_string());
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound),
+        Err(_) => return Err(AppError::Internal),
+    };
+    let mime = avatar_mime(&bytes).ok_or(AppError::Internal)?;
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    Ok(response)
 }
 
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {
