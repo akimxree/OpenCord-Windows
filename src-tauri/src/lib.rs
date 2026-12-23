@@ -878,67 +878,110 @@ async fn remote_verify_peer_signal(app: tauri::AppHandle, conversation_id: Strin
     Ok(UnparsedPublicKey::new(&ED25519, &key).verify(payload.as_bytes(), &signature).is_ok())
 }
 
+/// Holds one remote-control session per call id. Sessions from different
+/// calls never share sequence numbers or permissions; ended calls are dropped.
 #[derive(Default)]
 struct RemoteInputManager {
-    session: std::sync::Mutex<Option<remote_control::RemoteControlSession>>,
-    rate: std::sync::Mutex<(Option<std::time::Instant>, u32)>,
+    sessions: std::sync::Mutex<std::collections::HashMap<String, remote_control::RemoteControlSession>>,
+    rate: std::sync::Mutex<std::collections::HashMap<String, (Option<std::time::Instant>, u32)>>,
 }
 
-fn remote_input_rate_allows(state: &RemoteInputManager) -> bool {
-    let Ok(mut rate) = state.rate.lock() else { return false; };
+impl RemoteInputManager {
+    /// Returns the session for `call_id`, or the single session that currently
+    /// exists when the caller did not name a call (older clients).
+    fn session_for<'a>(
+        sessions: &'a mut std::collections::HashMap<String, remote_control::RemoteControlSession>,
+        call_id: Option<&str>,
+    ) -> Option<&'a mut remote_control::RemoteControlSession> {
+        match call_id {
+            Some(id) if !id.is_empty() => sessions.get_mut(id),
+            _ => {
+                if sessions.len() == 1 { sessions.values_mut().next() } else { None }
+            }
+        }
+    }
+}
+
+fn remote_input_rate_allows(state: &RemoteInputManager, call_id: &str) -> bool {
+    let Ok(mut rates) = state.rate.lock() else { return false; };
+    if rates.len() > 16 { rates.clear(); }
     const LIMIT_PER_SECOND: u32 = 400;
     let now = std::time::Instant::now();
-    match rate.0 {
+    let bucket = rates.entry(call_id.to_string()).or_default();
+    match bucket.0 {
         Some(started) if now.duration_since(started) < std::time::Duration::from_secs(1) => {
-            if rate.1 >= LIMIT_PER_SECOND { return false; }
-            rate.1 += 1;
+            if bucket.1 >= LIMIT_PER_SECOND { return false; }
+            bucket.1 += 1;
             true
         }
-        _ => { rate.0 = Some(now); rate.1 = 1; true }
+        _ => { bucket.0 = Some(now); bucket.1 = 1; true }
     }
 }
 
 #[tauri::command]
 fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    if id.is_empty() { return Err("Не указан идентификатор звонка.".to_string()); }
     let session = remote_control::RemoteControlSession::request(&id, &requester_id, permissions)?;
-    *state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())? = Some(session);
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    guard.insert(id, session);
     Ok(())
 }
 
 #[tauri::command]
-fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
-    guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.grant(permissions)
+fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.grant(permissions)
 }
 
 #[tauri::command]
-fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
-    guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.deny()
+fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.deny()
 }
 
 #[tauri::command]
-fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
-    guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?.stop()
+fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
+        .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    session.stop()
 }
 
 #[tauri::command]
-fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
-    if let Some(session) = guard.as_mut() { session.on_call_or_screen_ended(); }
-    *guard = None;
+fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    match call_id.as_deref() {
+        Some(id) if !id.is_empty() => {
+            if let Some(session) = guard.get_mut(id) { session.on_call_or_screen_ended(); }
+            guard.remove(id);
+        }
+        _ => {
+            for session in guard.values_mut() { session.on_call_or_screen_ended(); }
+            guard.clear();
+        }
+    }
+    state.rate.lock().map(|mut rates| rates.clear()).ok();
     Ok(())
 }
 
 #[tauri::command]
-fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, action: remote_control::RemoteInputAction) -> Result<bool, String> {
-    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
-    let session = guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?;
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction) -> Result<bool, String> {
+    let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    let session_id = match call_id.as_deref() {
+        Some(id) if !id.is_empty() => id.to_string(),
+        _ if guard.len() == 1 => guard.keys().next().cloned().unwrap_or_default(),
+        _ => return Err("Активный сеанс удалённого управления не найден.".to_string()),
+    };
+    let session = RemoteInputManager::session_for(&mut guard, Some(&session_id))
+        .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
     session.authorize_input(seq, action.area())?;
     // Sequence is consumed even if the event is dropped to keep the controller
     // and owner in sync under a flood.
-    if !remote_input_rate_allows(&state) { return Ok(false); }
+    if !remote_input_rate_allows(&state, &session_id) { return Ok(false); }
     remote_control::execute_input_action(&action)?;
     Ok(true)
 }
@@ -2785,6 +2828,49 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
+
+#[cfg(test)]
+mod remote_input_manager_tests {
+    use super::*;
+    use remote_control::{RemotePermissions, RemoteState};
+
+    fn perms(mouse: bool, keyboard: bool) -> RemotePermissions { RemotePermissions { view: false, mouse, keyboard, files: false } }
+
+    #[test]
+    fn sessions_are_isolated_per_call() {
+        let manager = RemoteInputManager::default();
+        let mut guard = manager.sessions.lock().unwrap();
+        guard.insert("call-a".into(), remote_control::RemoteControlSession::request("call-a", "peer", perms(true, true)).unwrap());
+        guard.insert("call-b".into(), remote_control::RemoteControlSession::request("call-b", "peer", perms(false, true)).unwrap());
+        // Without a call id an ambiguous lookup fails closed.
+        assert!(RemoteInputManager::session_for(&mut guard, None).is_none());
+        // Granting only keyboard on call-b does not unlock mouse input there…
+        let session_b = RemoteInputManager::session_for(&mut guard, Some("call-b")).unwrap();
+        session_b.grant(perms(false, true)).unwrap();
+        assert!(session_b.authorize_input(0, remote_control::RemoteArea::Mouse).is_err());
+        session_b.authorize_input(0, remote_control::RemoteArea::Keyboard).unwrap();
+        // …and call-a keeps its own independent state and sequence.
+        let session_a = RemoteInputManager::session_for(&mut guard, Some("call-a")).unwrap();
+        assert_eq!(session_a.state(), RemoteState::Requested);
+        session_a.grant(perms(true, false)).unwrap();
+        session_a.authorize_input(0, remote_control::RemoteArea::Mouse).unwrap();
+        // Ending call-a leaves call-b untouched.
+        guard.get_mut("call-a").unwrap().on_call_or_screen_ended();
+        guard.remove("call-a");
+        let session_b = RemoteInputManager::session_for(&mut guard, Some("call-b")).unwrap();
+        assert_eq!(session_b.state(), RemoteState::Active);
+        session_b.authorize_input(1, remote_control::RemoteArea::Keyboard).unwrap();
+    }
+
+    #[test]
+    fn rate_limit_is_tracked_per_call() {
+        let manager = RemoteInputManager::default();
+        for _ in 0..400 { assert!(remote_input_rate_allows(&manager, "call-a")); }
+        assert!(!remote_input_rate_allows(&manager, "call-a"));
+        // A flood on one call must not throttle another call.
+        assert!(remote_input_rate_allows(&manager, "call-b"));
+    }
+}
 
 #[cfg(test)]
 mod api_config_tests {

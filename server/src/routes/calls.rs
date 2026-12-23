@@ -30,7 +30,7 @@ pub async fn signal(
     Json(input): Json<SignalRequest>,
 ) -> Result<(StatusCode, Json<SignalAccepted>), AppError> {
     let sender_id = authenticated_user(&state, &headers).await?;
-const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer", "ice", "sticker", "remote_request", "remote_consent", "remote_stop", "remote_input", "remote_input_drop"];
+const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer", "ice", "screen_state", "sticker", "remote_request", "remote_consent", "remote_stop", "remote_input", "remote_input_drop"];
     if !ALLOWED.contains(&input.signal_type.as_str()) || input.target_user_id == sender_id {
         return Err(AppError::BadRequest);
     }
@@ -57,8 +57,17 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     ).bind(sender_id).bind(input.target_user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if blocked { return Err(AppError::BadRequest); }
 
-    if input.signal_type.starts_with("remote_") && input.signal_type != "remote_input" {
-        let payload_text = serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string());
+    if input.signal_type.starts_with("remote_") {
+        // Every remote-control signal is audited server-side, including each
+        // remote_input command (only the action itself is stored; the signed
+        // envelope is reduced to its payload, capped to keep rows small).
+        let payload_text = match input.signal_type.as_str() {
+            "remote_input" | "remote_input_drop" => {
+                let compact = serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string());
+                if compact.len() > 512 { compact.chars().take(512).collect() } else { compact }
+            }
+            _ => serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string()),
+        };
         if let Err(error) = sqlx::query("INSERT INTO remote_audit_events (id,actor_id,peer_id,call_id,conversation_id,signal_type,payload) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(Uuid::new_v4()).bind(sender_id).bind(input.target_user_id).bind(input.call_id).bind(input.conversation_id).bind(&input.signal_type).bind(payload_text)
             .execute(&state.db).await

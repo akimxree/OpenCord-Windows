@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
-type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice';
+type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
 type CallMedia = 'audio' | 'video';
 type CallSignalEvent = {
   event: 'call.signal';
@@ -558,11 +558,16 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setScreenAudioWarning('');
     setScreenQualityLabel('1080p · 60 FPS');
     setScreenSharing(false);
+    if (callRef.current.callId && peerId) {
+      // Soft presence signal: lets the remote controller auto-stop when the
+      // owner ends the share (it does not grant or execute anything).
+      void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: false }).catch(() => undefined);
+    }
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = localStreamRef.current;
       void localVideoRef.current.play().catch(() => undefined);
     }
-  }, []);
+  }, [peerId, sendSignal]);
 
   const startScreenShare = useCallback(async () => {
     if (callRef.current.status !== 'connected') {
@@ -659,6 +664,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       displayTrack.onended = () => { void stopScreenShare(); };
       setScreenSharing(true);
+      if (callRef.current.callId && peerId) {
+        void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: true }).catch(() => undefined);
+      }
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = displayStream;
         void localVideoRef.current.play().catch(() => undefined);
@@ -794,7 +802,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       throw error;
     }
-  }, [screenAudioEnabled, screenAudioVolume, stopScreenShare]);
+  }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, peerId, sendSignal]);
 
 
   useEffect(() => {
