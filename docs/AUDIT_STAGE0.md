@@ -485,6 +485,10 @@
 - `docs/RELEASE_READINESS_2.0.md`: чек-лист §24, сводка пакетов, блокеры (продуктовое решение, E2EE, удалённое управление, обновления, реальные проверки/нагрузка) и решение **NO-GO** для 2.0.0; версия остаётся 0.1.0.
 - `scripts/loadtest.mjs` (Node, без зависимостей) + прогон с Windows против production `GET /health/ready`: 5 параллельных, 3 с → 259 запросов, 86.3 RPS, 0 ошибок, avg 44.6 мс, p50 37.2 мс, p95 53.2 мс, p99/max 348.9/352.8 мс. Сырые данные: `docs/loadtest-health-baseline.json`; описание/ограничения: `docs/STAGE9_LOADTEST_BASELINE.md`.
 - Ограничения Stage 9: только health endpoint; нет soak/CPU/RAM/React/Rust-профилирования, WebRTC/P2P/TURN/потери сети/больших файлов; критерий §24 «тесты производительности» не закрыт.
+
+## 36. DX-скрипты
+
+- В `package.json` добавлены `npm run typecheck` (`tsc --noEmit`), `npm run loadtest` (`node scripts/loadtest.mjs`) и `npm run icons` (`python scripts/generate_icons.py`); `npm run typecheck` проходит с кодом 0.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

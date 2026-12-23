@@ -55,6 +55,9 @@ npm run tauri dev
 
 ```powershell
 npm run build                                         # tsc + vite build (production)
+npm run typecheck                                     # tsc --noEmit
+npm run loadtest -- https://akimx.duckdns.org/health/ready 3000 5   # health load smoke
+npm run icons                                         # regenerate icons (requires Python + Pillow)
 cd src-tauri; cargo check --locked; cargo test --locked; cd ..
 cd server;    cargo check --locked; cargo test --locked; cd ..
 npm run tauri build                                   # Windows-пакет (если установлены инструменты Tauri)

@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "typecheck": "tsc --noEmit",
+    "loadtest": "node scripts/loadtest.mjs",
+    "icons": "python scripts/generate_icons.py"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
