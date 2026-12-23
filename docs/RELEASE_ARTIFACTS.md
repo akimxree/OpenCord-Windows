@@ -4,8 +4,8 @@
 
 | Артефакт | Размер | SHA-256 |
 |---|---|---|
-| [OpenCord_0.1.0_x64-setup.exe](<C:/Users/paanz/OneDrive/Документы/OpenCord/OpenCord/src-tauri/target/release/bundle/nsis/OpenCord_0.1.0_x64-setup.exe>) (NSIS) | 2.62 MiB | `94a1adfab56fb9d0945af85bb016bcfb3b8d77aa8adfbbf077dbd1fc43004633` |
-| [OpenCord_0.1.0_x64_en-US.msi](<C:/Users/paanz/OneDrive/Документы/OpenCord/OpenCord/src-tauri/target/release/bundle/msi/OpenCord_0.1.0_x64_en-US.msi>) (MSI) | 3.67 MiB | `22415131de8a1d5e5984d2cace76630b584792f2fdc719f203d81d68a1371df4` |
+| [OpenCord_0.1.0_x64-setup.exe](<C:/Users/paanz/OneDrive/Документы/OpenCord/OpenCord/src-tauri/target/release/bundle/nsis/OpenCord_0.1.0_x64-setup.exe>) (NSIS) | 2.66 MiB | `ec1330ca30ee4463308a450a55c19cc0db9c4743b50608de2ba180f1948d834a` |
+| [OpenCord_0.1.0_x64_en-US.msi](<C:/Users/paanz/OneDrive/Документы/OpenCord/OpenCord/src-tauri/target/release/bundle/msi/OpenCord_0.1.0_x64_en-US.msi>) (MSI) | 3.71 MiB | `cb0ec1b24db778c79c0a1a744c9f74724967d22c782fd937d8f6b31565ef9101` |
 
 Эти SHA-256 — хэши текущих локальных артефактов для справки; они **не** являются подписанным манифестом обновлений. Для update-flow нужно:
 1. выбрать один установщик;
