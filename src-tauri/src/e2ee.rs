@@ -164,6 +164,45 @@ impl SymmetricRatchet {
         self.recv_seq += 1;
         Ok(message_key)
     }
+
+    pub fn snapshot(&self) -> RatchetSnapshot {
+        use base64::Engine;
+        let e = base64::engine::general_purpose::STANDARD;
+        RatchetSnapshot {
+            send_chain: e.encode(self.send_chain),
+            recv_chain: e.encode(self.recv_chain),
+            send_seq: self.send_seq,
+            recv_seq: self.recv_seq,
+            skipped_keys: self.skipped_keys.iter().map(|(seq, key)| RatchetSkippedKey { seq: *seq, key: e.encode(key) }).collect(),
+        }
+    }
+
+    pub fn from_snapshot(snapshot: &RatchetSnapshot) -> Result<Self, String> {
+        use base64::Engine;
+        let d = base64::engine::general_purpose::STANDARD;
+        let decode = |value: &str| -> Result<[u8; 32], String> {
+            let bytes = d.decode(value).map_err(|_| "Ratchet key is malformed".to_string())?;
+            bytes.try_into().map_err(|_| "Ratchet key length is invalid".to_string())
+        };
+        let mut skipped_keys = Vec::with_capacity(snapshot.skipped_keys.len());
+        for item in &snapshot.skipped_keys { skipped_keys.push((item.seq, decode(&item.key)?)); }
+        Ok(Self { send_chain: decode(&snapshot.send_chain)?, recv_chain: decode(&snapshot.recv_chain)?, send_seq: snapshot.send_seq, recv_seq: snapshot.recv_seq, skipped_keys })
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RatchetSnapshot {
+    pub send_chain: String,
+    pub recv_chain: String,
+    pub send_seq: u64,
+    pub recv_seq: u64,
+    pub skipped_keys: Vec<RatchetSkippedKey>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RatchetSkippedKey {
+    pub seq: u64,
+    pub key: String,
 }
 
 trait Fill32 {
@@ -421,5 +460,24 @@ mod tests {
         assert!(ratchet.receive_key(MAX_SKIP + 1).is_err());
         assert_eq!(ratchet.recv_seq(), 0);
         assert_eq!(ratchet.skipped_len(), 0);
+    }
+
+    #[test]
+    fn ratchet_snapshot_roundtrip_preserves_state() {
+        let mut ratchet = SymmetricRatchet::new(&[73u8; 32], true).unwrap();
+        let _ = ratchet.next_send_key();
+        ratchet.receive_key(2).unwrap();
+        let snapshot = ratchet.snapshot();
+        let json = serde_json::to_string(&snapshot).unwrap();
+        let restored_snapshot: RatchetSnapshot = serde_json::from_str(&json).unwrap();
+        let mut restored = SymmetricRatchet::from_snapshot(&restored_snapshot).unwrap();
+        assert_eq!(restored.send_seq(), 1);
+        assert_eq!(restored.recv_seq(), 3);
+        assert_eq!(restored.skipped_len(), 2);
+        assert!(restored.receive_key(0).is_ok());
+        assert_eq!(restored.skipped_len(), 1);
+        let (next_seq, next_key) = restored.next_send_key();
+        let (original_seq, original_key) = ratchet.next_send_key();
+        assert_eq!((next_seq, next_key), (original_seq, original_key));
     }
 }
