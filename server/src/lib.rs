@@ -21,6 +21,8 @@ pub fn app(state: AppState) -> Router {
         .route("/users/{id}/profile", get(routes::auth::profile_by_id))
         .route("/users/{id}/avatar", get(routes::auth::get_avatar))
         .route("/auth/avatar", post(routes::auth::upload_avatar))
+        .route("/auth/banner", post(routes::auth::upload_banner))
+        .route("/users/{id}/banner", get(routes::auth::get_banner))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/messages/direct", get(routes::messages::direct_conversation))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))

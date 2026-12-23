@@ -142,6 +142,35 @@ pub async fn get_avatar(State(state): State<AppState>, Path(user_id): Path<Uuid>
     Ok(response)
 }
 
+const MAX_BANNER_BYTES: usize = 4 * 1024 * 1024;
+
+pub async fn upload_banner(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Result<StatusCode, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let bytes = axum::body::to_bytes(body, MAX_BANNER_BYTES + 1).await.map_err(|_| AppError::BadRequest)?;
+    if bytes.is_empty() || bytes.len() > MAX_BANNER_BYTES || avatar_mime(&bytes).is_none() { return Err(AppError::BadRequest); }
+    let dir = state.storage_dir.join("banners");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| AppError::Internal)?;
+    let path = dir.join(user_id.to_string());
+    let temp = dir.join(format!(".{user_id}.part"));
+    tokio::fs::write(&temp, &bytes).await.map_err(|_| AppError::Internal)?;
+    tokio::fs::rename(&temp, &path).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn get_banner(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<impl IntoResponse, AppError> {
+    let _requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let path = state.storage_dir.join("banners").join(user_id.to_string());
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(AppError::NotFound),
+        Err(_) => return Err(AppError::Internal),
+    };
+    let mime = avatar_mime(&bytes).ok_or(AppError::Internal)?;
+    let mut response = bytes.into_response();
+    response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(mime));
+    Ok(response)
+}
+
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {
     let token_hash = hash_session_token(bearer(&headers)?);
     let revoked = super::presence::revoke_session(&state, &token_hash)

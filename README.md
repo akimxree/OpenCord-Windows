@@ -148,3 +148,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Для E2EE нужны отдельные модель угроз, идентичность устройств и управление ключами; до этого честная формулировка — «TLS до сервера», а не «сквозное шифрование».
 - Stage 13.2: bio (`users.bio`) и просмотр профиля собеседника (`GET /users/{id}/profile`), редактирование bio в поповере профиля.
 - Stage 13.3: аватар профиля — POST /auth/avatar + GET /users/{id}/avatar (PNG/JPEG/WebP ≤2 MiB), Tauri upload/get, Avatar src в UI.
+- Stage 13.4: баннер профиля — POST /auth/banner + GET /users/{id}/banner (≤4 MiB), Tauri upload/get, отображение в профиле.

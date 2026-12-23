@@ -245,6 +245,36 @@ async fn profile_avatar_get(user_id: String) -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn profile_banner_upload(app: tauri::AppHandle) -> Result<bool, String> {
+    let Some(path) = rfd::FileDialog::new().set_title("Выберите баннер").add_filter("Images", &["png", "jpg", "jpeg", "webp"]).pick_file() else { return Ok(false); };
+    let metadata = tokio::fs::metadata(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    if metadata.len() == 0 || metadata.len() > 4 * 1024 * 1024 { return Err("Баннер должен быть файлом до 4 MiB.".to_string()); }
+    let bytes = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let mime = mime_guess::from_path(&path).first_or_octet_stream().to_string();
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().post(format!("{api_base}/auth/banner"))
+        .bearer_auth(token).header(reqwest::header::CONTENT_TYPE, mime).body(bytes).send().await
+        .map_err(|_| "Не удалось загрузить баннер. Проверьте соединение.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(true)
+}
+
+#[tauri::command]
+async fn profile_banner_get(user_id: String) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let response = http_client().get(format!("{api_base}/users/{user_id}/banner")).bearer_auth(token).send().await
+        .map_err(|_| "Не удалось загрузить баннер.".to_string())?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND { return Ok(None); }
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mime = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("image/png").to_string();
+    let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать баннер.".to_string())?;
+    Ok(Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))))
+}
+
+#[tauri::command]
 async fn auth_logout() -> Result<(), String> {
     let api_base = api_base()?;
     let entry = token_entry()?;
@@ -2128,7 +2158,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, profile_update, profile_get, profile_avatar_upload, profile_avatar_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
+        .invoke_handler(tauri::generate_handler![auth_login, profile_update, profile_get, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

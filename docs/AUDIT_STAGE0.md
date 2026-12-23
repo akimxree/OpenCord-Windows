@@ -819,3 +819,11 @@
 - React: `ownAvatarUrl/peerAvatarUrl/avatarUploading`; загрузка по authUser.id/peer.id; `uploadAvatar()`; `<Avatar src>` в поповере, шапке чата и списке переписки; Avatar в профиле собеседника; кнопка «Изменить аватар» (`profile.changeAvatar`), CSS `.peer-profile-head`.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T161243Z`, тег `opencord-backend:pre-avatar-20261223`, образ `sha256:4311fe73c819…` healthy, `/health/ready` ready.
 - Ограничения: без кропа/сжатия/приватности; avatar доступен любому аутентифицированному; старый файл перезаписывается; live не проверялось.
+
+## 84. Stage 13.4 — баннер профиля
+
+- Сервер `routes/auth.rs`: `upload_banner` (POST /auth/banner, auth) — лимит 4 MiB+1, `avatar_mime` PNG/JPEG/WebP, атомарная запись `.part` → `storage/banners/{user_id}`; `get_banner` (GET /users/{id}/banner, auth) → файл/Content-Type или 404. Маршруты в `lib.rs`, миграций нет.
+- Tauri `profile_banner_upload(app)` (rfd picker, ≤4 MiB, POST raw) и `profile_banner_get(user_id)` (404→None, data URL); зарегистрированы.
+- React: `ownBannerUrl/peerBannerUrl/bannerUploading`; загрузка по authUser/peer id; `uploadBanner()`; кнопка «Изменить баннер» рядом с аватаром; `.profile-banner` с background-image в поповере профиля и модалке собеседника; ключ `profile.changeBanner` ru/en, CSS.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0 (2 warnings unused app-параметров — не ошибки). VPS: бэкап `/opt/opencord/backups/20261223T162242Z`, тег `opencord-backend:pre-banner-20261223`, образ `sha256:ee02084bb94a…` healthy, `/health/ready` ready.
+- Ограничения: без кропа/сжатия/приватности; баннер доступен любому аутентифицированному; файл отдельно от users; live не проверялось.
