@@ -6,7 +6,7 @@ import {
 import './VideoCallPanel.css';
 import './VoiceCallPanel.css';
 import './CallPanel.css';
-import { t, useLocale } from '../../localization';
+import { t, useLocale, localizeCallError } from '../../localization';
 
 export interface CallPanelProps {
   contactName: string;
@@ -106,7 +106,7 @@ export function CallPanel({
             <span>{status === 'incoming' ? t('call.incoming') : status === 'outgoing' ? t('call.waitingPeer') : t('call.connecting')}</span>
             <div className="video-call-pending-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: `${(index % 8) * -0.12}s` }} />)}</div>
           </div>}
-          {status === 'error' && <div className="video-call-error-overlay"><strong>{t('call.connectErrorTitle')}</strong><span>{error || t('call.connectErrorBody')}</span></div>}
+          {status === 'error' && <div className="video-call-error-overlay"><strong>{t('call.connectErrorTitle')}</strong><span>{(error && localizeCallError(error)) || t('call.connectErrorBody')}</span></div>}
           {status === 'connected' && !remoteHasVideo && <div className="video-call-placeholder call-panel-audio-stage">
             <div className="video-call-placeholder-avatar">{initials}</div>
             <strong>{contactName}</strong>
@@ -129,7 +129,7 @@ export function CallPanel({
       </div>
 
       <div className="video-call-bottom">
-        <div className="video-call-bottom-meta"><span>{contactName}</span><span>{error || (screenSharing ? t('call.youSharing') : status === 'connected' ? t('call.onCall', { duration: formatCallDuration(elapsed) }) : status === 'incoming' ? t('call.awaitingYou') : t('call.waitingConnection'))}</span>{cameraWarning && <span className="call-panel-camera-warning" role="alert">{cameraWarning}</span>}</div>
+        <div className="video-call-bottom-meta"><span>{contactName}</span><span>{(error && localizeCallError(error)) || (screenSharing ? t('call.youSharing') : status === 'connected' ? t('call.onCall', { duration: formatCallDuration(elapsed) }) : status === 'incoming' ? t('call.awaitingYou') : t('call.waitingConnection'))}</span>{cameraWarning && <span className="call-panel-camera-warning" role="alert">{localizeCallError(cameraWarning)}</span>}</div>
         {status === 'incoming' ? <div className="video-call-dock video-call-dock--incoming" aria-label={t('call.incoming')}>
           <button type="button" className="call-control call-control--incoming-reject" aria-label={t('call.decline')} onClick={onReject}><PhoneOff size={17} />{t('call.declineShort')}</button>
           <button type="button" className="call-control call-control--incoming-accept" aria-label={t('call.accept')} onClick={onAccept}><Phone size={17} />{t('call.acceptShort')}</button>
@@ -140,7 +140,7 @@ export function CallPanel({
             {screenSharing && screenAudioAvailable && <label className="screen-share-audio-volume"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
             {remoteScreenAudioActive && <label className="screen-share-audio-volume screen-share-remote-volume" title={t('call.remoteScreenVolumeTitle')}><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenVolumeAria')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}
             {screenSharing && <span className="screen-share-quality">{t('call.screenQuality', { label: screenQualityLabel })}</span>}
-            {screenSharing && screenAudioWarning && <span className="screen-share-audio-warning">{screenAudioWarning}</span>}
+            {screenSharing && screenAudioWarning && <span className="screen-share-audio-warning">{localizeCallError(screenAudioWarning)}</span>}
           </div>
           <div className="video-call-dock" aria-label={t('call.controls')}>
             <button type="button" className={`call-control${muted ? ' is-off' : ''}`} aria-pressed={!muted} aria-label={muted ? t('call.unmute') : t('call.mute')} title={muted ? t('call.unmute') : t('call.mute')} onClick={onToggleMute}>{muted ? <MicOff size={19} /> : <Mic size={19} />}</button>

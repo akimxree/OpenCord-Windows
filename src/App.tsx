@@ -22,7 +22,7 @@ import { useVoiceCall } from './hooks/useVoiceCall';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import { LanguageSwitch } from './localization/LanguageSwitch';
-import { t, useLocale, localizeError, type MessageKey } from './localization';
+import { t, useLocale, localizeError, localizeCallError, type MessageKey } from './localization';
 import {
   disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
   type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
@@ -836,7 +836,7 @@ export default function App() {
     {authMode === 'login' && <button type="button" className="auth-switch" onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
   </form></main>;
 
-  const announce = (text: string) => { const localized = localizeError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };
+  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };
   const changePresence = async (value: string) => {
     const serverStatus = value === 'busy' ? 'dnd' : value === 'offline' ? 'offline' : 'online';
     try { await invoke('presence_set', { status: serverStatus });

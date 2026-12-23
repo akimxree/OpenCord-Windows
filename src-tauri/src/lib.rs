@@ -940,7 +940,7 @@ async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, St
     let response = http_client().get(&manifest_url).send().await
         .map_err(|_| "Не удалось загрузить манифест обновлений.".to_string())?;
     if !response.status().is_success() {
-        return Err(format!("Сервер обновлений вернул HTTP {}.", response.status()));
+        return Err(update_http_error(response.status()));
     }
     let body = response.text().await.map_err(|_| "Не удалось прочитать манифест обновлений.".to_string())?;
     let manifest: updates::UpdateManifest = serde_json::from_str(&body)
@@ -953,6 +953,17 @@ async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, St
 #[serde(rename_all = "camelCase")]
 struct UpdateDownload { path: String, version: String, sha256: String, size_bytes: usize }
 
+/// Human-facing update network error: no raw status text leaks into the UI.
+fn update_http_error(status: reqwest::StatusCode) -> String {
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return "Обновление не найдено на сервере обновлений. Попробуйте позже.".to_string();
+    }
+    if status.is_server_error() {
+        return "Сервер обновлений временно недоступен. Попробуйте позже.".to_string();
+    }
+    format!("Сервер обновлений вернул HTTP {}.", status.as_u16())
+}
+
 #[tauri::command]
 async fn download_update(app: tauri::AppHandle) -> Result<UpdateDownload, String> {
     let check = check_updates(app.clone()).await?;
@@ -960,7 +971,7 @@ async fn download_update(app: tauri::AppHandle) -> Result<UpdateDownload, String
     if !check.url.starts_with("https://") { return Err("Установщик должен быть доступен по HTTPS.".to_string()); }
     let response = http_client().get(&check.url).send().await
         .map_err(|_| "Не удалось скачать установщик обновления.".to_string())?;
-    if !response.status().is_success() { return Err(format!("Сервер обновлений вернул HTTP {}.", response.status())); }
+    if !response.status().is_success() { return Err(update_http_error(response.status())); }
     let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать установщик обновления.".to_string())?;
     let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
     let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
@@ -1178,7 +1189,13 @@ fn api_error(status: reqwest::StatusCode) -> String {
     match status {
         reqwest::StatusCode::UNAUTHORIZED => "Сессия истекла. Войдите в OpenCord снова.".to_string(),
         reqwest::StatusCode::FORBIDDEN => "У вас нет доступа к этой переписке.".to_string(),
-        _ => format!("Сервер OpenCord вернул ошибку HTTP {status}."),
+        reqwest::StatusCode::BAD_REQUEST => "Сервер отклонил запрос. Проверьте данные и повторите.".to_string(),
+        reqwest::StatusCode::NOT_FOUND => "Запрошенные данные не найдены на сервере OpenCord.".to_string(),
+        reqwest::StatusCode::CONFLICT => "Конфликт состояния на сервере. Обновите экран и повторите.".to_string(),
+        reqwest::StatusCode::PAYLOAD_TOO_LARGE => "Файл слишком большой для сервера.".to_string(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS => "Слишком много запросов. Попробуйте чуть позже.".to_string(),
+        status if status.is_server_error() => "Сервер OpenCord временно недоступен. Попробуйте позже.".to_string(),
+        _ => format!("Сервер OpenCord отклонил запрос (код {}).", status.as_u16()),
     }
 }
 

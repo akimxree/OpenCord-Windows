@@ -182,6 +182,29 @@ const ru = {
   'call.newMessages': 'Новых сообщений: {count}',
   'call.end': 'Завершить звонок',
   'call.footnote': 'OpenCord · единая система звонков',
+  'call.err.conversationNotReady': 'Диалог ещё не готов.',
+  'call.err.webrtcUnavailable': 'WebRTC или доступ к устройствам недоступен в текущем WebView.',
+  'call.err.connectionLost': 'Не удалось восстановить соединение. Проверьте сеть; возможно, потребуется TURN-сервер.',
+  'call.err.reconnecting': 'Связь прервалась. Пытаемся восстановить…',
+  'call.err.noMediaStream': 'Устройство не вернуло медиапоток.',
+  'call.err.stopShareFirst': 'Сначала остановите демонстрацию экрана, затем смените камеру.',
+  'call.err.cameraUnavailable': 'Доступ к камере недоступен в текущем WebView.',
+  'call.err.noCameraStream': 'Камера не вернула видеопоток.',
+  'call.err.shareOnlyInCall': 'Демонстрация экрана доступна во время активного звонка.',
+  'call.err.captureUnavailable': 'Захват экрана недоступен в текущей версии WebView2.',
+  'call.err.videoChannelNotReady': 'Видеоканал ещё не готов. Попробуйте через несколько секунд.',
+  'call.err.noScreenStream': 'Не удалось получить видеопоток экрана.',
+  'call.err.noSystemAudio': 'Не удалось подготовить системный звук для передачи.',
+  'call.err.windowsNoAudio': 'Windows не предоставила звук для выбранного источника. В окне выбора экрана включите «Поделиться системным звуком» или выберите весь экран.',
+  'call.err.badOffer': 'Получено некорректное SDP-предложение.',
+  'call.err.badAnswer': 'Получен некорректный SDP-ответ.',
+  'call.err.autoplayBlocked': 'Браузер заблокировал воспроизведение звука.',
+  'call.err.noAnswer': 'Собеседник не ответил. Вызов отменён.',
+  'call.err.iceSend': 'Не удалось передать ICE-кандидат: {detail}',
+  'call.err.iceRestart': 'Не удалось перезапустить ICE: {detail}',
+  'call.err.micSwitch': 'Микрофон отключён. Не удалось переключиться на устройство по умолчанию: {detail}',
+  'call.err.cameraSwitch': 'Камера отключена. Не удалось переключиться на устройство по умолчанию: {detail}',
+  'call.err.signalSubscribe': 'Не удалось подписаться на события звонков: {detail}',
   'callChat.aria': 'Переписка с {name} во время звонка',
   'callChat.title': 'Переписка · {name}',
   'callChat.callContinues': 'Звонок продолжается',
@@ -555,6 +578,29 @@ const en: Record<MessageKey, string> = {
   'call.newMessages': 'New messages: {count}',
   'call.end': 'End call',
   'call.footnote': 'OpenCord · unified calls',
+  'call.err.conversationNotReady': 'The conversation is not ready yet.',
+  'call.err.webrtcUnavailable': 'WebRTC or device access is unavailable in the current WebView.',
+  'call.err.connectionLost': 'Could not restore the connection. Check your network; a TURN server may be required.',
+  'call.err.reconnecting': 'Connection dropped. Trying to restore…',
+  'call.err.noMediaStream': 'The device returned no media stream.',
+  'call.err.stopShareFirst': 'Stop screen sharing first, then change the camera.',
+  'call.err.cameraUnavailable': 'Camera access is unavailable in the current WebView.',
+  'call.err.noCameraStream': 'The camera returned no video stream.',
+  'call.err.shareOnlyInCall': 'Screen sharing is available during an active call.',
+  'call.err.captureUnavailable': 'Screen capture is unavailable in this WebView2 version.',
+  'call.err.videoChannelNotReady': 'The video channel is not ready yet. Try again in a few seconds.',
+  'call.err.noScreenStream': 'Could not get the screen video stream.',
+  'call.err.noSystemAudio': 'Could not prepare system audio for transmission.',
+  'call.err.windowsNoAudio': 'Windows did not provide audio for the selected source. In the share dialog enable "Share system audio" or pick the entire screen.',
+  'call.err.badOffer': 'Received an invalid SDP offer.',
+  'call.err.badAnswer': 'Received an invalid SDP answer.',
+  'call.err.autoplayBlocked': 'The browser blocked audio playback.',
+  'call.err.noAnswer': 'The contact did not answer. The call was cancelled.',
+  'call.err.iceSend': 'Could not send an ICE candidate: {detail}',
+  'call.err.iceRestart': 'Could not restart ICE: {detail}',
+  'call.err.micSwitch': 'Microphone disconnected. Could not switch to the default device: {detail}',
+  'call.err.cameraSwitch': 'Camera disconnected. Could not switch to the default device: {detail}',
+  'call.err.signalSubscribe': 'Could not subscribe to call events: {detail}',
   'callChat.aria': 'Chat with {name} during the call',
   'callChat.title': 'Chat · {name}',
   'callChat.callContinues': 'Call continues',
@@ -816,6 +862,35 @@ const EN_BACKEND_ERRORS: Record<string, string> = {
   'Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).': 'The file is too large for inline preview (20 MiB limit).',
   'У вас нет доступа к этой переписке.': 'You do not have access to this conversation.',
   'Центр обновлений пока не настроен администратором. Проверьте обновления позже.': 'The update center has not been configured by the administrator yet. Please check again later.',
+  'Манифест обновлений должен быть доступен по HTTPS.': 'The update manifest must be served over HTTPS.',
+  'Не удалось загрузить манифест обновлений.': 'Could not download the update manifest.',
+  'Не удалось прочитать манифест обновлений.': 'Could not read the update manifest.',
+  'Некорректный JSON манифеста обновления.': 'The update manifest is not valid JSON.',
+  'Некорректный публичный ключ обновлений.': 'The update public key is invalid.',
+  'Некорректная подпись манифеста обновлений.': 'The update manifest signature is invalid.',
+  'Некорректный формат ключа или подписи обновлений.': 'The update key or signature format is invalid.',
+  'Подпись манифеста обновлений недействительна.': 'The update manifest signature is not valid.',
+  'Некорректная версия обновления.': 'The update version is invalid.',
+  'Установлена актуальная версия.': 'You already have the latest version.',
+  'Установщик должен быть доступен по HTTPS.': 'The installer must be served over HTTPS.',
+  'Не удалось скачать установщик обновления.': 'Could not download the update installer.',
+  'Не удалось прочитать установщик обновления.': 'Could not read the update installer.',
+  'SHA-256 скачанного установщика не совпадает с подписанным манифестом.': 'The downloaded installer SHA-256 does not match the signed manifest.',
+  'Не удалось определить каталог данных приложения.': 'Could not resolve the application data directory.',
+  'Не удалось создать каталог обновлений.': 'Could not create the updates directory.',
+  'Не удалось сохранить установщик обновления.': 'Could not save the update installer.',
+  'Установщик обновления не найден.': 'The update installer was not found.',
+  'Каталог обновлений не найден.': 'The updates directory was not found.',
+  'Можно запустить только скачанный установщик OpenCord из каталога обновлений.': 'Only a downloaded OpenCord installer from the updates directory can be launched.',
+  'Не удалось запустить установщик обновления.': 'Could not launch the update installer.',
+  'Сервер OpenCord временно недоступен. Попробуйте позже.': 'The OpenCord server is temporarily unavailable. Please try again later.',
+  'Запрошенные данные не найдены на сервере OpenCord.': 'The requested data was not found on the OpenCord server.',
+  'Сервер отклонил запрос. Проверьте данные и повторите.': 'The server rejected the request. Check the data and try again.',
+  'Конфликт состояния на сервере. Обновите экран и повторите.': 'State conflict on the server. Refresh the screen and try again.',
+  'Файл слишком большой для сервера.': 'The file is too large for the server.',
+  'Слишком много запросов. Попробуйте чуть позже.': 'Too many requests. Try again a little later.',
+  'Обновление не найдено на сервере обновлений. Попробуйте позже.': 'The update was not found on the update server. Please try again later.',
+  'Сервер обновлений временно недоступен. Попробуйте позже.': 'The update server is temporarily unavailable. Please try again later.',
   'Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.': 'Your contact has not registered an E2EE device in the updated OpenCord yet. Ask them to sign in with the new client version and try again.',
   'У собеседника ещё нет активного E2EE-устройства с ключами. Код безопасности станет доступен после его входа в обновлённый клиент.': 'Your contact has no active E2EE device with keys yet. The safety number will become available after they sign in with the updated client.',
 };
@@ -827,5 +902,56 @@ export function localizeError(raw: string): string {
   if (http) return `OpenCord server returned HTTP ${http[1]}.`;
   const server = raw.match(/^Сервер вернул ошибку: HTTP (.+)$/);
   if (server) return `Server returned HTTP ${server[1]}.`;
+  const updateServer = raw.match(/^Сервер обновлений вернул HTTP (.+)\.$/);
+  if (updateServer) return `The update server returned HTTP ${updateServer[1]}.`;
+  const genericCode = raw.match(/^Сервер OpenCord отклонил запрос \(код (.+)\)\.$/);
+  if (genericCode) return `The OpenCord server rejected the request (code ${genericCode[1]}).`;
   return raw;
+}
+
+/**
+ * Call/WebRTC status and error strings are produced in Russian by useVoiceCall
+ * (and persisted in the call state). They are mapped to typed keys and rendered
+ * through t(), so switching the UI language also updates an already shown error.
+ */
+const CALL_ERROR_KEYS: Array<[RegExp, MessageKey]> = [
+  [/^Диалог ещё не готов\.$/, 'call.err.conversationNotReady'],
+  [/^WebRTC или доступ к устройствам недоступен в текущем WebView\.$/, 'call.err.webrtcUnavailable'],
+  [/^Не удалось восстановить соединение\. Проверьте сеть; возможно, потребуется TURN-сервер\.$/, 'call.err.connectionLost'],
+  [/^Связь прервалась\. Пытаемся восстановить…$/, 'call.err.reconnecting'],
+  [/^Восстанавливаем соединение… \((\d+)\/2\)$/, 'call.err.reconnecting'],
+  [/^Устройство не вернуло медиапоток\.$/, 'call.err.noMediaStream'],
+  [/^Сначала остановите демонстрацию экрана, затем смените камеру\.$/, 'call.err.stopShareFirst'],
+  [/^Доступ к камере недоступен в текущем WebView\.$/, 'call.err.cameraUnavailable'],
+  [/^Камера не вернула видеопоток\.$/, 'call.err.noCameraStream'],
+  [/^Демонстрация экрана доступна во время активного звонка\.$/, 'call.err.shareOnlyInCall'],
+  [/^Захват экрана недоступен в текущей версии WebView2\.$/, 'call.err.captureUnavailable'],
+  [/^Видеоканал ещё не готов\. Попробуйте через несколько секунд\.$/, 'call.err.videoChannelNotReady'],
+  [/^Не удалось получить видеопоток экрана\.$/, 'call.err.noScreenStream'],
+  [/^Не удалось подготовить системный звук для передачи\.$/, 'call.err.noSystemAudio'],
+  [/^Windows не предоставила звук для выбранного источника\..+$/, 'call.err.windowsNoAudio'],
+  [/^Получено некорректное SDP-предложение\.$/, 'call.err.badOffer'],
+  [/^Получен некорректный SDP-ответ\.$/, 'call.err.badAnswer'],
+  [/^Браузер заблокировал воспроизведение звука\.$/, 'call.err.autoplayBlocked'],
+  [/^Собеседник не ответил\. Вызов отменён\.$/, 'call.err.noAnswer'],
+  [/^Не удалось передать ICE-кандидат: (.*)$/, 'call.err.iceSend'],
+  [/^Не удалось перезапустить ICE: (.*)$/, 'call.err.iceRestart'],
+  [/^Микрофон отключён\. Не удалось переключиться на устройство по умолчанию: (.*)$/, 'call.err.micSwitch'],
+  [/^Камера отключена\. Не удалось переключиться на устройство по умолчанию: (.*)$/, 'call.err.cameraSwitch'],
+  [/^Не удалось подписаться на события звонков: (.*)$/, 'call.err.signalSubscribe'],
+];
+
+export function localizeCallError(raw: string): string {
+  if (!raw) return raw;
+  for (const [pattern, key] of CALL_ERROR_KEYS) {
+    const match = raw.match(pattern);
+    if (match) {
+      if (key === 'call.err.reconnecting' && match[1]) {
+        // Progress text carries the attempt counter; only translate the prefix.
+        return currentLocale === 'en' ? `Restoring connection… (${match[1]}/2)` : raw;
+      }
+      return t(key, match[1] !== undefined ? { detail: match[1] } : undefined);
+    }
+  }
+  return localizeError(raw);
 }
