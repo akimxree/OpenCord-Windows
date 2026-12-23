@@ -626,6 +626,11 @@
 - Исправлен недочёт: при создании ответной symmetric/DR-сессии раньше сохранялись `peer_device_id = wire.d` (device_key) и пустой `peer_public_key`, из-за чего сверка с `/devices/conversation/{id}/identity` не срабатывала. Добавлен `optional_conversation_identity(app, conversation_id)`: берёт `api_base`, токен, device identity и возвращает `PeerIdentityDto` (best-effort).
 - В обеих ветках создания responder-сессии (`decrypt_message_content` symmetric, `decrypt_dr_message`) теперь `peer_device_id` = row `deviceId` из identity endpoint, `peer_public_key` = Ed25519 ключ; fallback — `wire.d`/пусто/старое значение. Благодаря этому проверка смены ключа в `get_or_create_e2ee_session` работает и для сессий, созданных ответчиком.
 - Проверки: Tauri 23 passed, `tauri build` exit 0. Сервер не менялся (13 passed), VPS-деплой не требовался.
+
+## 58. Этап 5.5s — проверка смены ключа при входящем новом конверте
+
+- В symmetric-ветке `decrypt_message_content` и DR-ветке `decrypt_dr_message` перед заменой существующей сессии новой responder-сессией добавлена проверка: если полученный из `/devices/conversation/{id}/identity` Ed25519 `public_key` не совпадает с непустым `peer_public_key` прежней сессии, конверт не расшифровывается, сессия не заменяется, `content` = placeholder («🔒 Не удалось расшифровать сообщение»). Если прежний ключ пустой (старые сессии) или identity endpoint недоступен — поведение как раньше.
+- Tauri: 23 passed, `tauri build` exit 0; сервер не менялся (13 passed). Это закрывает обход key-change detection через новый входящий handshake-конверт.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

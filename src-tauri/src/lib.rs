@@ -848,6 +848,13 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             if session.shared_key.is_empty() { session.legacy_shared_key.clone() } else { Some(session.shared_key.clone()) }
         });
         let peer_identity = optional_conversation_identity(app, conversation_id).await;
+        if let (Some(peer), Some(position)) = (&peer_identity, index) {
+            let old = &sessions[position];
+            if !old.peer_public_key.is_empty() && old.peer_public_key != peer.public_key {
+                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+                return Ok(());
+            }
+        }
         let record = E2eeSessionRecord {
             conversation_id: conversation_id.to_string(),
             peer_device_id: peer_identity.as_ref().map(|peer| peer.device_id.clone()).unwrap_or_else(|| wire.d.clone()),
@@ -922,6 +929,12 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
         let old = index.map(|position| sessions[position].clone());
         let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
         let peer_identity = optional_conversation_identity(app, conversation_id).await;
+        if let (Some(peer), Some(previous)) = (&peer_identity, &old) {
+            if !previous.peer_public_key.is_empty() && previous.peer_public_key != peer.public_key {
+                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+                return Ok(());
+            }
+        }
         let record = E2eeSessionRecord {
             conversation_id: conversation_id.to_string(),
             peer_device_id: peer_identity.as_ref().map(|peer| peer.device_id.clone()).unwrap_or_else(|| wire.d.clone()),
