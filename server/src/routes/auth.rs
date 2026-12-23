@@ -1,4 +1,6 @@
 use axum::{body::Body, extract::{Path, State}, http::{header::{AUTHORIZATION, CONTENT_TYPE}, HeaderMap, HeaderValue, StatusCode}, response::IntoResponse, Json};
+use rand::RngCore;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -229,6 +231,60 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
     sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id")
         .bind(user_id).bind(&current_hash).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !revoked.is_empty() {
+        sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    state.password_limiter.reset(&limiter_key);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn normalize_recovery_code(code: &str) -> String { code.trim().replace('-', "").to_uppercase() }
+
+fn new_recovery_code() -> String {
+    let mut bytes = [0u8; 9];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    format!("{}-{}-{}", &raw[0..4], &raw[4..8], &raw[8..12])
+}
+
+pub async fn generate_recovery_codes(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<serde_json::Value>, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let limiter_key = format!("recovery_generate:{user_id}");
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
+    let codes: Vec<String> = (0..10).map(|_| new_recovery_code()).collect();
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1").bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    for code in &codes {
+        let hash = hash_session_token(&normalize_recovery_code(code));
+        sqlx::query("INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1,$2,$3)")
+            .bind(Uuid::new_v4()).bind(user_id).bind(hash).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    Ok(Json(serde_json::json!({ "codes": codes })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoverRequest { pub username: String, pub code: String, pub new_password: String }
+
+pub async fn recover(State(state): State<AppState>, Json(input): Json<RecoverRequest>) -> Result<StatusCode, AppError> {
+    let username = input.username.trim().to_string();
+    if username.is_empty() || input.new_password.chars().count() < 12 || input.new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let limiter_key = format!("recover:{}", username.to_lowercase());
+    if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)").bind(&username).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let Some(user_id) = user_id else { return Err(AppError::BadRequest); };
+    let code_hash = hash_session_token(&normalize_recovery_code(&input.code));
+    let code_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL")
+        .bind(user_id).bind(&code_hash).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let Some(code_id) = code_id else { return Err(AppError::BadRequest); };
+    let hashed = hash_password(&input.new_password).map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE recovery_codes SET used_at=now() WHERE id=$1").bind(code_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL RETURNING id")
+        .bind(user_id).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
     if !revoked.is_empty() {
         sqlx::query("DELETE FROM presence_connections WHERE session_id = ANY($1)").bind(&revoked).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     }
