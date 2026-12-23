@@ -72,3 +72,11 @@ All endpoints below require `Authorization: Bearer <session-token>`.
 - `POST /messages/{id}/read` — mark a received message read (also sets delivered if absent).
 
 Reaction and receipt changes are published over WebSocket as `message.reaction_added`, `message.reaction_removed`, and `message.receipt_updated`. Events are delivered only to members of the message's conversation. The desktop bridge emits these on `message-action-event`.
+
+## Multi-device E2EE and real-time friends (0.2.0, deployed 24.12.2026)
+
+All endpoints below require `Authorization: Bearer <session-token>`.
+
+- `GET /devices/conversation/{id}/roster` — active E2EE devices of the conversation participants (peer devices first, own devices flagged `own`), no one-time prekeys, only for a conversation member; limit 32. Used by the client to wrap one content key per device (`OCMDE1:` envelope). Older servers answering 404/405 make the client fall back to the single-device path.
+- WebSocket event `friends.changed` — `{ "event": "friends.changed", "kind": "request|accepted|declined|cancelled|removed|blocked|unblocked", "fromUserId": "<uuid>" }`, delivered to both sides of a friendship change (the client refreshes its friends overview and shows a toast for incoming `request` events only).
+- Call signal type `screen_state` — soft `{ "sharing": true|false }` from the share owner; lets the remote controller auto-stop when the share ends. Every `remote_*` signal (including each `remote_input`/`remote_input_drop`, payload shortened to ≤512 chars) is recorded in `remote_audit_events` and visible via `GET /calls/remote-audit`.

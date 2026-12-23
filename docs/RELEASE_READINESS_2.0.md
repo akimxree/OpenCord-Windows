@@ -74,3 +74,12 @@
 - **UI-POLISH**: tsc 0, `npm run build` ok, Tauri 38 passed, server 13 passed; живая проверка WebView2 (1284×755 и 960×640, модалки, профиль-поповер, уведомления, emoji picker, context menu, клавиатура, ru/en) выполнена на 0.1.0/0.2.0 до финальной пересборки.
 
 Остающиеся блокеры 2.0.0 прежние: продуктовые решения по регистрации/контактам, независимый аудит E2EE, §15.2 (поиск/закрепление/архив/список диалогов), ручная ротация SPK/OTP, recovery-коды при регистрации, распределённый rate limit, производительность/нагрузка (Stage 9), двухклиентные/сетевые/TURN-проверки, Authenticode и проверенная установка/обновление поверх 0.1.x, деплой серверных изменений.
+
+## 8. Deployment 24.12.2026 (VPS `195.82.146.42`, `akimx.duckdns.org`)
+
+- Перед деплоем: исходники `/opt/opencord/app/server/src` сохранены в `/opt/opencord/backups/source-before-md0-20261223T221447Z-src`; rollback-тег образа `opencord-backend:pre-md0-20261223T221447Z` (предыдущий `282f928334fa`); полный backup `deploy/backup.sh` → `/opt/opencord/backups/20261223T221448Z` (PostgreSQL dump, storage, caddy, turn_certs — контрольные суммы OK); прежние `Caddyfile`/`compose.production.yml` — в `/opt/opencord/backups/*.before-md0-*`.
+- Новых миграций нет (серверные изменения — только код: roster `GET /devices/conversation/{id}/roster`, `friends.changed` по WS, аудит `remote_*` включая `remote_input`, сигнал `screen_state`); на VPS миграции до `20270102000000` уже применены — dry-run не требовался.
+- Образ пересобран на VPS (`docker compose build backend`), задеплоен `opencord-backend:latest` = `b1b2add1adbe`; `opencord-backend-1` healthy, `/health/ready` → 200 `{"status":"ready","database":"connected"}`, лог старта без ошибок; `GET /devices/conversation/{id}/roster` без токена → 401.
+- Канал обновлений: `/opt/opencord/data/updates` (NSIS 0.2.0 + подписанный `manifest.json`) смонтирован в Caddy как `/srv/updates:ro`, маршрут `/updates/*`; `https://akimx.duckdns.org/updates/manifest.json` → 200 (JSON, подпись проверена публичным ключом), установщик → 200 (2 901 016 Б, SHA-256 совпадает).
+- Откат: `docker compose ... up -d backend` после `docker tag opencord-backend:pre-md0-20261223T221447Z opencord-backend:latest` + откат исходников из backup; для `/updates/` — вернуть прежние `Caddyfile`/`compose` из backup и пересоздать Caddy.
+- Не проверялось живьём: установка 0.1.0 → 0.2.0 поверх существующей версии, вход/WS-события друзей с двух аккаунтов, E2EE multi-device на двух устройствах, remote control e2e; Authenticode отсутствует. **NO-GO для 2.0.0 сохраняется.**
