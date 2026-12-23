@@ -473,6 +473,13 @@ async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: Stri
     Ok(SafetyNumberResult { code, peer_user_id: peer.user_id, peer_device_id: peer.device_id, peer_public_key: peer.public_key })
 }
 
+#[tauri::command]
+async fn e2ee_reset_session(app: tauri::AppHandle, conversation_id: String) -> Result<(), String> {
+    let mut sessions = load_e2ee_sessions(&app).await?;
+    sessions.retain(|session| session.conversation_id != conversation_id);
+    save_e2ee_sessions(&app, &sessions).await
+}
+
 fn decode_any_key(value: &str) -> Result<Vec<u8>, String> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ безопасности.".to_string())
@@ -1504,7 +1511,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

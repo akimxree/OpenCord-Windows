@@ -308,3 +308,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] root_ratchet/DH-step ещё не интегрированы в сессии/конверты (нет ratchet header dh public key)
 - [x] Stage 5.5k: key-change detection в Tauri — `peer_public_key` в `E2eeSessionRecord`; при существующей сессии Ed25519 identity key сверяется через `/devices/conversation/{id}/identity`, изменение → fail-closed «Ключ безопасности собеседника изменился…»; пустое поле дозаполняется; responder-сессия заполняет при следующей отправке
 - [ ] Нет UI-предупреждения о смене ключа и кнопки сброса сессии/повторной сверки; multi-device по-прежнему не поддержан
+- [x] Stage 5.5l: `e2ee_reset_session(conversation_id)` (удаляет запись сессии из шифрованного `e2ee-sessions.json`) + кнопка «Сбросить E2EE-сессию» в модалке safety number с confirm/alert; ключи `safety.reset*` ru/en; следующий `messages_send` заново получит peer bundle и создаст сессию

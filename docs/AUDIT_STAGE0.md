@@ -580,6 +580,12 @@
 - `E2eeSessionRecord.peer_public_key` (serde default); при создании инициаторной сессии заполняется `bundle.public_key`; в responder-сессии пусто до первой отправки.
 - `get_or_create_e2ee_session`: для существующей сессии запрашивает `/devices/conversation/{id}/identity` (без OTP); если `peer.device_id == session.peer_device_id`: пустой `peer_public_key` дозаполняется и сохраняется, а несовпадение ключа → ошибка «Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.» (fail-closed, сообщение не отправляется).
 - `conversation_safety_number` использует общий `fetch_conversation_identity`. Ограничения: нет UI-диалога смены ключа/кнопки сброса сессии; при другом device id проверка пропускается (multi-device не поддержан). Tauri: 17 passed, `tauri build` exit 0; сервер не менялся (13 passed).
+
+## 51. Этап 5.5l — сброс E2EE-сессии из UI
+
+- Tauri-команда `e2ee_reset_session(app, conversation_id)` удаляет запись переписки из зашифрованного `e2ee-sessions.json` и сохраняет остальные сессии; зарегистрирована в `generate_handler!`.
+- UI: в модалке safety number кнопка «Сбросить E2EE-сессию / Reset E2EE session» → `window.confirm` с предупреждением, что старые E2EE-сообщения могут стать нечитаемыми и следующий отправитель заново получит ключи; после успеха alert. Ключи `safety.reset`, `safety.resetConfirm`, `safety.resetDone` (ru/en).
+- Это ручной путь восстановления после ошибки смены ключа (`2e3c79c`): после сброса следующий `messages_send` вызовет `get_or_create_e2ee_session` и создаст новую сессию. Tauri: 17 passed, `tsc --noEmit` 0 ошибок, release пересобран; сервер не менялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
