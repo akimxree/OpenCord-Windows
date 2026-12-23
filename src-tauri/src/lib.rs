@@ -548,36 +548,53 @@ fn verify_update_manifest(current_version: String, manifest_json: String, public
 }
 
 #[derive(Default)]
-struct RemoteInputManager(std::sync::Mutex<Option<remote_control::RemoteControlSession>>);
+struct RemoteInputManager {
+    session: std::sync::Mutex<Option<remote_control::RemoteControlSession>>,
+    rate: std::sync::Mutex<(Option<std::time::Instant>, u32)>,
+}
+
+fn remote_input_rate_allows(state: &RemoteInputManager) -> bool {
+    let Ok(mut rate) = state.rate.lock() else { return false; };
+    const LIMIT_PER_SECOND: u32 = 400;
+    let now = std::time::Instant::now();
+    match rate.0 {
+        Some(started) if now.duration_since(started) < std::time::Duration::from_secs(1) => {
+            if rate.1 >= LIMIT_PER_SECOND { return false; }
+            rate.1 += 1;
+            true
+        }
+        _ => { rate.0 = Some(now); rate.1 = 1; true }
+    }
+}
 
 #[tauri::command]
 fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions) -> Result<(), String> {
     let session = remote_control::RemoteControlSession::request(&id, &requester_id, permissions)?;
-    *state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())? = Some(session);
+    *state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())? = Some(session);
     Ok(())
 }
 
 #[tauri::command]
 fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.grant(permissions)
 }
 
 #[tauri::command]
 fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.deny()
 }
 
 #[tauri::command]
 fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?.stop()
 }
 
 #[tauri::command]
 fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     if let Some(session) = guard.as_mut() { session.on_call_or_screen_ended(); }
     *guard = None;
     Ok(())
@@ -585,9 +602,12 @@ fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>) -> Resul
 
 #[tauri::command]
 fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, action: remote_control::RemoteInputAction) -> Result<(), String> {
-    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let mut guard = state.session.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
     let session = guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?;
     session.authorize_input(seq, action.area())?;
+    // Sequence is consumed even if the event is dropped to keep the controller
+    // and owner in sync under a flood.
+    if !remote_input_rate_allows(&state) { return Ok(()); }
     remote_control::execute_input_action(&action)
 }
 

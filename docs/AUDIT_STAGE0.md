@@ -752,6 +752,12 @@
 - UI-ввод: при `active-controller` над call-stage появляется `.remote-input-surface` (z-index 7, фокус по pointerDown): pointermove/pointerdown/pointerup → `remote_input {seq, action mouseMove|mouseButton}` с нормализацией координат в 0..65535; wheel → `mouseWheel` ±120; keydown/keyup → `key {vk,up}` через `keyToVk` (основные буквы/цифры/F1–F12/модификаторы/навигация/пунктуация). `remote_input_execute` на владельце проверяет active/permission/sequence и вызывает Windows SendInput; отказ логируется `input_ignored`.
 - Проверки: Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed). Живой ввод не проверялся по решению пользователя.
 - Ограничения: нет rate limit `remote_input` (сервер/Tauri), координаты относятся ко всему call-stage, а не только к видео/экрану; actions для view/files не реализованы (permissions есть); keyToVk не покрывает весь VK-набор; защита команд — TLS/аутентифицированный WS + локальная sequence, без E2E-подписи; owner-индикатор активного управления локальный; сервер не журналирует сеанс.
+
+## 77. Stage 6.7 — rate limit удалённого ввода в Tauri
+
+- `RemoteInputManager` превращён в структуру `{session: Mutex<Option<RemoteControlSession>>, rate: Mutex<(Option<Instant>, u32)>}`; `remote_input_rate_allows(&state)` — 400 событий за 1 секунду.
+- `remote_input_execute`: active/permission/sequence проверяются через `authorize_input` (seq расходуется), затем при превышении лимита возвращается `Ok(())` без SendInput (событие тихо отбрасывается, чтобы не рассинхронизировать sequence); при разрешённом лимите вызывается `execute_input_action`.
+- Tauri 33 passed, `tauri build` exit 0; сервер не менялся (13 passed). Серверный rate limit remote_input и обратная связь контроллеру о дропах не реализованы; живой ввод не проверялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
