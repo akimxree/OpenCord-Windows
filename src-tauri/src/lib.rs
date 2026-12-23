@@ -8,6 +8,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 mod storage;
 mod e2ee;
+mod updates;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
@@ -493,6 +494,13 @@ async fn e2ee_session_protocol(app: &tauri::AppHandle, conversation_id: &str) ->
         _ => "none",
     };
     Ok(protocol.to_string())
+}
+
+#[tauri::command]
+fn verify_update_manifest(current_version: String, manifest_json: String, public_key_base64: String) -> Result<updates::UpdateCheck, String> {
+    let manifest: updates::UpdateManifest = serde_json::from_str(&manifest_json)
+        .map_err(|_| "Некорректный JSON манифеста обновления.".to_string())?;
+    updates::verify_and_check(&current_version, &manifest, &public_key_base64)
 }
 
 #[tauri::command]
@@ -1827,7 +1835,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

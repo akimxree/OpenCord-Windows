@@ -652,6 +652,13 @@
 - Tauri: `e2ee_session_status(app, conversation_id) -> E2eeSessionStatus { protocol }` (и helper `e2ee_session_protocol`): `double-ratchet` при наличии `double_ratchet` snapshot, иначе `symmetric-ratchet`, иначе `legacy-static`, иначе `none`; команда зарегистрирована.
 - React: `safetyProtocol` state, после `conversation_safety_number` вызывается `e2ee_session_status`; в модалке safety number показывается строка «Протокол сессии: …» с переводами `safety.protocol`, `safety.protocol.double-ratchet`, `symmetric-ratchet`, `legacy-static`, `none`.
 - Проверки: Tauri 24 passed, `npx tsc --noEmit` 0 ошибок, `tauri build` exit 0; сервер не менялся (13 passed).
+
+## 62. Stage 8.1 — ядро проверки подписанного манифеста обновлений
+
+- `src-tauri/src/updates.rs`: `UpdateManifest {version, notes, url, sha256, pub_date, signature}` (camelCase serde), `manifest_signing_payload` — каноническая строка `opencord-update-v1|version|sha256|url|pubDate|notes`; `verify_and_check(current_version, manifest, public_key_base64) -> UpdateCheck` проверяет base64/длины (32/64), Ed25519 подпись через `ring`, сравнивает semver-части (поддержка `v`-префикса и 1–3 компонентов), возвращает `{available,currentVersion,latestVersion,notes,url,sha256,pubDate}`. Ошибки: некорректный ключ/подпись/JSON/версия или недействительная подпись.
+- Tauri-команда `verify_update_manifest(current_version, manifest_json, public_key_base64)` зарегистрирована в `generate_handler!`.
+- Unit-тесты (3): валидный подписанный манифест и версии 1.9.9→2.0.0 / 2.0.0 / 2.1.0; подмена notes/подписи/чужой ключ; парсер `v1.2.3`, `1.2`, `1` и ошибки мусора/4 компонентов. Tauri: **27 passed, 0 failed**; `tauri build` exit 0.
+- Ограничение Stage 8: это только проверка манифеста. Нет сетевой загрузки манифеста, Tauri updater-плагина, скачивания/установки, подписанных релизов/ключа подписи и UI-вкладки «Обновления»; реальные проверки отложены по решению пользователя.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
