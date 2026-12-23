@@ -442,6 +442,41 @@ struct PeerPrekeyBundleDto {
     one_time_prekey: Option<PeerOneTimePrekeyDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SafetyNumberResult { code: String, peer_user_id: String, peer_device_id: String, peer_public_key: String }
+
+/// Computes the 60-digit safety number for the current conversation peer.
+/// Fetches a peer bundle (consumes one OTP on the server), verifies its
+/// signature, and combines both users' Ed25519 identity keys and user ids.
+#[tauri::command]
+async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: String) -> Result<SafetyNumberResult, String> {
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+    let bundle = fetch_conversation_bundle(&api_base, &token, &identity, &conversation_id).await?;
+    if !peer_prekey_verify(bundle.clone())? {
+        return Err("Подпись prekey bundle собеседника недействительна.".to_string());
+    }
+    let me_response = http_client().get(format!("{api_base}/auth/me")).bearer_auth(&token).send().await
+        .map_err(|_| "Не удалось получить свой профиль для safety number.".to_string())?;
+    if !me_response.status().is_success() { return Err(api_error(me_response.status())); }
+    let me: UserDto = me_response.json().await.map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
+    let pair = device_signing_keypair(&app).await?;
+    use ring::signature::KeyPair;
+    use base64::Engine;
+    let own_public = base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
+    let own_raw = decode_any_key(&own_public)?;
+    let peer_raw = decode_any_key(&bundle.public_key)?;
+    let code = e2ee::safety_number(&me.id, &own_raw, &bundle.user_id, &peer_raw);
+    Ok(SafetyNumberResult { code, peer_user_id: bundle.user_id, peer_device_id: bundle.device_id, peer_public_key: bundle.public_key })
+}
+
+fn decode_any_key(value: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный ключ безопасности.".to_string())
+}
+
 /// Fetches a peer device's signed X25519 prekey bundle (consumes one OTP on
 /// the server). Used by the upcoming X3DH session establishment (Stage 5.5).
 #[tauri::command]
@@ -1440,7 +1475,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -552,6 +552,11 @@
 - `src-tauri/src/e2ee.rs::safety_number(user_a, identity_a, user_b, identity_b)`: сортирует пары (user_id, identity public key), SHA-256 over `opencord-safety-v1` + данные, расширение вторым SHA-256 до 64 байт, 12 групп по 5 цифр (60-значный код), независим от порядка аргументов и меняется при смене ключа/user id.
 - Unit-тест: порядок аргументов не важен, 12 групп, только цифры/пробелы, изменение ключа или user id меняет код. Tauri: **16 passed, 0 failed**.
 - Не подключено: UI верификации, получение peer identity key без расхода OTP; сервер/DB не менялись.
+
+## 46. Этап 5.5g — safety number через Tauri-команду
+
+- `conversation_safety_number(conversation_id)` получает bundle собеседника через `/devices/conversation/{id}/bundle` (расходует один OTP), проверяет подпись `peer_prekey_verify`, берёт свой профиль из `/auth/me`, публичный Ed25519 identity key из `device_signing_keypair` и считает `e2ee::safety_number` (60 цифр, 12 групп) от `userId`/ключей обоих. Возвращает `SafetyNumberResult {code, peerUserId, peerDeviceId, peerPublicKey}`.
+- Tauri: 16 passed, `cargo check` OK, `tauri build` exit 0. UI-экран сверки пока не добавлен; команда каждый вызов расходует OTP (для будущей оптимизации нужен endpoint без OTP).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

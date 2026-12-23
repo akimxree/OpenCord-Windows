@@ -102,6 +102,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5d: E2EE текстовых сообщений подключён в Tauri (`messages_send`/`messages_edit` шифруют, `messages_direct`/`messages_history`/WS расшифровывают; сессии в зашифрованном `e2ee-sessions.json`). Вложения/реакции/метаданные и Double Ratchet — ещё нет.
 - Stage 5.5e: симметричные directional chain ratchets в `src-tauri/src/e2ee.rs` (ядро, ещё не подключено к конвертам).
 - Stage 5.5f: `safety_number` (60-значный код ручной сверки ключей) в `src-tauri/src/e2ee.rs` (ядро, UI не подключён).
+- Stage 5.5g: Tauri-команда `conversation_safety_number` (получает peer bundle, проверяет подпись, считает 60-значный код; UI не добавлен).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

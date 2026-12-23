@@ -299,3 +299,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Цепочки ещё не интегрированы в `OCE2E1:`-конверты/сессии (сейчас статический shared key + random nonce)
 - [x] Stage 5.5f: `e2ee::safety_number(user_a, identity_a, user_b, identity_b)` — 60-значный Signal-style код (12 групп по 5 цифр) из SHA-256 двух identity-ключей и user id, независим от порядка аргументов; unit-тест (16 Tauri tests)
 - [ ] Safety number не подключён к UI/получению peer identity key (команда/экран верификации)
+- [x] Stage 5.5g: Tauri-команда `conversation_safety_number(conversation_id)` — получает и проверяет peer bundle, объединяет свой Ed25519 identity key/user id из `/auth/me` с ключом/`userId` собеседника, возвращает `{code,peerUserId,peerDeviceId,peerPublicKey}`; UI пока не показывает
+- [ ] Safety number UI и endpoint идентичности без расхода OTP — позже
