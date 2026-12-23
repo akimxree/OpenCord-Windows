@@ -78,6 +78,10 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
     let rows = sqlx::query(
         "SELECT id, username, display_name, status_preference AS status FROM users \
          WHERE id<>$1 AND (username ILIKE $2 ESCAPE '\\' OR display_name ILIKE $2 ESCAPE '\\') \
+         AND NOT EXISTS(SELECT 1 FROM friendships f \
+           WHERE f.user_low = CASE WHEN $1 < users.id THEN $1 ELSE users.id END \
+           AND f.user_high = CASE WHEN $1 < users.id THEN users.id ELSE $1 END \
+           AND f.status='blocked') \
          ORDER BY username LIMIT 20"
     ).bind(me).bind(pattern).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
     let users = rows.iter().map(map_user).collect::<Result<Vec<_>, _>>()?;

@@ -153,3 +153,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 13.6: приватность last seen (`show_last_seen`) — маскировка `lastSeenAt` в `/presence` и presence events, чекбокс в профиле.
 - Stage 15.1a: friendships backend — миграция `friendships`, API поиска/запросов/принятия/отклонения/отмены/удаления/блокировки и списка друзей, Tauri-команды `friends_*` (UI ещё нет).
 - Stage 15.1b: UI друзей — модалка с поиском, запросами и списком друзей (действия через `friends_*`).
+- Stage 15.1c: блокировка enforced на сервере (send/attachments/call signals) и исключает из поиска; unblock пока нет.

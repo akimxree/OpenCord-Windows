@@ -244,6 +244,13 @@ pub async fn send(
     )
     .bind(input.conversation_id).bind(user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if !is_member { return Err(AppError::Unauthorized); }
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
+         ON f.user_low = CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
+         AND f.user_high = CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
+         WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='blocked')"
+    ).bind(user_id).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if blocked { return Err(AppError::BadRequest); }
 
     // Idempotent retry: the same client-generated UUID must return the already
     // stored message instead of inserting a duplicate.

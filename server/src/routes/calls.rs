@@ -50,6 +50,11 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     .bind(input.conversation_id).bind(sender_id).bind(input.target_user_id)
     .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "call membership check failed"); AppError::Internal })?;
     if !valid { return Err(AppError::Unauthorized); }
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM friendships WHERE status='blocked' \
+         AND ((user_low=$1 AND user_high=$2) OR (user_low=$2 AND user_high=$1)))"
+    ).bind(sender_id).bind(input.target_user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if blocked { return Err(AppError::BadRequest); }
 
     let _ = state.call_events.send(CallEvent {
         recipient_id: input.target_user_id,

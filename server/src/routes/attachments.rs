@@ -143,6 +143,13 @@ pub async fn upload(
     if !is_member {
         return Err(AppError::NotFound);
     }
+    let blocked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
+         ON f.user_low = CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
+         AND f.user_high = CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
+         WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='blocked')"
+    ).bind(user_id).bind(query.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if blocked { return Err(AppError::BadRequest); }
 
     if let Some(length) = headers.get(CONTENT_LENGTH) {
         let length = length.to_str().ok().and_then(|value| value.parse::<u64>().ok());

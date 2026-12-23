@@ -859,3 +859,10 @@
 - Модалка `.av-settings`: поле поиска + «Найти»; результаты с «Добавить в друзья»; секции «Входящие запросы» (Принять/Отклонить), «Исходящие запросы» (Отменить/Заблокировать), «Мои друзья» (Удалить/Заблокировать); loading/error/empty-тексты. Ключи `friends.*` ru/en и CSS `.friends-search/.friends-list/.friend-row`.
 - Проверки: `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), Tauri 33 passed. Live не проверялось.
 - Ограничения: блокировка только статус friendships и не влияет на сообщения/звонки/поиск; нет unblock, заявок в реальном времени (обновление после действия/открытия), rate limit на friend-запросы; дружба не гейтит переписку.
+
+## 89. Stage 15.1c — применение блокировки
+
+- Сервер: `messages::send` после проверки membership проверяет, есть ли между отправителем и любым другим участником беседы `friendships.status='blocked'` → `AppError::BadRequest`; `attachments::upload` делает аналогичную проверку до приёма файла; `calls::signal` после membership-valid проверяет blocked-пару sender/target → BadRequest; `friends::search` исключает пользователей, с которыми есть blocked-запись (в любую сторону).
+- Остальные участники/статусы не затронуты; миграций/UI изменений нет. Сервер 13 passed, Tauri 33 passed.
+- VPS: бэкап `/opt/opencord/backups/20261223T170557Z`, тег `opencord-backend:pre-blockenforce-20261223`, образ `sha256:4f3d3db66561…` healthy, `/health/ready` ready.
+- Ограничения: нет unblock API/UI; блокировка не мешает уже начатому звонку завершиться (end тоже отклоняется как blocked — выход по локальному таймауту), нет уведомления отправителю о причине; live не проверялось.
