@@ -6,6 +6,7 @@ use uuid::Uuid;
 use crate::{error::AppError, routes::messages::authenticated_user, state::AppState};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FriendUserDto {
     pub id: Uuid,
     pub username: String,
@@ -52,13 +53,13 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resu
     let incoming_sql = format!(
         "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
-         WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by<>$1\
+         WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by<>$1 \
          ORDER BY f.updated_at DESC"
     );
     let outgoing_sql = format!(
         "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
-         WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by=$1\
+         WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by=$1 \
          ORDER BY f.updated_at DESC"
     );
     let blocked_sql = format!(

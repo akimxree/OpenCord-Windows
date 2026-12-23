@@ -12,8 +12,10 @@ const SESSION_DAYS: i64 = 30;
 #[derive(Deserialize)]
 pub struct LoginRequest { pub username: String, pub password: String }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UserDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String, pub show_bio: bool, pub show_avatar: bool, pub show_banner: bool, pub show_last_seen: bool }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PublicProfileDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String }
 #[derive(Serialize)]
 pub struct LoginResponse { pub token: String, pub expires_at: String, pub user: UserDto }
