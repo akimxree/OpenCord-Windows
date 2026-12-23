@@ -10,7 +10,9 @@
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "loadtest": "node scripts/loadtest.mjs",
-    "icons": "python scripts/generate_icons.py"
+    "icons": "python scripts/generate_icons.py",
+    "update-keygen": "node scripts/generate_update_key.mjs",
+    "update-sign": "node scripts/sign_update_manifest.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

@@ -700,6 +700,13 @@
 - Tauri-команда `quit_for_update(app)` → `app.exit(0)`; зарегистрирована в `generate_handler!`.
 - React `launchUpdate`: после `invoke('launch_update_installer')` показывает alert и затем вызывает `await invoke('quit_for_update')` — приложение закрывается перед установкой. Ключ `updates.installerStarted` обновлён текстом о закрытии приложения.
 - Tauri 27 passed, `tsc --noEmit` 0, `tauri build` exit 0. Автозапуск установки/Tauri updater plugin по-прежнему не реализованы; реальная установка не проверялась.
+
+## 69. Stage 8.6 — workflow генерации ключа и подписи манифеста
+
+- `scripts/generate_update_key.mjs <private-key.pem>`: `generateKeyPairSync('ed25519')`, приватный ключ PKCS#8 PEM записывается в указанный путь (вне репозитория; напоминание идёт в stderr), печатает JSON `{privateKeyPath, publicKeyBase64}` (publicKeyBase64 = raw 32-байтный ключ из SPKI DER).
+- `scripts/sign_update_manifest.mjs <private-key.pem> <out.json> <version> <url> <sha256> [notes] [pubDate]`: проверяет Ed25519 PEM и sha256 (64 hex), строит canonical payload `opencord-update-v1|version|sha256|url|pubDate|notes` (идентично `updates.rs`), подписывает `crypto.sign(null, ...)`, пишет JSON `{version,notes,url,sha256,pubDate,signature}`.
+- package.json: `update-keygen`, `update-sign`. Проверка workflow выполнена локально во временном каталоге: сгенерирован ключ, подписан манифест, независимая Node-проверка SPKI/Ed25519 вернула `signature valid: true`; временный приватный ключ удалён. Tauri-сборка/сервер не менялись (27/13 passed).
+- Инструкция: приватный ключ не коммитить/не публиковать; `OPENCORD_UPDATE_PUBLIC_KEY` = `publicKeyBase64`; `OPENCORD_UPDATE_MANIFEST_URL` = HTTPS URL на подписанный JSON (или loopback для разработки). Остаётся внешняя публикация installer+manifest и настоящий релизный ключ — вне репозитория.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

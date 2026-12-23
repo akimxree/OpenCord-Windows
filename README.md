@@ -125,6 +125,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5w: запрет повторной публикации использованных OTP (`DevicePrekeys.published`).
 - Stage 5.5x: `GET /devices/prekeys/status` и автоматическая ротация 20 OTP при остатке <5 (архив старых приватных ключей до 200).
 - Stage 8.5: после запуска проверенного установщика приложение завершается (`quit_for_update`) для замены файлов.
+- Stage 8.6: `npm run update-keygen` (Ed25519 PEM вне репо) и `npm run update-sign` (подпись манифеста canonical-строкой); workflow проверен локально (Node verify=true).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
