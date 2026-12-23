@@ -772,6 +772,11 @@
 - React: `sendRemoteSignal` для `remote_*` формирует `body=JSON.stringify(payload)` и canonical `opencord-remote-v1|callId|conversationId|fromUserId|signalType|body`, получает подпись `remote_sign_signal`, отправляет через `call_signal` payload `{body,signature}`. Входящие remote_* больше не обрабатываются как raw payload: асинхронный listener проверяет подпись через `remote_verify_peer_signal`, затем парсит body; unsigned/невалидные сигналы отклоняются.
 - Покрыты request/consent/stop/input; `remote_sign_signal` не доступен без локального Tauri IPC; подпись привязана к callId/conversationId/fromUserId/signalType/body, sequence для input дополнительно проверяется Tauri state.
 - Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), VPS-деплой не требовался. Ограничения: payload не шифруется (сервер видит тело), серверного журнала/аудита и обратной связи по 429 нет; живой сценарий не проверялся.
+
+## 80. Управление сессиями — отзыв всех других устройств
+
+- `AudioVideoSettings`: `revokeAllOtherDevices()` после `window.confirm` отбирает `deviceList` с `!current && !revokedAt`, последовательно вызывает `invoke('device_revoke', {deviceId})`, выводит ошибку при сбое и перезагружает список `loadDevices()`. Кнопка «Отозвать другие устройства» рядом с очисткой локальных данных, disabled если других активных устройств нет; ключи `settings.revokeOthers`, `settings.revokeOthersConfirm`, `settings.noOtherDevices` ru/en.
+- Использует существующий серверный DELETE /devices/{id} (отзыв сессий/presence), миграций/сервера не требуется. Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. Live-сценарий не проверялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
