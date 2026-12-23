@@ -639,6 +639,13 @@
 - Ограничения: файл целиком в памяти при загрузке/скачивании/предпросмотре (до ~100 MiB; E2EE-лимит `MAX_FILE_SIZE - 64`), потоковая загрузка файла заменена; стартовая серверная строка `📎 filename` временно plaintext до E2EE-edit; оригинальные имя/MIME/размер и метаданные сообщений видны серверу; вредоносный клиент может прислать произвольные байты с заголовком encrypted; preview limit 20 MiB для ciphertext проверяется до расшифровки; живой сценарий не проверялся. UI: `composer.footnotePrivate` → «ТЕКСТ И ВЛОЖЕНИЯ E2EE · МЕТАДАННЫЕ ВИДНЫ», `chat.privateConnectionHint` описывает шифрование текста/вложений и видимость метаданных.
 - Проверки: сервер 13 passed; Tauri 23 passed; `tsc --noEmit` 0; `tauri build` exit 0. VPS: бэкап `20261223T140622Z`, тег `opencord-backend:pre-e2ee-files-20261223`, образ `sha256:9dc78b9305be…` healthy, `/health/ready` ready. Миграций нет.
 - Дополнение: unit-тест `attachment_crypto_tests::attachment_roundtrip_and_tamper_detection` проверяет roundtrip, отсутствие plaintext в ciphertext, ошибку при подмене байта/неверном ключе/коротком файле. Tauri: **24 passed, 0 failed**.
+
+## 60. Этап 5.5u — скрытие имён и MIME E2EE-вложений
+
+- Tauri `attachments_upload`/`attachments_upload_clipboard` больше не отправляют реальные имя/MIME в `POST /attachments`: сервер получает `filename=encrypted-file`, `Content-Type: application/octet-stream`; зашифрованный blob и заголовок `x-opencord-encrypted: 1` как прежде.
+- В E2EE-маркер `OCATT1:` добавлены `filename` и `mimeType`; `E2eeAttachmentKey` (шифрованный `e2ee-attachment-keys.json`) хранит их рядом с ключом. `attachments_list(app, message_id)` после получения списка подменяет `originalFilename` и `mimeType` из локальной записи (для старых записей без полей — оставляет серверные значения).
+- Сервер теперь видит размер ciphertext, факт вложения и generic-имя/MIME; реальные имя/тип доступны только клиентам, расшифровавшим E2EE-сообщение. Проверки: Tauri 24 passed, `tsc` не менялся, `tauri build` exit 0; сервер не менялся (13 passed).
+- Ограничения: стартовая plaintext-строка сообщения `📎 encrypted-file` сохраняется сервером до E2EE-edit; размер файла и метаданные переписки plaintext; живой двусторонний сценарий не проверялся; legacy-вложения не затронуты.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

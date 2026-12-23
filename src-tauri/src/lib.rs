@@ -1237,11 +1237,12 @@ const ATTACH_FILE_AAD: &[u8] = b"opencord-file-v1";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct E2eeAttachmentKey { attachment_id: String, key: String }
+struct E2eeAttachmentKey { attachment_id: String, key: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String }
+// extra metadata fields are filled by the E2EE marker below
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AttachmentMarker { text: String, key: String, attachment_id: String }
+struct AttachmentMarker { text: String, key: String, attachment_id: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String }
 
 async fn load_attachment_keys(app: &tauri::AppHandle) -> Result<Vec<E2eeAttachmentKey>, String> {
     Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app, "e2ee-attachment-keys.json").await?.unwrap_or_default())
@@ -1255,11 +1256,11 @@ async fn lookup_attachment_key(app: &tauri::AppHandle, attachment_id: &str) -> R
     }
 }
 
-async fn store_attachment_key(app: &tauri::AppHandle, attachment_id: &str, key: &[u8; 32]) -> Result<(), String> {
+async fn store_attachment_key(app: &tauri::AppHandle, attachment_id: &str, key: &[u8; 32], filename: &str, mime_type: &str) -> Result<(), String> {
     use base64::Engine;
     let mut keys = load_attachment_keys(app).await?;
     keys.retain(|item| item.attachment_id != attachment_id);
-    keys.push(E2eeAttachmentKey { attachment_id: attachment_id.to_string(), key: base64::engine::general_purpose::STANDARD.encode(key) });
+    keys.push(E2eeAttachmentKey { attachment_id: attachment_id.to_string(), key: base64::engine::general_purpose::STANDARD.encode(key), filename: filename.to_string(), mime_type: mime_type.to_string() });
     storage::save_json(app, "e2ee-attachment-keys.json", &keys).await
 }
 
@@ -1287,16 +1288,18 @@ async fn finalize_decrypted_text(app: &tauri::AppHandle, text: String) -> String
     let Some(json) = text.strip_prefix(ATTACH_MARKER_PREFIX) else { return text; };
     let Ok(marker) = serde_json::from_str::<AttachmentMarker>(json) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
     let Ok(key) = decode_key_32(&marker.key) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
-    if store_attachment_key(app, &marker.attachment_id, &key).await.is_err() { return E2EE_DECRYPT_PLACEHOLDER.to_string(); }
+    if store_attachment_key(app, &marker.attachment_id, &key, &marker.filename, &marker.mime_type).await.is_err() { return E2EE_DECRYPT_PLACEHOLDER.to_string(); }
     marker.text
 }
 
-async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult) -> Result<AttachmentUploadResult, String> {
+async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, mime_type: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult) -> Result<AttachmentUploadResult, String> {
     use base64::Engine;
     let marker = format!("{}{}", ATTACH_MARKER_PREFIX, serde_json::json!({
         "text": format!("📎 {filename}"),
         "key": base64::engine::general_purpose::STANDARD.encode(key),
         "attachmentId": attachment_id,
+        "filename": filename,
+        "mimeType": mime_type,
     }));
     let api_base = api_base()?;
     let token = read_session_token()?;
@@ -1313,7 +1316,7 @@ async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: 
 }
 
 #[tauri::command]
-async fn attachments_list(message_id: String) -> Result<Vec<AttachmentDto>, String> {
+async fn attachments_list(app: tauri::AppHandle, message_id: String) -> Result<Vec<AttachmentDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
     let response = http_client()
@@ -1325,8 +1328,16 @@ async fn attachments_list(message_id: String) -> Result<Vec<AttachmentDto>, Stri
     if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
-    response.json().await
-        .map_err(|_| "Сервер вернул некорректный список вложений.".to_string())
+    let mut attachments: Vec<AttachmentDto> = response.json().await
+        .map_err(|_| "Сервер вернул некорректный список вложений.".to_string())?;
+    let keys = load_attachment_keys(&app).await?;
+    for attachment in &mut attachments {
+        if let Some(meta) = keys.iter().find(|item| item.attachment_id == attachment.id) {
+            if !meta.filename.is_empty() { attachment.original_filename = meta.filename.clone(); }
+            if !meta.mime_type.is_empty() { attachment.mime_type = meta.mime_type.clone(); }
+        }
+    }
+    Ok(attachments)
 }
 
 #[derive(Serialize)]
@@ -1352,9 +1363,9 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
     let plain = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
     let (encrypted, key) = encrypt_attachment_bytes(&plain)?;
-    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), filename.clone(), mime_type, encrypted, true).await?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
     let attachment_id = uploaded.attachment.id.clone();
-    finalize_encrypted_attachment(&app, &conversation_id, &filename, &attachment_id, &key, uploaded).await.map(Some)
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await.map(Some)
 }
 
 /// Uploads a streaming body through the existing authenticated attachment
@@ -1491,9 +1502,9 @@ async fn attachments_upload_clipboard(
     }
     let filename = sanitize_clipboard_filename(&filename, extension);
     let (encrypted, key) = encrypt_attachment_bytes(&bytes)?;
-    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), filename.clone(), mime_type, encrypted, true).await?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
     let attachment_id = uploaded.attachment.id.clone();
-    finalize_encrypted_attachment(&app, &conversation_id, &filename, &attachment_id, &key, uploaded).await
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await
 }
 
 #[tauri::command]
