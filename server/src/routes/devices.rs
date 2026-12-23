@@ -3,12 +3,13 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{error::AppError, state::AppState};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use ring::signature::{UnparsedPublicKey, ED25519};
 
 use super::messages::authenticated_user;
 
@@ -97,6 +98,112 @@ pub async fn revoke(
         .bind(device_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     tx.commit().await.map_err(|_| AppError::Internal)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OneTimePrekeyInput { pub key_id: i32, pub public_key: String }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrekeyPublishInput {
+    pub signed_prekey_public: String,
+    pub signed_prekey_signature: String,
+    pub one_time_prekeys: Vec<OneTimePrekeyInput>,
+}
+
+fn raw_32(value: &str) -> Option<Vec<u8>> {
+    let bytes = B64.decode(value.trim()).ok()?;
+    if bytes.len() == 32 { Some(bytes) } else { None }
+}
+
+fn raw_64(value: &str) -> Option<Vec<u8>> {
+    let bytes = B64.decode(value.trim()).ok()?;
+    if bytes.len() == 64 { Some(bytes) } else { None }
+}
+
+pub async fn publish_prekeys(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::Json(input): axum::Json<PrekeyPublishInput>,
+) -> Result<StatusCode, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    let key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let row = sqlx::query("SELECT id, public_key FROM devices WHERE user_id=$1 AND device_key=$2 AND revoked_at IS NULL")
+        .bind(user_id).bind(key).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?
+        .ok_or(AppError::BadRequest)?;
+    let device_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
+    let public_key: String = row.try_get::<Option<String>, _>("public_key").map_err(|_| AppError::Internal)?.ok_or(AppError::BadRequest)?;
+    if input.one_time_prekeys.len() > 100 { return Err(AppError::BadRequest); }
+    let identity_key = raw_32(&public_key).ok_or(AppError::BadRequest)?;
+    raw_32(&input.signed_prekey_public).ok_or(AppError::BadRequest)?;
+    let signature = raw_64(&input.signed_prekey_signature).ok_or(AppError::BadRequest)?;
+    let signed = format!("opencord-prekey-v1|{key}|{}", input.signed_prekey_public);
+    UnparsedPublicKey::new(&ED25519, &identity_key).verify(signed.as_bytes(), &signature).map_err(|_| AppError::BadRequest)?;
+    let mut seen = std::collections::HashSet::new();
+    for otp in &input.one_time_prekeys {
+        if !seen.insert(otp.key_id) || raw_32(&otp.public_key).is_none() { return Err(AppError::BadRequest); }
+    }
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE devices SET signed_prekey_public=$1, signed_prekey_signature=$2, signed_prekey_created_at=now() WHERE id=$3")
+        .bind(&input.signed_prekey_public).bind(&input.signed_prekey_signature).bind(device_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("DELETE FROM device_one_time_prekeys WHERE device_id=$1").bind(device_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    for otp in &input.one_time_prekeys {
+        sqlx::query("INSERT INTO device_one_time_prekeys (device_id, key_id, public_key) VALUES ($1,$2,$3)")
+            .bind(device_id).bind(otp.key_id).bind(&otp.public_key).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    }
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrekeyBundleDto {
+    pub device_id: Uuid,
+    pub user_id: Uuid,
+    pub public_key: String,
+    pub signed_prekey_public: String,
+    pub signed_prekey_signature: String,
+    pub signed_prekey_created_at: Option<DateTime<Utc>>,
+    pub one_time_prekey: Option<OneTimePrekeyOutput>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OneTimePrekeyOutput { pub key_id: i32, pub public_key: String }
+
+pub async fn prekey_bundle(
+    State(state): State<AppState>,
+    Path(device_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<axum::Json<PrekeyBundleDto>, AppError> {
+    let requester_id = authenticated_user(&state, &headers).await?;
+    let row = sqlx::query(
+        "SELECT d.user_id, d.public_key, d.signed_prekey_public, d.signed_prekey_signature, d.signed_prekey_created_at \
+         FROM devices d WHERE d.id=$1 AND d.revoked_at IS NULL AND EXISTS ( \
+           SELECT 1 FROM conversation_members a JOIN conversation_members b ON a.conversation_id=b.conversation_id \
+           WHERE a.user_id=$2 AND b.user_id=d.user_id)"
+    ).bind(device_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
+    let owner_id: Uuid = row.try_get("user_id").map_err(|_| AppError::Internal)?;
+    let public_key: Option<String> = row.try_get("public_key").map_err(|_| AppError::Internal)?;
+    let signed_public: Option<String> = row.try_get("signed_prekey_public").map_err(|_| AppError::Internal)?;
+    let signed_signature: Option<String> = row.try_get("signed_prekey_signature").map_err(|_| AppError::Internal)?;
+    let created_at: Option<DateTime<Utc>> = row.try_get("signed_prekey_created_at").map_err(|_| AppError::Internal)?;
+    let (Some(public_key), Some(signed_prekey_public), Some(signed_prekey_signature)) = (public_key, signed_public, signed_signature) else { return Err(AppError::NotFound); };
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let otp = sqlx::query(
+        "UPDATE device_one_time_prekeys SET used_at=now() WHERE device_id=$1 AND used_at IS NULL AND key_id=( \
+           SELECT key_id FROM device_one_time_prekeys WHERE device_id=$1 AND used_at IS NULL ORDER BY key_id LIMIT 1 \
+         ) RETURNING key_id, public_key"
+    ).bind(device_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let one_time_prekey = match otp {
+        Some(otp) => Some(OneTimePrekeyOutput { key_id: otp.try_get("key_id").map_err(|_| AppError::Internal)?, public_key: otp.try_get("public_key").map_err(|_| AppError::Internal)? }),
+        None => None,
+    };
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    Ok(axum::Json(PrekeyBundleDto {
+        device_id, user_id: owner_id, public_key, signed_prekey_public, signed_prekey_signature, signed_prekey_created_at: created_at, one_time_prekey,
+    }))
 }
 
 #[cfg(test)]

@@ -95,6 +95,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/RELEASE_READINESS_2.0.md](docs/RELEASE_READINESS_2.0.md) — оценка готовности к 2.0 по §24 ТЗ: **NO-GO**, перечень блокеров и условий для GO.
 - [docs/STAGE9_LOADTEST_BASELINE.md](docs/STAGE9_LOADTEST_BASELINE.md) — Stage 9.1 health-нагрузочный smoke (`scripts/loadtest.mjs`) и baseline latency/error-rate.
 - [docs/NEXT_STAGE_5.4_PLAN.md](docs/NEXT_STAGE_5.4_PLAN.md) — детальный план подписанных prekey bundles для E2EE (следующий шаг).
+- [docs/PACKAGE-2.0-STAGE5.4.md](docs/PACKAGE-2.0-STAGE5.4.md) — реализованная инфраструктура подписанных X25519 prekey bundles и OTP на сервере/Tauri.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

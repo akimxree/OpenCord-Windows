@@ -999,6 +999,7 @@ dependencies = [
  "http-body-util",
  "mime",
  "rand 0.8.8",
+ "ring",
  "rpassword",
  "serde",
  "serde_json",

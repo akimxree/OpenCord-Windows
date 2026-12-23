@@ -280,3 +280,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Кнопка «Очистить локальные данные» в настройках → Tauri `local_cache_clear` (история, outbox, профиль, ключ устройства; серверные данные не трогаются)
 - [x] Stage 5.4 — файловый план подписанных prekey bundles: `docs/NEXT_STAGE_5.4_PLAN.md` (миграция, Tauri X25519/Ed25519, endpoints, критерии выхода); реализация не начата
 - [x] Остаток локализации: дата последней активности устройства форматируется по выбранному языку (`Intl.DateTimeFormat('ru-RU'|'en-US')`), а не системной локали
+- [x] Stage 5.4: миграция `20261226000000_device_prekeys`, Tauri X25519 signed prekey + 20 OTP (приватные — в зашифрованном `device-prekeys.json`), Ed25519-подпись, `prekeys_publish` после login/restore; сервер `POST /devices/prekeys` (проверка подписи), `GET /devices/{id}/prekey-bundle` (одноразовая выдача OTP); тесты/сборка/выкладка
+- [ ] X3DH-согласование, Double Ratchet, шифрование сообщений/вложений, safety number (5.5–5.6) — ещё не начаты

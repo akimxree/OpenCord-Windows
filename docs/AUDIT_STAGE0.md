@@ -499,6 +499,14 @@
 ## 38. Stage 5.4 — план prekey bundles
 
 - Добавлен `docs/NEXT_STAGE_5.4_PLAN.md`: миграция `devices.signed_prekey_*` + `device_one_time_prekeys`, Tauri X25519 signed prekey с Ed25519-подписью и OTP, серверные `POST /devices/prekeys` и `GET /devices/{id}/prekey-bundle` (OTP одноразово), unit-тесты, UI-статус, критерии выхода и риски. Реализация не начата; код в этом шаге не менялся.
+
+## 39. Этап 5, пакет 5.4 — signed prekey bundles (инфраструктура X3DH)
+
+Подробности — в [PACKAGE-2.0-STAGE5.4.md](PACKAGE-2.0-STAGE5.4.md).
+
+- Миграция `20261226000000_device_prekeys` (`devices.signed_prekey_*` + `device_one_time_prekeys`); Tauri генерирует X25519 signed prekey/20 OTP (x25519-dalek), хранит приватные части в зашифрованном `device-prekeys.json`, подписывает bundle Ed25519 identity key и публикует после login/restore (`prekeys_publish`). Сервер проверяет подпись (`ring`), upsert’ит bundle, заменяет OTP; `GET /devices/{id}/prekey-bundle` отдаёт bundle собеседнику и атомарно расходует один OTP.
+- **Ещё нет** X3DH/Double Ratchet, шифрования сообщений/вложений, Tauri-получения peer bundle, safety number, ротации/пополнения OTP и автотеста подписи endpoint. Сервер по-прежнему хранит plaintext.
+- Проверки: сервер 13 passed, Tauri 8 passed; миграция dry-run на production; VPS бэкап `20261223T121627Z`, откат-образ `opencord-backend:pre-d54-20261223`; Tauri release пересобран.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

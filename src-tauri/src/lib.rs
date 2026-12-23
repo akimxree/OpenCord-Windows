@@ -114,6 +114,7 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
 
     let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    let _ = prekeys_publish_inner(&app).await;
     Ok(login.user)
 }
 
@@ -163,6 +164,7 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         .await
         .map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
     let _ = storage::save_json(&app, "user-cache.json", &user).await;
+    let _ = prekeys_publish_inner(&app).await;
     Ok(Some(user))
 }
 
@@ -298,6 +300,97 @@ async fn device_public_key(app: &tauri::AppHandle) -> Result<String, String> {
     };
     let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())?;
     Ok(base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref()))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredOneTimePrekey { key_id: i32, private_key: String, public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DevicePrekeys { signed_private: String, signed_public: String, one_time: Vec<StoredOneTimePrekey> }
+
+/// Loads or creates the Ed25519 identity keypair from the encrypted cache.
+async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
+    use ring::rand::SystemRandom;
+    use ring::signature::Ed25519KeyPair;
+    use base64::Engine;
+    let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
+    let pkcs8 = if let Some(stored) = stored {
+        base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
+    } else {
+        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "Не удалось создать ключ устройства.".to_string())?;
+        let value = DeviceSigningKey { pkcs8: base64::engine::general_purpose::STANDARD.encode(document.as_ref()) };
+        storage::save_json(app, "device-signing-key.json", &value).await?;
+        document.as_ref().to_vec()
+    };
+    Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())
+}
+
+/// Loads or generates X25519 signed prekey + 20 one-time prekeys. Private
+/// parts are stored only in the encrypted local cache.
+async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, String> {
+    use x25519_dalek::{PublicKey, StaticSecret};
+    use base64::Engine;
+    if let Some(stored) = storage::load_json::<DevicePrekeys>(app, "device-prekeys.json").await? {
+        if !stored.signed_private.is_empty() { return Ok(stored); }
+    }
+    let rng = ring::rand::SystemRandom::new();
+    let mut signed_bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&rng, &mut signed_bytes).map_err(|_| "Не удалось создать prekey.".to_string())?;
+    let signed_secret = StaticSecret::from(signed_bytes);
+    let signed_public = PublicKey::from(&signed_secret);
+    let mut one_time = Vec::with_capacity(20);
+    for key_id in 1..=20 {
+        let mut bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&rng, &mut bytes).map_err(|_| "Не удалось создать one-time prekey.".to_string())?;
+        let secret = StaticSecret::from(bytes);
+        let public = PublicKey::from(&secret);
+        one_time.push(StoredOneTimePrekey {
+            key_id,
+            private_key: base64::engine::general_purpose::STANDARD.encode(bytes),
+            public_key: base64::engine::general_purpose::STANDARD.encode(public.as_bytes()),
+        });
+    }
+    let stored = DevicePrekeys {
+        signed_private: base64::engine::general_purpose::STANDARD.encode(signed_bytes),
+        signed_public: base64::engine::general_purpose::STANDARD.encode(signed_public.as_bytes()),
+        one_time,
+    };
+    storage::save_json(app, "device-prekeys.json", &stored).await?;
+    Ok(stored)
+}
+
+async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
+    use base64::Engine;
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(app).await?;
+    let keypair = device_signing_keypair(app).await?;
+    let prekeys = ensure_device_prekeys(app).await?;
+    let message = format!("opencord-prekey-v1|{}|{}", identity.id, prekeys.signed_public);
+    let signature = base64::engine::general_purpose::STANDARD.encode(keypair.sign(message.as_bytes()).as_ref());
+    let one_time: Vec<serde_json::Value> = prekeys.one_time.iter().map(|otp| serde_json::json!({"keyId": otp.key_id, "publicKey": otp.public_key})).collect();
+    let body = serde_json::json!({
+        "signedPrekeyPublic": prekeys.signed_public,
+        "signedPrekeySignature": signature,
+        "oneTimePrekeys": one_time,
+    });
+    let response = http_client()
+        .post(format!("{api_base}/devices/prekeys"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .json(&body)
+        .send().await
+        .map_err(|_| "Не удалось опубликовать prekeys.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    Ok(())
+}
+
+#[tauri::command]
+async fn prekeys_publish(app: tauri::AppHandle) -> Result<(), String> {
+    prekeys_publish_inner(&app).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1049,7 +1142,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
