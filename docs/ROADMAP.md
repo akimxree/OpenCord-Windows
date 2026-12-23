@@ -333,3 +333,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Нет автоматического запуска установщика/перезапуска приложения, Tauri updater plugin, публикации/подписанных релизов; живая проверка отложена
 - [x] Stage 8.4: Tauri `launch_update_installer(path)` запускает только `.exe` внутри `app_data_dir/updates` (canonicalize + prefix check), иначе ошибка; UI-кнопка «Запустить установщик» после скачивания + alert; ключи `updates.runInstaller`, `updates.installerStarted`
 - [ ] Установщик запускается вручную, приложение не завершается/не перезапускается автоматически; Tauri updater plugin и подписанные релизы/публикация всё ещё не реализованы
+- [x] Stage 5.5w (security): `DevicePrekeys.published` — новые OTP/signed-prekey публикуются один раз после успешной отправки (`prekeys_publish_inner`), при повторном login/restore повторно не отправляются (раньше сервер сбрасывал `used_at` уже израсходованных OTP); старые файлы без поля считаются опубликованными
+- [ ] Нет ротации/пополнения исчерпанных OTP: после 20 handshake-расходов новые OTP не генерируются автоматически (bundle продолжает работать по signed prekey без OTP)

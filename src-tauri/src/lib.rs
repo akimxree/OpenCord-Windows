@@ -318,7 +318,11 @@ struct DevicePrekeys {
     #[serde(default)]
     identity_public: String,
     one_time: Vec<StoredOneTimePrekey>,
+    #[serde(default = "prekeys_assumed_published")]
+    published: bool,
 }
+
+fn prekeys_assumed_published() -> bool { true }
 
 /// Loads or creates the Ed25519 identity keypair from the encrypted cache.
 async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
@@ -384,6 +388,7 @@ async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, 
         identity_private: base64::engine::general_purpose::STANDARD.encode(identity_bytes),
         identity_public: base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes()),
         one_time,
+        published: false,
     };
     storage::save_json(app, "device-prekeys.json", &stored).await?;
     Ok(stored)
@@ -396,6 +401,7 @@ async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
     let identity = device_identity(app).await?;
     let keypair = device_signing_keypair(app).await?;
     let prekeys = ensure_device_prekeys(app).await?;
+    if prekeys.published { return Ok(()); }
     let message = format!("opencord-prekey-v1|{}|{}", identity.id, prekeys.signed_public);
     let signature = base64::engine::general_purpose::STANDARD.encode(keypair.sign(message.as_bytes()).as_ref());
     let one_time: Vec<serde_json::Value> = prekeys.one_time.iter().map(|otp| serde_json::json!({"keyId": otp.key_id, "publicKey": otp.public_key})).collect();
@@ -414,6 +420,9 @@ async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
         .send().await
         .map_err(|_| "Не удалось опубликовать prekeys.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut published = prekeys;
+    published.published = true;
+    storage::save_json(app, "device-prekeys.json", &published).await?;
     Ok(())
 }
 

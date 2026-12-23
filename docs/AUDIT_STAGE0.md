@@ -680,6 +680,12 @@
 - UI: после скачивания показывается путь и кнопка «Запустить установщик / Run installer»; при успехе alert «Установщик запущен. Завершите OpenCord…» (приложение не завершается автоматически). Ключи `updates.runInstaller`, `updates.installerStarted` ru/en.
 - Проверки: Tauri 27 passed, `tsc --noEmit` 0 ошибок, `tauri build` exit 0; сервер не менялся (13 passed). Запуск установщика вживую не проверялся.
 - Ограничения: нет авто-перезапуска/Tauri updater plugin; путь проверяется только по каталогу/расширению; доверие к файлу основано на SHA-256 подписанного манифеста при скачивании.
+
+## 66. Этап 5.5w — запрет повторной публикации использованных OTP
+
+- Найдено: `prekeys_publish_inner` вызывался после каждого `auth_login`/`auth_restore` и отправлял неизменённый `device-prekeys.json`; сервер `POST /devices/prekeys` заменял набор OTP, сбрасывая `used_at` у уже использованных ключей. Это нарушало одноразовость one-time prekeys.
+- Исправление: `DevicePrekeys.published: bool` (`serde(default = true)` для старых файлов); новые prekeys создаются с `published=false`, после успешной отправки сохраняется `published=true`; `prekeys_publish_inner` при `published=true` не делает HTTP-запрос. Если публикация не удалась, флаг остаётся false и следующий login/restore повторит попытку. Старые устройства (без поля) считаются уже опубликованными и OTP не переопубликовывают.
+- Tauri 27 passed, `tauri build` exit 0. Сервер не менялся (13 passed). Ограничение: ротации/пополнения после исчерпания 20 OTP нет — peer bundle при отсутствии OTP использует signed prekey (3-DH).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
