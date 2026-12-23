@@ -484,6 +484,10 @@ struct StoredOneTimePrekey { key_id: i32, private_key: String, public_key: Strin
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct StoredSignedPrekey { private_key: String, public_key: String }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DevicePrekeys {
     signed_private: String,
     signed_public: String,
@@ -496,6 +500,10 @@ struct DevicePrekeys {
     published: bool,
     #[serde(default)]
     archived_one_time: Vec<StoredOneTimePrekey>,
+    #[serde(default)]
+    archived_signed: Vec<StoredSignedPrekey>,
+    #[serde(default)]
+    signed_created_at: Option<i64>,
 }
 
 fn prekeys_assumed_published() -> bool { true }
@@ -565,6 +573,8 @@ async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, 
         identity_public: base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes()),
         one_time,
         archived_one_time: Vec::new(),
+        archived_signed: Vec::new(),
+        signed_created_at: Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs() as i64).unwrap_or(0)),
         published: false,
     };
     storage::save_json(app, "device-prekeys.json", &stored).await?;
@@ -578,6 +588,28 @@ async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
     let identity = device_identity(app).await?;
     let keypair = device_signing_keypair(app).await?;
     let mut prekeys = ensure_device_prekeys(app).await?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs() as i64).unwrap_or(0);
+    if prekeys.signed_created_at.is_none() {
+        prekeys.signed_created_at = Some(now);
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
+    if now.saturating_sub(prekeys.signed_created_at.unwrap_or(now)) >= 7 * 24 * 3600 {
+        prekeys.archived_signed.push(StoredSignedPrekey { private_key: prekeys.signed_private.clone(), public_key: prekeys.signed_public.clone() });
+        if prekeys.archived_signed.len() > 20 {
+            let remove = prekeys.archived_signed.len() - 20;
+            prekeys.archived_signed.drain(0..remove);
+        }
+        let mut signed_bytes = [0u8; 32];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut signed_bytes)
+            .map_err(|_| "Не удалось создать новый signed prekey.".to_string())?;
+        let signed_secret = x25519_dalek::StaticSecret::from(signed_bytes);
+        let signed_public = x25519_dalek::PublicKey::from(&signed_secret);
+        prekeys.signed_private = base64::engine::general_purpose::STANDARD.encode(signed_bytes);
+        prekeys.signed_public = base64::engine::general_purpose::STANDARD.encode(signed_public.as_bytes());
+        prekeys.signed_created_at = Some(now);
+        prekeys.published = false;
+        storage::save_json(app, "device-prekeys.json", &prekeys).await?;
+    }
     if prekeys.published {
         let status_response = http_client()
             .get(format!("{api_base}/devices/prekeys/status"))
@@ -1040,6 +1072,8 @@ struct E2eeSessionRecord {
     #[serde(default)]
     peer_public_key: String,
     #[serde(default)]
+    peer_signed_prekey_public: String,
+    #[serde(default)]
     legacy_shared_key: Option<String>,
     #[serde(default)]
     ratchet: Option<e2ee::RatchetSnapshot>,
@@ -1067,6 +1101,8 @@ struct WireEnvelope {
     ek: String,
     #[serde(default)]
     opk: Option<i32>,
+    #[serde(default)]
+    spk: String,
     #[serde(default)]
     s: Option<u64>,
     #[serde(default)]
@@ -1175,6 +1211,7 @@ async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &st
         ephemeral_key: base64::engine::general_purpose::STANDARD.encode(ephemeral_public.as_bytes()),
         used_one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|otp| otp.key_id),
         peer_public_key: bundle.public_key.clone(),
+        peer_signed_prekey_public: bundle.signed_prekey_public.clone(),
         legacy_shared_key: legacy_key,
         ratchet: legacy_symmetric,
         double_ratchet: Some(double_ratchet.snapshot()),
@@ -1205,6 +1242,9 @@ async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, ap
     object.insert("ik".into(), serde_json::json!(session.sender_identity_key));
     object.insert("ek".into(), serde_json::json!(session.ephemeral_key));
     object.insert("opk".into(), serde_json::json!(session.used_one_time_prekey_id));
+    if !session.peer_signed_prekey_public.is_empty() {
+        object.insert("spk".into(), serde_json::json!(session.peer_signed_prekey_public));
+    }
     object.insert("s".into(), serde_json::json!(seq));
     object.insert("dr".into(), serde_json::json!(2));
     object.insert("r".into(), serde_json::json!(ratchet_pub_b64));
@@ -1254,7 +1294,9 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
     if index.map(|position| sessions[position].ratchet.is_none()).unwrap_or(true) {
         let prekeys = ensure_device_prekeys(app).await?;
         let identity_private = decode_key_32(&prekeys.identity_private)?;
-        let signed_private = decode_key_32(&prekeys.signed_private)?;
+        let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
+        let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
+        let signed_private = decode_key_32(&signed_private_encoded)?;
         let one_time_private = match wire.opk {
             Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
             None => None,
@@ -1283,6 +1325,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             ephemeral_key: wire.ek.clone(),
             used_one_time_prekey_id: wire.opk,
             peer_public_key: peer_identity.as_ref().map(|peer| peer.public_key.clone()).unwrap_or_default(),
+            peer_signed_prekey_public: String::new(),
             legacy_shared_key,
             ratchet: Some(ratchet.snapshot()),
             double_ratchet: None,
@@ -1337,7 +1380,9 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
     if index.map(|position| sessions[position].double_ratchet.is_none()).unwrap_or(true) {
         let prekeys = ensure_device_prekeys(app).await?;
         let identity_private = decode_key_32(&prekeys.identity_private)?;
-        let signed_private = decode_key_32(&prekeys.signed_private)?;
+        let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
+        let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
+        let signed_private = decode_key_32(&signed_private_encoded)?;
         let one_time_private = match wire.opk {
             Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
             None => None,
@@ -1363,6 +1408,7 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
             ephemeral_key: wire.ek.clone(),
             used_one_time_prekey_id: wire.opk,
             peer_public_key: peer_identity.as_ref().map(|peer| peer.public_key.clone()).or_else(|| old.as_ref().map(|session| session.peer_public_key.clone())).unwrap_or_default(),
+            peer_signed_prekey_public: String::new(),
             legacy_shared_key,
             ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
             double_ratchet: Some(ratchet.snapshot()),

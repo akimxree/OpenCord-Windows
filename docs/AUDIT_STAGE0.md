@@ -896,3 +896,10 @@
 - `friends::request`: после self-check `try_acquire("friend:{me}")` → 429. Остальные friend-действия не лимитированы.
 - Проверки: сервер 13 passed, Tauri/UI не менялись. VPS: бэкап `/opt/opencord/backups/20261223T174600Z`, тег `opencord-backend:pre-pwfriendlimits-20261223`, образ `sha256:527c40a9a7d3…` healthy, `/health/ready` ready.
 - Ограничения: лимиты per-process (не распределённые, сбрасываются при рестарте); отдельного rate limit на accept/decline/cancel/block/unblock нет; live не проверялось.
+
+## 94. Stage 5.7 — ротация signed prekey
+
+- `DevicePrekeys`: новые `archived_signed: Vec<StoredSignedPrekey>` и `signed_created_at: Option<i64>` (serde default). При создании prekeys timestamp=now. `prekeys_publish_inner`: если timestamp отсутствует — ставит now; если прошло ≥7 суток — old signed private/public в `archived_signed` (cap 20), генерируется новый X25519 signed prekey, timestamp=now, `published=false`, сохранение; затем обычная публикация bundle.
+- `E2eeSessionRecord.peer_signed_prekey_public` (serde default) сохраняется из bundle у initiator; `encrypt_outgoing_text` добавляет в JSON envelope поле `spk` (если непусто). `WireEnvelope.spk` default пуст. Responder в обоих handshake-путях (`decrypt_message_content` symmetric и `decrypt_dr_message`) выбирает signed_private по `spk`: текущий или из `archived_signed`; при пустом `spk` — текущий (совместимость).
+- Проверки: Tauri 33 passed (новых unit-тестов нет), `tauri build` exit 0; сервер не менялся (13 passed). VPS-деплой не требовался.
+- Ограничения: ручной команды/UI ротации нет; срабатывает только при `prekeys_publish_inner` (запуск/вход); архив 20; старый клиент, получивший bundle до ротации и отправивший handshake без `spk` после ротации, может не расшифроваться; multi-device E2EE/identity-rotation остаются.

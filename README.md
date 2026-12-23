@@ -158,3 +158,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 14.1: смена пароля — POST /auth/password (проверка текущего, Argon2 нового), Tauri password_change, UI-модалка.
 - Stage 14.1b: смена пароля отзывает остальные сессии и их presence-регистрации (текущая остаётся).
 - Stage 14.1c: rate limits — смена пароля 5/5 мин, friend request 20/мин (in-memory).
+- Stage 5.7: автоматическая ротация signed prekey раз в 7 дней с архивом (20), передачей `spk` в handshake и выбором старого ключа responder'ом.
