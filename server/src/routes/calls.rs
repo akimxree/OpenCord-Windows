@@ -38,6 +38,9 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     if input.signal_type == "sticker" && !state.sticker_limiter.try_acquire(&sender_id.to_string()) {
         return Err(AppError::TooManyRequests);
     }
+    if input.signal_type == "remote_input" && !state.remote_input_limiter.try_acquire(&sender_id.to_string()) {
+        return Err(AppError::TooManyRequests);
+    }
 
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM conversation_members a JOIN conversation_members b \

@@ -758,6 +758,13 @@
 - `RemoteInputManager` превращён в структуру `{session: Mutex<Option<RemoteControlSession>>, rate: Mutex<(Option<Instant>, u32)>}`; `remote_input_rate_allows(&state)` — 400 событий за 1 секунду.
 - `remote_input_execute`: active/permission/sequence проверяются через `authorize_input` (seq расходуется), затем при превышении лимита возвращается `Ok(())` без SendInput (событие тихо отбрасывается, чтобы не рассинхронизировать sequence); при разрешённом лимите вызывается `execute_input_action`.
 - Tauri 33 passed, `tauri build` exit 0; сервер не менялся (13 passed). Серверный rate limit remote_input и обратная связь контроллеру о дропах не реализованы; живой ввод не проверялся.
+
+## 78. Stage 6.8 — серверный rate limit remote_input
+
+- `AppState.remote_input_limiter: Arc<RateLimiter>` — 1200 сигналов `remote_input` за 10 секунд на отправителя (уже существующий скользящий rate limiter); инициализация в `state.rs`.
+- `routes/calls.rs::signal`: после проверки `sticker` для `signal_type == "remote_input"` вызывается `try_acquire(sender_id)`; превышение → `AppError::TooManyRequests` (429) до доставки получателю. Tauri локальный лимит 400 событий/с остаётся вторым слоем (дропает без 429).
+- Сервер 13 passed. VPS: бэкап `/opt/opencord/backups/20261223T152935Z`, тег `opencord-backend:pre-remote-ratelimit-20261223`, образ `sha256:efa902527b90…` healthy, `/health/ready` ready, миграций нет. Tauri не менялся (33 passed).
+- Ограничения: 429 не доставляется контроллеру как событие (он увидит только ошибку `call_signal` в своём invoke, если она возникнет); серверного журнала сеансов нет; лимит in-memory на процесс; живой ввод не проверялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
