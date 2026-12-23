@@ -524,6 +524,32 @@ async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, St
     updates::verify_and_check(&current_version, &manifest, &public_key)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateDownload { path: String, version: String, sha256: String, size_bytes: usize }
+
+#[tauri::command]
+async fn download_update(app: tauri::AppHandle) -> Result<UpdateDownload, String> {
+    let check = check_updates(app.clone()).await?;
+    if !check.available { return Err("Установлена актуальная версия.".to_string()); }
+    if !check.url.starts_with("https://") { return Err("Установщик должен быть доступен по HTTPS.".to_string()); }
+    let response = http_client().get(&check.url).send().await
+        .map_err(|_| "Не удалось скачать установщик обновления.".to_string())?;
+    if !response.status().is_success() { return Err(format!("Сервер обновлений вернул HTTP {}.", response.status())); }
+    let bytes = response.bytes().await.map_err(|_| "Не удалось прочитать установщик обновления.".to_string())?;
+    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
+    let hex: String = digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    if !check.sha256.trim().eq_ignore_ascii_case(&hex) {
+        return Err("SHA-256 скачанного установщика не совпадает с подписанным манифестом.".to_string());
+    }
+    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?.join("updates");
+    tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог обновлений.".to_string())?;
+    let safe_version: String = check.latest_version.chars().filter(|ch| ch.is_ascii_alphanumeric() || *ch == '.' || *ch == '-').collect();
+    let path = dir.join(format!("OpenCord-{safe_version}.exe"));
+    tokio::fs::write(&path, &bytes).await.map_err(|_| "Не удалось сохранить установщик обновления.".to_string())?;
+    Ok(UpdateDownload { path: path.to_string_lossy().to_string(), version: check.latest_version, sha256: hex, size_bytes: bytes.len() })
+}
+
 #[tauri::command]
 async fn e2ee_session_status(app: tauri::AppHandle, conversation_id: String) -> Result<E2eeSessionStatus, String> {
     Ok(E2eeSessionStatus { protocol: e2ee_session_protocol(&app, &conversation_id).await? })
@@ -1856,7 +1882,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
