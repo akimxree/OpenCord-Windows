@@ -924,6 +924,7 @@ export default function App() {
   };
   const sendRemoteInput = (action: Record<string, unknown>) => {
     if (remotePhase !== 'active-controller' || !voiceCall.call.callId) return;
+    if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
     const seq = remoteSeqRef.current; remoteSeqRef.current += 1;
     void sendRemoteSignal('remote_input', { seq, action });
   };
@@ -1326,9 +1327,9 @@ export default function App() {
         {voiceCall.call.status === 'connected' && <div className="remote-control-bar">
           {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={() => void requestRemoteControl()}>{t('remote.request')}</button>}
           {remotePhase === 'requesting' && <><span className="remote-control-status">{t('remote.requesting')}</span><button type="button" className="remote-control-btn" onClick={() => void stopRemoteControl()}>{t('remote.cancel')}</button></>}
-          {(remotePhase === 'active-controller' || remotePhase === 'active-owner') && <><span className="remote-control-status">{t('remote.active')}: {REMOTE_PERMISSIONS.filter((key) => remoteGranted?.[key]).map((key) => t(('remote.perm.' + key) as MessageKey)).join(', ')}</span><button type="button" className="remote-control-btn" onClick={stopRemoteControl}>{t('remote.stop')}</button></>}
+          {(remotePhase === 'active-controller' || remotePhase === 'active-owner') && <><span className="remote-control-status">{t('remote.active')}: {REMOTE_PERMISSIONS.filter((key) => remoteGranted?.[key]).map((key) => t(('remote.perm.' + key) as MessageKey)).join(', ')}</span><button type="button" className="remote-control-btn" onClick={stopRemoteControl}>{t('remote.stop')}</button>{remotePhase === 'active-controller' && remoteGranted?.files && <button type="button" className="remote-control-btn" disabled={uploading} onClick={() => void uploadAttachment()}>{uploading ? t('common.loading') : t('remote.sendFile')}</button>}</>}
         </div>}
-        {remotePhase === 'active-controller' && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')} onContextMenu={(event) => event.preventDefault()}
+        {remotePhase === 'active-controller' && (remoteGranted?.mouse || remoteGranted?.keyboard) && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')} onContextMenu={(event) => event.preventDefault()}
           onPointerMove={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseMove', x, y }); }}
           onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, x, y }); }}
           onPointerUp={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, x, y }); }}

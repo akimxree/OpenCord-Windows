@@ -939,3 +939,11 @@
 - React (owner, внутри проверенного signed remote_input): `invoke<boolean>('remote_input_execute')`; при false отправляет `sendRemoteSignalRef.current?.('remote_input_drop', {})` и пишет локальный `input_ignored`; контроллёр в signed-ветке при `remote_input_drop` показывает `remote.dropFeedback` (ru/en). Сервер `ALLOWED` расширен `remote_input_drop`; аудит пишет его как remote-событие (не remote_input).
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T183202Z`, тег `opencord-backend:pre-dropfeedback-20261223`, образ `sha256:6469fbacb679…` healthy, `/health/ready` ready.
 - Ограничения: feedback только при Tauri rate-limit drop; серверные 429 контроллёр получает как ошибку invoke (`sendRemoteSignal` catch → announce), отдельного события нет; частота `remote_input_drop` не ограничена; live не проверялось.
+
+## 99. Stage 6.12 — permission-aware удалённое управление
+
+- React `sendRemoteInput`: перед отправкой проверяется `action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse`; события отклоняются на клиенте без разрешения (Tauri-проверка остаётся вторым слоем).
+- `remote-input-surface` отображается только при `remotePhase === 'active-controller'` и `remoteGranted.mouse || remoteGranted.keyboard`: view-only/files-only сессия не перехватывает мышь/клавиатуру.
+- При `remoteGranted.files` в remote bar контроллёра показана кнопка «Отправить файл» (`remote.sendFile`), вызывающая существующий `uploadAttachment()` (Tauri `attachments_upload`, E2EE encrypt attachment flow). Tauri/сервер/схема не менялись.
+- Проверки: `tsc --noEmit` 0, `tauri build` exit 0; сервер 13 passed, Tauri 33 passed. Live не проверялось.
+- Ограничения: файловый режим — передача файла в чат, не доступ к файловой системе удалённого ПК; view — обычный screen share; при files-only остаётся только кнопка файла; live не проверялось.
