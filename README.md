@@ -84,6 +84,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/PACKAGE-2.0-STAGE5.1.md](docs/PACKAGE-2.0-STAGE5.1.md) — локальное шифрование кэша/outbox/профиля at-rest (ChaCha20-Poly1305, ключ в Windows Credential Manager).
 - [docs/PACKAGE-2.0-STAGE3.5.md](docs/PACKAGE-2.0-STAGE3.5.md) — пагинация истории в UI: параметр `before` в Tauri-команде и кнопка «Загрузить ещё».
 - [docs/PACKAGE-2.0-STAGE7.2.md](docs/PACKAGE-2.0-STAGE7.2.md) — серверный rate limit для стикеров (20 сигналов / 10 с на пользователя, 429).
+- [docs/PACKAGE-2.0-STAGE2.3.md](docs/PACKAGE-2.0-STAGE2.3.md) — локализация частых ошибок Tauri/Rust для английского UI.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

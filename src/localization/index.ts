@@ -523,3 +523,34 @@ export function t(key: MessageKey, vars?: Record<string, string | number>): stri
 export function tHtml(key: MessageKey): { __html: string } {
   return { __html: t(key) };
 }
+
+/** Maps common backend/Tauri error strings (which are Russian in Rust) for English UI. */
+const EN_BACKEND_ERRORS: Record<string, string> = {
+  'Неверный логин или пароль.': 'Incorrect username or password.',
+  'Сессия истекла. Войдите в OpenCord снова.': 'Session expired. Sign in to OpenCord again.',
+  'Слишком много попыток входа. Попробуйте через минуту.': 'Too many sign-in attempts. Try again in a minute.',
+  'Не удалось связаться с сервером сообщений.': 'Could not reach the message server.',
+  'Не удалось отправить сообщение. Проверьте соединение.': 'Could not send the message. Check your connection.',
+  'Не удалось загрузить файл. Проверьте соединение.': 'Could not upload the file. Check your connection.',
+  'Не удалось скачать файл. Проверьте соединение.': 'Could not download the file. Check your connection.',
+  'Сервер OpenCord недоступен. Проверь, запущен ли сервер.': 'The OpenCord server is unreachable. Check that it is running.',
+  'Не удалось подключиться к серверу OpenCord.': 'Could not connect to the OpenCord server.',
+  'Не удалось обновить историю сообщений.': 'Could not refresh the message history.',
+  'Не удалось изменить сообщение. Проверьте соединение.': 'Could not edit the message. Check your connection.',
+  'Не удалось удалить сообщение. Проверьте соединение.': 'Could not delete the message. Check your connection.',
+  'Не удалось получить список устройств.': 'Could not fetch the device list.',
+  'Не удалось отозвать устройство.': 'Could not revoke the device.',
+  'Не удалось загрузить предпросмотр.': 'Could not load the preview.',
+  'Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).': 'The file is too large for inline preview (20 MiB limit).',
+  'У вас нет доступа к этой переписке.': 'You do not have access to this conversation.',
+};
+
+export function localizeError(raw: string): string {
+  if (currentLocale !== 'en' || !raw) return raw;
+  if (EN_BACKEND_ERRORS[raw]) return EN_BACKEND_ERRORS[raw];
+  const http = raw.match(/^Сервер OpenCord вернул ошибку HTTP (.+)\.$/);
+  if (http) return `OpenCord server returned HTTP ${http[1]}.`;
+  const server = raw.match(/^Сервер вернул ошибку: HTTP (.+)$/);
+  if (server) return `Server returned HTTP ${server[1]}.`;
+  return raw;
+}
