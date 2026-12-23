@@ -1,0 +1,215 @@
+import { Trash2 } from 'lucide-react';
+import { Avatar, Modal } from '../ui';
+import { t, useLocale, type MessageKey } from '../../localization';
+
+export type FriendUser = { id: string; username: string; displayName: string; status: string };
+export type FriendsOverview = { friends: FriendUser[]; incoming: FriendUser[]; outgoing: FriendUser[]; blocked: FriendUser[] };
+export type RemoteAuditEntry = { id: string; actorId: string; peerId: string; callId: string; conversationId: string; signalType: string; payload: string; createdAt: string };
+export type UpdateCheck = { available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string };
+export type PeerProfile = { id: string; username: string; displayName: string; status: string; bio: string };
+
+function formatDateTime(value: string, locale: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : 'en-US', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+}
+
+/* ------------------------------------------------------------------ */
+/* Audit log                                                           */
+/* ------------------------------------------------------------------ */
+export function AuditModal({ entries, loading, error, currentUserId, onClose }: {
+  entries: RemoteAuditEntry[]; loading: boolean; error: string; currentUserId: string; onClose: () => void;
+}) {
+  const locale = useLocale();
+  return <Modal title={t('audit.title')} eyebrow="OPENCORD / AUDIT" description={t('audit.hint')} closeLabel={t('settings.close')} onClose={onClose} size="lg">
+    {loading && <p className="oc-hint">{t('common.loading')}</p>}
+    {error && <p className="oc-error">{error}</p>}
+    {!loading && !error && entries.length === 0 && <p className="oc-hint">{t('audit.empty')}</p>}
+    {entries.length > 0 && <div className="audit-list">{entries.map((entry) => <div className="audit-row" key={entry.id}>
+      <strong>{entry.signalType}</strong>
+      <small>{formatDateTime(entry.createdAt, locale)}</small>
+      <small>{entry.actorId === currentUserId ? t('audit.you') : t('audit.peer')} · {entry.payload.slice(0, 220)}</small>
+    </div>)}</div>}
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Password & recovery codes                                           */
+/* ------------------------------------------------------------------ */
+export function PasswordModal({ current, next, saving, error, done, busy, recoveryError, recoveryCodes, onCurrent, onNext, onSubmit, onGenerate, onClose }: {
+  current: string; next: string; saving: boolean; error: string; done: boolean; busy: boolean;
+  recoveryError: string; recoveryCodes: string[];
+  onCurrent: (value: string) => void; onNext: (value: string) => void; onSubmit: () => void; onGenerate: () => void; onClose: () => void;
+}) {
+  useLocale();
+  return <Modal title={t('password.title')} eyebrow="OPENCORD / SECURITY" closeLabel={t('settings.close')} onClose={onClose} size="md">
+    <form className="password-form" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
+      <label className="oc-field-label" htmlFor="password-current">{t('password.current')}</label>
+      <input id="password-current" type="password" autoComplete="current-password" value={current} onChange={(event) => onCurrent(event.target.value)} placeholder={t('password.current')} />
+      <label className="oc-field-label" htmlFor="password-new">{t('password.new')}</label>
+      <input id="password-new" type="password" autoComplete="new-password" maxLength={128} value={next} onChange={(event) => onNext(event.target.value)} placeholder={t('password.new')} />
+      <button type="submit" className="oc-btn oc-btn--primary" disabled={saving || !current || next.length < 8}>{saving ? t('common.loading') : t('password.save')}</button>
+    </form>
+    {error && <p className="oc-error">{error}</p>}
+    {done && <p className="oc-success">{t('password.done')}</p>}
+    <div className="oc-btn-row">
+      <button type="button" className="oc-btn" disabled={busy} onClick={onGenerate}>{busy ? t('common.loading') : t('recovery.generate')}</button>
+    </div>
+    {recoveryError && <p className="oc-error">{recoveryError}</p>}
+    {recoveryCodes.length > 0 && <>
+      <p className="oc-hint">{t('recovery.saveHint')}</p>
+      <pre className="recovery-codes">{recoveryCodes.join('\n')}</pre>
+    </>}
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Friends                                                             */
+/* ------------------------------------------------------------------ */
+function FriendRow({ user, children }: { user: FriendUser; children: React.ReactNode }) {
+  return <div className="friend-row">
+    <div><strong>{user.displayName}</strong><small>@{user.username}</small></div>
+    {children}
+  </div>;
+}
+
+export function FriendsModal({ overview, query, results, error, loading, onQuery, onSearch, onAction, onClose }: {
+  overview: FriendsOverview | null; query: string; results: FriendUser[]; error: string; loading: boolean;
+  onQuery: (value: string) => void; onSearch: () => void; onAction: (command: string, userId: string) => void; onClose: () => void;
+}) {
+  useLocale();
+  const action = (command: string, userId: string) => () => onAction(command, userId);
+  return <Modal title={t('friends.title')} eyebrow="OPENCORD / FRIENDS" closeLabel={t('settings.close')} onClose={onClose} size="md">
+    <form className="friends-search" onSubmit={(event) => { event.preventDefault(); onSearch(); }}>
+      <input value={query} onChange={(event) => onQuery(event.target.value)} placeholder={t('friends.search')} aria-label={t('friends.search')} />
+      <button type="submit" className="oc-btn">{t('friends.find')}</button>
+    </form>
+    {loading && <p className="oc-hint">{t('common.loading')}</p>}
+    {error && <p className="oc-error">{error}</p>}
+    {results.length > 0 && <>
+      <h4 className="friends-section-title">{t('friends.searchResults')}</h4>
+      <div className="friends-list">{results.map((user) => <FriendRow key={user.id} user={user}>
+        <button type="button" className="oc-btn" onClick={action('friends_request', user.id)}>{t('friends.add')}</button>
+      </FriendRow>)}</div>
+    </>}
+    {overview && <>
+      <h4 className="friends-section-title">{t('friends.incoming')}</h4>
+      <div className="friends-list">{overview.incoming.length === 0 ? <p className="oc-hint">{t('friends.empty')}</p> : overview.incoming.map((user) => <FriendRow key={user.id} user={user}>
+        <button type="button" className="oc-btn oc-btn--primary" onClick={action('friends_accept', user.id)}>{t('friends.accept')}</button>
+        <button type="button" className="oc-btn" onClick={action('friends_decline', user.id)}>{t('friends.decline')}</button>
+      </FriendRow>)}</div>
+      <h4 className="friends-section-title">{t('friends.outgoing')}</h4>
+      <div className="friends-list">{overview.outgoing.length === 0 ? <p className="oc-hint">{t('friends.empty')}</p> : overview.outgoing.map((user) => <FriendRow key={user.id} user={user}>
+        <button type="button" className="oc-btn" onClick={action('friends_cancel', user.id)}>{t('friends.cancel')}</button>
+        <button type="button" className="oc-btn" onClick={action('friends_block', user.id)}>{t('friends.block')}</button>
+      </FriendRow>)}</div>
+      <h4 className="friends-section-title">{t('friends.list')}</h4>
+      <div className="friends-list">{overview.friends.length === 0 ? <p className="oc-hint">{t('friends.empty')}</p> : overview.friends.map((user) => <FriendRow key={user.id} user={user}>
+        <button type="button" className="oc-btn" onClick={action('friends_remove', user.id)}>{t('friends.remove')}</button>
+        <button type="button" className="oc-btn" onClick={action('friends_block', user.id)}>{t('friends.block')}</button>
+      </FriendRow>)}</div>
+    </>}
+    {overview && overview.blocked.length > 0 && <>
+      <h4 className="friends-section-title">{t('friends.blocked')}</h4>
+      <div className="friends-list">{overview.blocked.map((user) => <FriendRow key={user.id} user={user}>
+        <button type="button" className="oc-btn" onClick={action('friends_unblock', user.id)}>{t('friends.unblock')}</button>
+      </FriendRow>)}</div>
+    </>}
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Updates                                                             */
+/* ------------------------------------------------------------------ */
+export function UpdatesModal({ loading, error, check, downloading, downloadPath, downloadError, onCheck, onDownload, onLaunch, onClose }: {
+  loading: boolean; error: string; check: UpdateCheck | null; downloading: boolean; downloadPath: string; downloadError: string;
+  onCheck: () => void; onDownload: () => void; onLaunch: () => void; onClose: () => void;
+}) {
+  useLocale();
+  return <Modal title={t('updates.title')} eyebrow="OPENCORD / UPDATES" description={t('updates.hint')} closeLabel={t('settings.close')} onClose={onClose} size="md">
+    {loading && <p className="oc-hint">{t('common.loading')}</p>}
+    {error && <p className="oc-error">{error}</p>}
+    {!loading && !error && check && (check.available ? <>
+      <p className="update-version">{t('updates.available')} <b>{check.latestVersion}</b></p>
+      {check.notes && <p className="oc-hint">{check.notes}</p>}
+      <div className="update-meta">
+        <p className="oc-hint">SHA-256</p>
+        <code>{check.sha256}</code>
+        <p className="oc-hint">URL</p>
+        <code>{check.url}</code>
+      </div>
+      <div className="oc-btn-row">
+        <button type="button" className="oc-btn oc-btn--primary" disabled={downloading} onClick={onDownload}>{downloading ? t('updates.downloading') : t('updates.download')}</button>
+      </div>
+      {downloadError && <p className="oc-error">{downloadError}</p>}
+      {downloadPath && <>
+        <p className="oc-success">{t('updates.downloaded')} {downloadPath}</p>
+        <div className="oc-btn-row">
+          <button type="button" className="oc-btn oc-btn--primary" onClick={onLaunch}>{t('updates.runInstaller')}</button>
+        </div>
+      </>}
+    </> : <p className="oc-success">{t('updates.upToDate')} {check.currentVersion}</p>)}
+    <div className="oc-btn-row">
+      <button type="button" className="oc-btn" disabled={loading} onClick={onCheck}>{t('updates.check')}</button>
+    </div>
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Safety number                                                       */
+/* ------------------------------------------------------------------ */
+export function SafetyModal({ loading, error, code, protocol, onReset, onClose }: {
+  loading: boolean; error: string; code: string; protocol: string; onReset: () => void; onClose: () => void;
+}) {
+  useLocale();
+  return <Modal title={t('safety.title')} eyebrow="OPENCORD / SAFETY NUMBER" description={t('safety.hint')} closeLabel={t('settings.close')} onClose={onClose} size="md">
+    {loading ? <p className="oc-hint">{t('common.loading')}</p> : error ? <p className="oc-error">{error}</p> : <div className="safety-code">{code}</div>}
+    <p className="oc-hint">{t('safety.protocol')} {t(('safety.protocol.' + (protocol || 'none')) as MessageKey)}</p>
+    <p className="oc-hint">{t('safety.note')}</p>
+    <div className="oc-btn-row">
+      <button type="button" className="oc-btn" onClick={onReset}>{t('safety.reset')}</button>
+    </div>
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Peer profile                                                        */
+/* ------------------------------------------------------------------ */
+export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose }: {
+  profile: PeerProfile; avatarUrl: string | null; bannerUrl: string | null; error: string; onClose: () => void;
+}) {
+  useLocale();
+  return <Modal title={t('profile.peerTitle')} eyebrow="OPENCORD / PROFILE" closeLabel={t('settings.close')} onClose={onClose} size="sm">
+    <div className="profile-banner" style={bannerUrl ? { backgroundImage: `url(${bannerUrl})` } : undefined} />
+    {error && <p className="oc-error">{error}</p>}
+    <div className="peer-profile-head">
+      <Avatar src={avatarUrl ?? undefined} name={profile.displayName} size="md" />
+      <div><b>{profile.displayName}</b> <small>@{profile.username}</small></div>
+    </div>
+    <p className="oc-hint">{profile.bio || t('profile.noBio')}</p>
+    <p className="oc-hint">{t('profile.status')}: {profile.status}</p>
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Destructive confirmation                                            */
+/* ------------------------------------------------------------------ */
+export function ConfirmDeleteModal({ onCancel, onConfirm }: { onCancel: () => void; onConfirm: () => void }) {
+  useLocale();
+  return <Modal
+    title={t('chat.deleteConfirmTitle')}
+    description={t('chat.deleteConfirmText')}
+    icon={<Trash2 size={19} />}
+    titleDot={false}
+    className="oc-dialog--danger"
+    closeLabel={t('common.close')}
+    onClose={onCancel}
+    size="sm"
+    footer={<>
+      <button type="button" className="oc-btn" onClick={onCancel}>{t('common.cancel')}</button>
+      <button type="button" className="oc-btn oc-btn--danger" onClick={onConfirm}>{t('chat.delete')}</button>
+    </>}
+  >
+    {null}
+  </Modal>;
+}

@@ -1,6 +1,12 @@
-"""Generate the OpenCord application icon set from a single vector-like design.
+"""Generate the OpenCord application icon set.
 
-Requires Pillow. Run from the repository root:
+The mark is a minimalist "open cord": one continuous stroke forming an open
+ring (a speech loop with an opening) rendered with a warm ember -> magenta
+gradient, finished by a small mint terminal bead at the open end. Everything
+is rasterised from a signed-distance field at 4x supersampling, so edges stay
+clean at 16 px and at 1024 px alike.
+
+Requires Pillow and NumPy. Run from the repository root:
     python scripts/generate_icons.py
 """
 from __future__ import annotations
@@ -9,103 +15,174 @@ import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 ICONS = ROOT / "src-tauri" / "icons"
 PUBLIC = ROOT / "public"
-S = 2048  # supersampled working canvas (output master is 1024)
 OUT = 1024
+S = OUT * 4  # supersampled working canvas
 
 
-def linear_gradient(size: int, start: tuple[int, int, int], end: tuple[int, int, int], angle_deg: float = 45.0) -> np.ndarray:
-    y, x = np.mgrid[0:size, 0:size].astype(np.float32) / (size - 1)
-    theta = math.radians(angle_deg)
-    t = x * math.cos(theta) + y * math.sin(theta)
-    t = (t - t.min()) / (t.max() - t.min() + 1e-6)
-    col = np.zeros((size, size, 3), dtype=np.float32)
-    for c in range(3):
-        col[..., c] = start[c] + (end[c] - start[c]) * t
-    return np.clip(col, 0, 255).astype(np.uint8)
+def smoothstep(edge0: float, edge1: float, x: np.ndarray) -> np.ndarray:
+    t = np.clip((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
 
-def rounded_mask(size: int, margin: int, radius: int) -> Image.Image:
-    mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((margin, margin, size - margin, size - margin), radius=radius, fill=255)
-    return mask
+def rounded_square_sdf(x: np.ndarray, y: np.ndarray, half: float, radius: float) -> np.ndarray:
+    """Signed distance to a rounded square centred at the origin."""
+    qx = np.abs(x) - (half - radius)
+    qy = np.abs(y) - (half - radius)
+    outside = np.sqrt(np.maximum(qx, 0.0) ** 2 + np.maximum(qy, 0.0) ** 2)
+    inside = np.minimum(np.maximum(qx, qy), 0.0)
+    return outside + inside - radius
+
+
+def arc_sdf(x: np.ndarray, y: np.ndarray, cx: float, cy: float, radius: float,
+            start_deg: float, end_deg: float) -> np.ndarray:
+    """Signed distance to an open circular arc with round caps.
+
+    Angles are measured in the image coordinate system (y grows downward),
+    counter-clockwise visually when degrees increase from the +x axis.
+    """
+    dx = x - cx
+    dy = y - cy
+    r = np.sqrt(dx * dx + dy * dy)
+    angle = np.degrees(np.arctan2(-dy, dx))  # y up for visual angles
+    span = (end_deg - start_deg) % 360.0
+    rel = (angle - start_deg) % 360.0
+    on_arc = rel <= span
+    d_ring = np.abs(r - radius)
+    sx = cx + radius * math.cos(math.radians(start_deg))
+    sy = cy - radius * math.sin(math.radians(start_deg))
+    ex = cx + radius * math.cos(math.radians(end_deg))
+    ey = cy - radius * math.sin(math.radians(end_deg))
+    d_start = np.sqrt((x - sx) ** 2 + (y - sy) ** 2)
+    d_end = np.sqrt((x - ex) ** 2 + (y - ey) ** 2)
+    d_caps = np.minimum(d_start, d_end)
+    return np.where(on_arc, d_ring, d_caps)
+
+
+def linear_ramp(x: np.ndarray, y: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> np.ndarray:
+    dx, dy = x1 - x0, y1 - y0
+    denom = dx * dx + dy * dy
+    return np.clip(((x - x0) * dx + (y - y0) * dy) / denom, 0.0, 1.0)
+
+
+def mix_color(t: np.ndarray, stops: list[tuple[float, tuple[int, int, int]]]) -> np.ndarray:
+    """Piecewise-linear colour ramp returning HxWx3 float RGB in 0..255."""
+    out = np.zeros(t.shape + (3,), dtype=np.float32)
+    for (p0, c0), (p1, c1) in zip(stops[:-1], stops[1:]):
+        seg = smoothstep(p0, p1, t)[..., None]
+        mask = ((t >= p0) & (t <= p1)).astype(np.float32)[..., None]
+        col = np.array(c0, dtype=np.float32) * (1 - seg) + np.array(c1, dtype=np.float32) * seg
+        out = np.where(mask > 0, col, out)
+    # Clamp extremes
+    out = np.where((t < stops[0][0])[..., None], np.array(stops[0][1], dtype=np.float32), out)
+    out = np.where((t > stops[-1][0])[..., None], np.array(stops[-1][1], dtype=np.float32), out)
+    return out
+
+
+def over(dst_rgb: np.ndarray, dst_a: np.ndarray, src_rgb: np.ndarray, src_a: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Straight-alpha 'source over destination' compositing."""
+    out_a = src_a + dst_a * (1.0 - src_a)
+    safe = np.where(out_a > 1e-6, out_a, 1.0)
+    out_rgb = (src_rgb * src_a[..., None] + dst_rgb * dst_a[..., None] * (1.0 - src_a[..., None])) / safe[..., None]
+    return out_rgb, out_a
+
+
+def render() -> Image.Image:
+    # Coordinates in 0..OUT design units (y down), supersampled.
+    coord = (np.arange(S, dtype=np.float32) + 0.5) * (OUT / S)
+    yy, xx = np.meshgrid(coord, coord, indexing="ij")
+
+    cx = cy = OUT / 2
+    # ---------- Tile background ----------
+    # Very dark graphite with a diagonal sheen and a faint warm bloom low-right.
+    t_bg = linear_ramp(xx, yy, OUT * 0.15, OUT * 0.1, OUT * 0.85, OUT * 0.95)
+    bg_rgb = mix_color(t_bg, [(0.0, (26, 27, 33)), (0.55, (15, 16, 20)), (1.0, (7, 7, 10))])
+
+    # Warm bloom near the lower right, cool hint upper-left (very subtle).
+    d_warm = np.sqrt((xx - OUT * 0.80) ** 2 + (yy - OUT * 0.84) ** 2) / (OUT * 0.62)
+    warm = np.clip(1.0 - d_warm, 0.0, 1.0) ** 2.2 * 0.20
+    bg_rgb = bg_rgb + warm[..., None] * np.array([255, 72, 60], dtype=np.float32)
+    d_cool = np.sqrt((xx - OUT * 0.18) ** 2 + (yy - OUT * 0.14) ** 2) / (OUT * 0.58)
+    cool = np.clip(1.0 - d_cool, 0.0, 1.0) ** 2.4 * 0.06
+    bg_rgb = bg_rgb + cool[..., None] * np.array([110, 160, 255], dtype=np.float32)
+
+    # Clip everything to the rounded tile.
+    tile_sdf = rounded_square_sdf(xx - cx, yy - cy, OUT * 0.5 - 2, OUT * 0.225)
+    # antialias width in design units (1 supersampled pixel)
+    aa = OUT / S
+    tile_a = 1.0 - smoothstep(-aa, aa, tile_sdf)
+
+    # Inner hairline: 1.5-unit light stroke just inside the edge.
+    hair = 1.0 - smoothstep(-aa, aa, np.abs(tile_sdf + OUT * 0.012) - OUT * 0.006)
+    hair_a = hair * 0.10
+    rgb = bg_rgb * (1.0 - hair_a[..., None]) + np.array([255, 255, 255], dtype=np.float32) * hair_a[..., None]
+    alpha = tile_a.copy()
+
+    # ---------- The open cord ----------
+    ring_r = OUT * 0.256
+    stroke = OUT * 0.092
+    start_deg, end_deg = 54.0, 300.0  # opening on the right side
+    sdf = arc_sdf(xx, yy, cx, cy, ring_r, start_deg, end_deg)
+    core_a = 1.0 - smoothstep(-aa, aa, sdf - stroke / 2.0)
+
+    # Gradient along the stroke: ember orange at top-left -> magenta at bottom.
+    t_stroke = linear_ramp(xx, yy, cx - ring_r, cy - ring_r, cx + ring_r * 0.9, cy + ring_r)
+    stroke_rgb = mix_color(t_stroke, [
+        (0.0, (255, 150, 72)),
+        (0.36, (255, 94, 0)),
+        (0.70, (255, 38, 96)),
+        (1.0, (236, 0, 122)),
+    ])
+
+    # Soft glow: one restrained halo, no wide fog.
+    outside = (sdf > -stroke / 2.0).astype(np.float32)
+    glow_rgb = mix_color(t_stroke, [(0.0, (255, 110, 50)), (1.0, (255, 0, 110))])
+    glow = np.exp(-np.maximum(sdf - stroke / 2.0, 0.0) / (OUT * 0.030)) * 0.30 * outside
+    rgb, alpha = over(rgb, alpha, glow_rgb, glow * tile_a)
+
+    # Stroke body.
+    rgb, alpha = over(rgb, alpha, stroke_rgb, core_a * tile_a)
+
+    # ---------- Mint terminal bead at the open end ----------
+    end_rad = math.radians(end_deg)
+    bx = cx + ring_r * math.cos(end_rad)
+    by = cy - ring_r * math.sin(end_rad)
+    bead_r = OUT * 0.050
+    d_bead = np.sqrt((xx - bx) ** 2 + (yy - by) ** 2)
+    bead_sdf = d_bead - bead_r
+
+    # Clean dark gap that separates the bead from the arc, fully opaque so the
+    # arc glow does not wash it out.
+    gap_r = bead_r + OUT * 0.032
+    gap_a = 1.0 - smoothstep(-aa, aa, d_bead - gap_r)
+    gap_rgb = np.broadcast_to(np.array([9, 9, 12], dtype=np.float32), rgb.shape).copy()
+    rgb, alpha = over(rgb, alpha, gap_rgb, gap_a * tile_a)
+
+    # Small mint halo around the bead.
+    bead_glow = np.exp(-np.maximum(bead_sdf, 0.0) / (OUT * 0.024)) * 0.42 * (bead_sdf > 0)
+    mint = np.broadcast_to(np.array([124, 255, 203], dtype=np.float32), rgb.shape).copy()
+    rgb, alpha = over(rgb, alpha, mint, bead_glow * tile_a)
+
+    bead_a = 1.0 - smoothstep(-aa, aa, bead_sdf)
+    bead_rgb = mix_color(linear_ramp(xx, yy, bx - bead_r, by - bead_r, bx + bead_r, by + bead_r),
+                         [(0.0, (196, 255, 234)), (0.5, (124, 255, 203)), (1.0, (48, 222, 178))])
+    rgb, alpha = over(rgb, alpha, bead_rgb, bead_a * tile_a)
+
+    rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+    a = np.clip(alpha * 255.0, 0, 255).astype(np.uint8)
+    img = Image.fromarray(np.dstack([rgb, a]), "RGBA")
+    return img.resize((OUT, OUT), Image.Resampling.LANCZOS)
 
 
 def main() -> None:
     ICONS.mkdir(parents=True, exist_ok=True)
     PUBLIC.mkdir(parents=True, exist_ok=True)
 
-    # ---- Graphite rounded-square background with subtle ambient glows -------
-    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / (S - 1)
-    bg = np.zeros((S, S, 3), dtype=np.float32)
-    base = linear_gradient(S, (30, 32, 40), (8, 8, 12), 55.0).astype(np.float32)
-    bg[:] = base
-    # warm glow bottom-right, cyan glow top-left
-    d_orange = np.sqrt((xx - 0.80) ** 2 + (yy - 0.80) ** 2)
-    d_cyan = np.sqrt((xx - 0.16) ** 2 + (yy - 0.14) ** 2)
-    glow_o = np.clip(1 - d_orange / 0.55, 0, 1) ** 2 * 0.30
-    glow_c = np.clip(1 - d_cyan / 0.52, 0, 1) ** 2 * 0.22
-    bg += glow_o[..., None] * np.array([255, 94, 0], dtype=np.float32)
-    bg += glow_c[..., None] * np.array([0, 210, 255], dtype=np.float32)
-    bg = np.clip(bg, 0, 255).astype(np.uint8)
-    canvas = Image.fromarray(bg, "RGB").convert("RGBA")
-
-    # thin inner border
-    border = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    bd = ImageDraw.Draw(border)
-    m = 42
-    bd.rounded_rectangle((m, m, S - m, S - m), radius=430, outline=(255, 255, 255, 34), width=14)
-    canvas = Image.alpha_composite(canvas, border)
-
-    # ---- Perfectly centered ring (orange -> magenta gradient) --------------
-    # The ring is concentric with the orb and the rounded tile. No off-center
-    # tail or asymmetric notch: the mark stays balanced at every icon size.
-    cx, cy = 1024, 1024
-    outer_r, inner_r = 585, 395
-    ring_mask = Image.new("L", (S, S), 0)
-    rd = ImageDraw.Draw(ring_mask)
-    rd.ellipse((cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r), fill=255)
-    rd.ellipse((cx - inner_r, cy - inner_r, cx + inner_r, cy + inner_r), fill=0)
-    ring_mask = ring_mask.filter(ImageFilter.GaussianBlur(1.2))
-
-    ring_grad = linear_gradient(S, (255, 94, 0), (255, 0, 122), 35.0)
-    ring = Image.fromarray(ring_grad, "RGB").convert("RGBA")
-    ring.putalpha(ring_mask)
-
-    # Soft neon glow behind the ring.
-    glow_mask = ring_mask.filter(ImageFilter.GaussianBlur(90))
-    glow = Image.new("RGBA", (S, S), (255, 42, 90, 0))
-    glow.putalpha(glow_mask.point(lambda v: int(v * 0.42)))
-    canvas = Image.alpha_composite(canvas, glow)
-    canvas = Image.alpha_composite(canvas, ring)
-
-    # ---- Cyan orb in the exact center of the ring ---------------------------
-    orb_mask = Image.new("L", (S, S), 0)
-    orb_radius = 150
-    ImageDraw.Draw(orb_mask).ellipse((cx - orb_radius, cy - orb_radius, cx + orb_radius, cy + orb_radius), fill=255)
-    orb_mask = orb_mask.filter(ImageFilter.GaussianBlur(1.0))
-    orb_grad = linear_gradient(S, (87, 238, 255), (0, 178, 255), 35.0)
-    orb = Image.fromarray(orb_grad, "RGB").convert("RGBA")
-    orb.putalpha(orb_mask)
-    orb_glow_mask = orb_mask.filter(ImageFilter.GaussianBlur(55))
-    orb_glow = Image.new("RGBA", (S, S), (0, 210, 255, 0))
-    orb_glow.putalpha(orb_glow_mask.point(lambda v: int(v * 0.36)))
-    canvas = Image.alpha_composite(canvas, orb_glow)
-    canvas = Image.alpha_composite(canvas, orb)
-    # small specular highlight on the orb
-    hi = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(hi).ellipse((cx - 76, cy - 96, cx - 12, cy - 32), fill=(255, 255, 255, 80))
-    hi = hi.filter(ImageFilter.GaussianBlur(9))
-    canvas = Image.alpha_composite(canvas, hi)
-
-    # Rounded-square alpha mask (transparent corners).
-    alpha = rounded_mask(S, 40, 440)
-    canvas.putalpha(Image.composite(canvas.getchannel("A"), Image.new("L", (S, S), 0), alpha))
-    master = canvas.resize((OUT, OUT), Image.Resampling.LANCZOS)
+    master = render()
     master.save(ICONS / "icon.png")
 
     # ---- PNG sizes required by Tauri / Windows Store ------------------------

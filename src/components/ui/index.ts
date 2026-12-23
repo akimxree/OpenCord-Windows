@@ -6,3 +6,4 @@ export { Panel, type PanelProps } from './Panel';
 export { Tooltip, type TooltipProps } from './Tooltip';
 export { Divider, type DividerProps } from './Divider';
 export { Input, type InputProps } from './Input';
+export { Modal, type ModalProps } from './Modal';
