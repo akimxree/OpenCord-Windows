@@ -1507,3 +1507,6 @@ textarea:focus-visible,
 .profile-name-form button { padding: 6px 9px; border: 0; border-radius: 8px; background: rgba(255,255,255,.12); color: inherit; font-size: 10px; cursor: pointer; }
 .profile-name-form button:disabled { opacity: .45; cursor: default; }
 .presence-error { margin: 0 0 8px; color: #ff8b8b; font-size: 10px; }
+
+.profile-bio-input { min-width: 0; flex: 1; resize: vertical; padding: 6px 8px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; background: rgba(255,255,255,.05); color: inherit; font: inherit; font-size: 11px; }
+.profile-name-form { flex-wrap: wrap; }
