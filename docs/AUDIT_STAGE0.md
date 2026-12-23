@@ -712,6 +712,12 @@
 
 - `npm run tauri build` (без `--no-bundle`) завершился exit 0 и собрал MSI `OpenCord_0.1.0_x64_en-US.msi` (3.67 MiB, SHA-256 `22415131de8a…`) и NSIS `OpenCord_0.1.0_x64-setup.exe` (2.62 MiB, SHA-256 `94a1adfab56f…`) в `src-tauri/target/release/bundle/{msi,nsis}`. Артефакты локальные/незакоммиченные; см. [RELEASE_ARTIFACTS.md](RELEASE_ARTIFACTS.md).
 - Ограничения: установщики не подписаны Authenticode и не опубликованы; установка/обновление поверх старой версии не проверялись; версия 0.1.0, не 2.0.0. Это закрывает только наличие реального Windows release-артефакта, но не release readiness.
+
+## 71. Stage 6.1 — ядро модели согласия удалённого управления
+
+- `src-tauri/src/remote_control.rs` (без подключения к UI/network/Windows API): `RemotePermissions {view,mouse,keyboard,files}` независимые; `RemoteControlSession::request(id, requester_id, requested)` требует хотя бы одно разрешение и стартует в `Requested`; `grant` разрешён только из Requested и только непустым подмножеством запрошенного; `deny`; `stop` (Requested/Active → Stopped); `on_call_or_screen_ended` автоматически останавливает; `authorize_input(seq, area)` проверяет active + соответствующее permission + точный монотонный seq (replay/reorder отклоняются), `next_outgoing_sequence` аналогично для исходящих.
+- Unit-тесты (5): subset-only grant; denied нельзя активировать; независимые permissions/отказ при непредоставленном виде/клавиатуре; immediate stop и автостоп при конце звонка/демонстрации; пустой запрос отклоняется. Tauri: **32 passed, 0 failed**.
+- Явно НЕ реализовано: серверные `call.signal` типы remote_*, UI-диалог согласия/индикатор/логи, реальная передача ввода в ОС (SendInput), автостоп-интеграция с голосовым хуком, защита ключом поверх канала. Модуль пока не используется release-кодом.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

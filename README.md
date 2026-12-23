@@ -127,6 +127,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 8.5: после запуска проверенного установщика приложение завершается (`quit_for_update`) для замены файлов.
 - Stage 8.6: `npm run update-keygen` (Ed25519 PEM вне репо) и `npm run update-sign` (подпись манифеста canonical-строкой); workflow проверен локально (Node verify=true).
 - Stage 8.7: собственные Windows-установщики NSIS/MSI 0.1.0 (`npm run tauri build`), SHA-256 и инструкция — `docs/RELEASE_ARTIFACTS.md`.
+- Stage 6.1: ядро согласия удалённого управления (`remote_control.rs`: независимые permissions, per-session grant, stop/auto-stop, sequence replay protection), без сетевой/UI/ОС-интеграции.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

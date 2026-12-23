@@ -9,6 +9,7 @@ use tokio::sync::watch;
 mod storage;
 mod e2ee;
 mod updates;
+mod remote_control;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
