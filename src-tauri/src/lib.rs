@@ -309,7 +309,15 @@ struct StoredOneTimePrekey { key_id: i32, private_key: String, public_key: Strin
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct DevicePrekeys { signed_private: String, signed_public: String, one_time: Vec<StoredOneTimePrekey> }
+struct DevicePrekeys {
+    signed_private: String,
+    signed_public: String,
+    #[serde(default)]
+    identity_private: String,
+    #[serde(default)]
+    identity_public: String,
+    one_time: Vec<StoredOneTimePrekey>,
+}
 
 /// Loads or creates the Ed25519 identity keypair from the encrypted cache.
 async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
@@ -333,14 +341,30 @@ async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signatur
 async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, String> {
     use x25519_dalek::{PublicKey, StaticSecret};
     use base64::Engine;
-    if let Some(stored) = storage::load_json::<DevicePrekeys>(app, "device-prekeys.json").await? {
-        if !stored.signed_private.is_empty() { return Ok(stored); }
+    if let Some(mut stored) = storage::load_json::<DevicePrekeys>(app, "device-prekeys.json").await? {
+        if !stored.signed_private.is_empty() {
+            if stored.identity_private.is_empty() {
+                let mut identity_bytes = [0u8; 32];
+                ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut identity_bytes)
+                    .map_err(|_| "Не удалось создать X25519 identity key.".to_string())?;
+                let identity_secret = StaticSecret::from(identity_bytes);
+                let identity_public = PublicKey::from(&identity_secret);
+                stored.identity_private = base64::engine::general_purpose::STANDARD.encode(identity_bytes);
+                stored.identity_public = base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes());
+                storage::save_json(app, "device-prekeys.json", &stored).await?;
+            }
+            return Ok(stored);
+        }
     }
     let rng = ring::rand::SystemRandom::new();
     let mut signed_bytes = [0u8; 32];
     ring::rand::SecureRandom::fill(&rng, &mut signed_bytes).map_err(|_| "Не удалось создать prekey.".to_string())?;
     let signed_secret = StaticSecret::from(signed_bytes);
     let signed_public = PublicKey::from(&signed_secret);
+    let mut identity_bytes = [0u8; 32];
+    ring::rand::SecureRandom::fill(&rng, &mut identity_bytes).map_err(|_| "Не удалось создать X25519 identity key.".to_string())?;
+    let identity_secret = StaticSecret::from(identity_bytes);
+    let identity_public = PublicKey::from(&identity_secret);
     let mut one_time = Vec::with_capacity(20);
     for key_id in 1..=20 {
         let mut bytes = [0u8; 32];
@@ -356,6 +380,8 @@ async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, 
     let stored = DevicePrekeys {
         signed_private: base64::engine::general_purpose::STANDARD.encode(signed_bytes),
         signed_public: base64::engine::general_purpose::STANDARD.encode(signed_public.as_bytes()),
+        identity_private: base64::engine::general_purpose::STANDARD.encode(identity_bytes),
+        identity_public: base64::engine::general_purpose::STANDARD.encode(identity_public.as_bytes()),
         one_time,
     };
     storage::save_json(app, "device-prekeys.json", &stored).await?;
@@ -375,6 +401,7 @@ async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
     let body = serde_json::json!({
         "signedPrekeyPublic": prekeys.signed_public,
         "signedPrekeySignature": signature,
+        "identityKeyPublic": prekeys.identity_public,
         "oneTimePrekeys": one_time,
     });
     let response = http_client()
@@ -405,6 +432,8 @@ struct PeerPrekeyBundleDto {
     device_key: String,
     user_id: String,
     public_key: String,
+    #[serde(default)]
+    identity_key_public: String,
     signed_prekey_public: String,
     signed_prekey_signature: String,
     #[serde(default)]
@@ -438,9 +467,10 @@ fn peer_prekey_verify(bundle: PeerPrekeyBundleDto) -> Result<bool, String> {
     use base64::Engine;
     let decode = |value: &str| base64::engine::general_purpose::STANDARD.decode(value.trim()).map_err(|_| "Некорректный base64 в prekey bundle.".to_string());
     let identity = decode(&bundle.public_key)?;
+    let x25519_identity = decode(&bundle.identity_key_public)?;
     let signed = decode(&bundle.signed_prekey_public)?;
     let signature = decode(&bundle.signed_prekey_signature)?;
-    if identity.len() != 32 || signed.len() != 32 || signature.len() != 64 { return Ok(false); }
+    if identity.len() != 32 || x25519_identity.len() != 32 || signed.len() != 32 || signature.len() != 64 { return Ok(false); }
     let message = format!("opencord-prekey-v1|{}|{}", bundle.device_key, bundle.signed_prekey_public);
     Ok(UnparsedPublicKey::new(&ED25519, &identity).verify(message.as_bytes(), &signature).is_ok())
 }
@@ -1288,6 +1318,7 @@ mod prekey_verify_tests {
             device_key: device_key.into(),
             user_id: "33333333-3333-3333-3333-333333333333".into(),
             public_key: public_key.into(),
+            identity_key_public: base64::engine::general_purpose::STANDARD.encode([8u8; 32]),
             signed_prekey_public: signed_public.into(),
             signed_prekey_signature: signature.into(),
             signed_prekey_created_at: None,

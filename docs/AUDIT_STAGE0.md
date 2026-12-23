@@ -517,6 +517,13 @@
 - `encrypt_message(key, nonce12, aad, plaintext)` / `decrypt_message(...)` — ChaCha20-Poly1305 AEAD через `ring`; AAD аутентифицируется, ошибка тега/подмены → Err.
 - Unit-тесты (3): совпадение секрета инициатора/ответчика с OTP; без OTP + изменение публичного ключа; AEAD roundtrip + неверный AAD + подмена шифртекста. Tauri: **12 passed, 0 failed**.
 - Не подключено к Tauri-командам/React/сообщениям; нет X25519 identity key в `device-prekeys.json`/bundle (нужно для X3DH), состояний сессии, ratchet, шифрования вложений, safety number. Сервер по-прежнему хранит plaintext. X25519 identity key и Double Ratchet — следующие шаги 5.5b/5.6.
+
+## 41. Этап 5.5b — X25519 identity key в prekey bundle
+
+- Tauri `DevicePrekeys` дополнен `identity_private`/`identity_public` (serde default); при чтении старого `device-prekeys.json` без ключа генерируется X25519 identity key и файл перезаписывается (шифрованно). В `POST /devices/prekeys` отправляется `identityKeyPublic`.
+- Миграция `20261227000000_prekey_identity`: `devices.x25519_identity_public TEXT`; `PrekeyPublishInput.identity_key_public: Option<String>` валидируется 32 байтами и обновляется `COALESCE`; `PrekeyBundleDto.identity_key_public` обязателен в ответе bundle (иначе 404); `PeerPrekeyBundleDto` дополнен `identity_key_public`, `peer_prekey_verify` проверяет его длину 32.
+- Проверки: сервер 13 passed, Tauri 12 passed; миграция dry-run (`BEGIN; ALTER TABLE; ROLLBACK`); `tauri build` exit 0. VPS: бэкап `20261223T123921Z`, тег `opencord-backend:pre-d55-20261223`; миграция `20261227000000|t`, healthy, `/health/ready` ready, образ `sha256:d28ca989090c…`.
+- Всё ещё НЕТ: Tauri-команд X3DH-установления сессии, хранения состояния сессий, AEAD-конверта сообщений/вложений, Double Ratchet/safety number, UI-индикатора E2EE. Сервер хранит plaintext.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
