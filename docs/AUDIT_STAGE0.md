@@ -827,3 +827,12 @@
 - React: `ownBannerUrl/peerBannerUrl/bannerUploading`; загрузка по authUser/peer id; `uploadBanner()`; кнопка «Изменить баннер» рядом с аватаром; `.profile-banner` с background-image в поповере профиля и модалке собеседника; ключ `profile.changeBanner` ru/en, CSS.
 - Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0 (2 warnings unused app-параметров — не ошибки). VPS: бэкап `/opt/opencord/backups/20261223T162242Z`, тег `opencord-backend:pre-banner-20261223`, образ `sha256:ee02084bb94a…` healthy, `/health/ready` ready.
 - Ограничения: без кропа/сжатия/приватности; баннер доступен любому аутентифицированному; файл отдельно от users; live не проверялось.
+
+## 85. Stage 13.5 — приватность профиля (bio/avatar/banner)
+
+- Миграция `20261229000000_profile_privacy`: `users.show_bio`, `show_avatar`, `show_banner` BOOLEAN NOT NULL DEFAULT TRUE; down удаляет колонки. `UserDto` (server/Tauri) дополнен флагами (serde default в Tauri); AuthUser TS — `showBio?/showAvatar?/showBanner?`.
+- Сервер: login/me/update_profile SELECT и UserDto включают флаги; `ProfileUpdate` принимает `showBio/showAvatar/showBanner` optional; update через COALESCE. `profile_by_id` маскирует `bio` в пустую строку при `show_bio=false`. `get_avatar`/`get_banner` проверяют `show_avatar`/`show_banner`: чужому при false → 404, владельцу файл отдаётся.
+- Tauri `profile_update(app, display_name, bio, show_bio, show_avatar, show_banner)` шлёт JSON с флагами.
+- React: `showBioDraft/showAvatarDraft/showBannerDraft` синхронизируются с authUser; `saveProfile` отправляет displayName/bio/флаги, сохраняет при изменении любого; форма добавляет 3 чекбокса (`profile.showBio/showAvatar/showBanner`), disabled-состояние кнопки учитывает bio/privacy; CSS `.profile-privacy-check`.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0; миграция dry-run. VPS: бэкап `/opt/opencord/backups/20261223T163239Z`, тег `opencord-backend:pre-profileprivacy-20261223`, миграция `20261229000000|t`, образ `sha256:c3f4339ccdd3…` healthy, `/health/ready` ready.
+- Ограничения: приватность только для bio/avatar/banner; статус/имя/username, last seen и метаданные не настраиваются; аватар/баннер всё ещё отдаются владельцу; live не проверялось.

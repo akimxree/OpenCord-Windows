@@ -1515,3 +1515,5 @@ textarea:focus-visible,
 .peer-profile-head small { display: block; margin-top: 2px; color: #9a9ca8; }
 
 .profile-banner { height: 70px; margin: 0 0 8px; border-radius: 10px; background-color: rgba(255,255,255,.06); background-size: cover; background-position: center; }
+
+.profile-privacy-check { display: inline-flex; align-items: center; gap: 4px; color: #a8b0bb; font-size: 10px; }

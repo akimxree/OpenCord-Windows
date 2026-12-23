@@ -70,6 +70,12 @@ struct UserDto {
     status: String,
     #[serde(default)]
     bio: String,
+    #[serde(default)]
+    show_bio: bool,
+    #[serde(default)]
+    show_avatar: bool,
+    #[serde(default)]
+    show_banner: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -185,7 +191,7 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
 }
 
 #[tauri::command]
-async fn profile_update(app: tauri::AppHandle, display_name: String, bio: Option<String>) -> Result<UserDto, String> {
+async fn profile_update(app: tauri::AppHandle, display_name: String, bio: Option<String>, show_bio: Option<bool>, show_avatar: Option<bool>, show_banner: Option<bool>) -> Result<UserDto, String> {
     let name = display_name.trim().to_string();
     if name.is_empty() || name.chars().count() > 64 || name.chars().any(|ch| ch.is_control()) {
         return Err("Имя должно содержать от 1 до 64 символов.".to_string());
@@ -194,7 +200,7 @@ async fn profile_update(app: tauri::AppHandle, display_name: String, bio: Option
     let token = read_session_token()?;
     let response = http_client().patch(format!("{api_base}/auth/profile"))
         .bearer_auth(token)
-        .json(&serde_json::json!({ "displayName": name, "bio": bio }))
+        .json(&serde_json::json!({ "displayName": name, "bio": bio, "showBio": show_bio, "showAvatar": show_avatar, "showBanner": show_banner }))
         .send().await
         .map_err(|_| "Не удалось обновить профиль. Проверьте соединение.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
