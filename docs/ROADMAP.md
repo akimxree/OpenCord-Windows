@@ -337,3 +337,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [ ] Нет ротации/пополнения исчерпанных OTP: после 20 handshake-расходов новые OTP не генерируются автоматически (bundle продолжает работать по signed prekey без OTP)
 - [x] Stage 5.5x: сервер `GET /devices/prekeys/status` (availableOtp); Tauri при `published=true` проверяет остаток и при `<5` генерирует 20 новых OTP с возрастающими key_id, переносит старые в `archived_one_time` (до 200, используются для расшифровки in-flight handshake), публикует новый набор; при `published=false` публикация первого набора как раньше
 - [ ] Ротация signed prekey и синхронизация OTP между устройствами не реализованы; архив ограничен 200 ключами
+- [x] Stage 8.5: `quit_for_update` — после alert о запуске установщика UI вызывает Tauri-команду завершения приложения (`app.exit(0)`), чтобы установщик мог заменить файлы; ключ `updates.installerStarted` уточняет, что приложение закроется

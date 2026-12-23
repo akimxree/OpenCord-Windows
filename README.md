@@ -124,6 +124,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 8.4: `launch_update_installer` — запуск только `.exe` из `app_data_dir/updates` по кнопке после скачивания (без авто-перезапуска).
 - Stage 5.5w: запрет повторной публикации использованных OTP (`DevicePrekeys.published`).
 - Stage 5.5x: `GET /devices/prekeys/status` и автоматическая ротация 20 OTP при остатке <5 (архив старых приватных ключей до 200).
+- Stage 8.5: после запуска проверенного установщика приложение завершается (`quit_for_update`) для замены файлов.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

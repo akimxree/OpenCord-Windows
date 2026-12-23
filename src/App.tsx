@@ -157,7 +157,7 @@ export default function App() {
     finally { setUpdateDownloading(false); }
   };
   const launchUpdate = async () => {
-    try { await invoke('launch_update_installer', { path: updateDownloadPath }); window.alert(t('updates.installerStarted')); }
+    try { await invoke('launch_update_installer', { path: updateDownloadPath }); window.alert(t('updates.installerStarted')); await invoke('quit_for_update'); }
     catch (error) { setUpdateDownloadError(localizeError(String(error))); }
   };
   const showSafetyNumber = async () => {
