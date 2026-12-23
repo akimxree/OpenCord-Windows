@@ -288,7 +288,7 @@ struct FriendUserDto { id: String, username: String, display_name: String, statu
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FriendsOverviewDto { friends: Vec<FriendUserDto>, incoming: Vec<FriendUserDto>, outgoing: Vec<FriendUserDto> }
+struct FriendsOverviewDto { friends: Vec<FriendUserDto>, incoming: Vec<FriendUserDto>, outgoing: Vec<FriendUserDto>, #[serde(default)] blocked: Vec<FriendUserDto> }
 
 async fn friend_post(path: String, body: Option<serde_json::Value>) -> Result<(), String> {
     let api_base = api_base()?;
@@ -326,6 +326,7 @@ async fn friends_search(query: String) -> Result<Vec<FriendUserDto>, String> {
 #[tauri::command] async fn friends_cancel(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/cancel"), None).await }
 #[tauri::command] async fn friends_remove(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/remove"), None).await }
 #[tauri::command] async fn friends_block(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/block"), None).await }
+#[tauri::command] async fn friends_unblock(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/unblock"), None).await }
 
 #[tauri::command]
 async fn auth_logout() -> Result<(), String> {
@@ -2211,7 +2212,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, profile_update, profile_get, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
+        .invoke_handler(tauri::generate_handler![auth_login, profile_update, profile_get, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

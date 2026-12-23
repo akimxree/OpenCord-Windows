@@ -866,3 +866,11 @@
 - Остальные участники/статусы не затронуты; миграций/UI изменений нет. Сервер 13 passed, Tauri 33 passed.
 - VPS: бэкап `/opt/opencord/backups/20261223T170557Z`, тег `opencord-backend:pre-blockenforce-20261223`, образ `sha256:4f3d3db66561…` healthy, `/health/ready` ready.
 - Ограничения: нет unblock API/UI; блокировка не мешает уже начатому звонку завершиться (end тоже отклоняется как blocked — выход по локальному таймауту), нет уведомления отправителю о причине; live не проверялось.
+
+## 90. Stage 15.1d — разблокировка пользователей
+
+- Сервер `friends::overview` добавил `blocked` (JOIN users, status='blocked', requested_by=$1 — только собственные блокировки); `FriendsOverviewDto` дополнен полем. `friends::unblock` (POST /friends/{id}/unblock) удаляет пару со status='blocked' и requested_by=me, иначе NotFound; маршрут добавлен в `server/src/lib.rs`.
+- Tauri: `FriendsOverviewDto.blocked` (serde default), команда `friends_unblock(user_id)` через `friend_post`; зарегистрирована.
+- React: FriendsOverview type с blocked; в модалке друзей секция «Заблокированные» (только если непустая) с кнопкой «Разблокировать» → `friends_unblock`, затем перезагрузка overview. Ключи `friends.blocked/unblock` ru/en.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T171552Z`, тег `opencord-backend:pre-unblock-20261223`, образ `sha256:3103a626cb2a…` healthy, `/health/ready` ready.
+- Ограничения: unblock возможен только для собственной блокировки; если заблокировал собеседник, пользователь этого не видит в blocked-списке и не может снять блокировку; live не проверялось.

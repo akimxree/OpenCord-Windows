@@ -18,6 +18,7 @@ pub struct FriendsOverviewDto {
     pub friends: Vec<FriendUserDto>,
     pub incoming: Vec<FriendUserDto>,
     pub outgoing: Vec<FriendUserDto>,
+    pub blocked: Vec<FriendUserDto>,
 }
 
 #[derive(Deserialize)]
@@ -60,13 +61,21 @@ pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Resu
          WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by=$1\
          ORDER BY f.updated_at DESC"
     );
+    let blocked_sql = format!(
+        "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
+         FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
+         WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='blocked' AND f.requested_by=$1 \
+         ORDER BY u.display_name"
+    );
     let friends = sqlx::query(&friends_sql).bind(me).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?
         .iter().map(map_user).collect::<Result<Vec<_>, _>>()?;
     let incoming = sqlx::query(&incoming_sql).bind(me).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?
         .iter().map(map_user).collect::<Result<Vec<_>, _>>()?;
     let outgoing = sqlx::query(&outgoing_sql).bind(me).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?
         .iter().map(map_user).collect::<Result<Vec<_>, _>>()?;
-    Ok(Json(FriendsOverviewDto { friends, incoming, outgoing }))
+    let blocked = sqlx::query(&blocked_sql).bind(me).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?
+        .iter().map(map_user).collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(FriendsOverviewDto { friends, incoming, outgoing, blocked }))
 }
 
 pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(query): Query<SearchQuery>) -> Result<Json<Vec<FriendUserDto>>, AppError> {
@@ -152,5 +161,14 @@ pub async fn block(State(state): State<AppState>, headers: HeaderMap, Path(other
         "INSERT INTO friendships (user_low,user_high,requested_by,status) VALUES ($1,$2,$3,'blocked') \
          ON CONFLICT (user_low,user_high) DO UPDATE SET status='blocked', requested_by=$3, updated_at=now()"
     ).bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn unblock(State(state): State<AppState>, headers: HeaderMap, Path(other): Path<Uuid>) -> Result<StatusCode, AppError> {
+    let me = authenticated_user(&state, &headers).await?;
+    let (low, high) = ordered(me, other);
+    let result = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='blocked' AND requested_by=$3")
+        .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    if result.rows_affected() == 0 { return Err(AppError::NotFound); }
     Ok(StatusCode::NO_CONTENT)
 }

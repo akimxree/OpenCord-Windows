@@ -28,6 +28,7 @@ pub fn app(state: AppState) -> Router {
         .route("/friends/{id}/cancel", post(routes::friends::cancel))
         .route("/friends/{id}/remove", post(routes::friends::remove))
         .route("/friends/{id}/block", post(routes::friends::block))
+        .route("/friends/{id}/unblock", post(routes::friends::unblock))
         .route("/auth/avatar", post(routes::auth::upload_avatar))
         .route("/auth/banner", post(routes::auth::upload_banner))
         .route("/users/{id}/banner", get(routes::auth::get_banner))
