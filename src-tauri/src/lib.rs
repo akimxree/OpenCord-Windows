@@ -985,6 +985,18 @@ async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, me
             }
         }
     }
+    // Double Ratchet reply previews are a copy of an already consumed ciphertext;
+    // the plaintext is available in the encrypted local history cache.
+    if let Some(reply_id) = message.reply_to_message_id.as_ref() {
+        if let Ok(Some(cache)) = storage::load_json::<DirectConversationDto>(app, "history-cache.json").await {
+            if let Some(original) = cache.messages.iter().find(|item| &item.id == reply_id) {
+                if !original.content.is_empty() && !original.content.starts_with(e2ee::ENVELOPE_PREFIX) {
+                    message.reply_to_content = Some(original.content.clone());
+                    return Ok(());
+                }
+            }
+        }
+    }
     message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
     Ok(())
 }

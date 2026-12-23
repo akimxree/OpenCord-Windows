@@ -615,6 +615,11 @@
 - `encrypt_outgoing_text`: `dr.next_send() -> (seq,key,ratchet_pub,prev_count)`; envelope v1 JSON получает `dr:2, r:b64(ratchet_pub), pn:prev_count, s=seq`; AAD `opencord-msg-v1|conv|device|seq:N|r:<b64>|pn:<n>`; snapshot и `sent_keys` сохраняются в зашифрованном `e2ee-sessions.json`.
 - `decrypt_dr_message` (dr=2): при отсутствии DR-сессии ответчик выводит X3DH shared secret и `DoubleRatchet::responder(shared, signed_prekey_private)`; входящие — `receive(r_pub,pn,seq)` (DH-step + skipped keys) с сохранением состояния только после AEAD; свои сообщения — по `sent_keys(seq,ratchet_pub)`; старые `wire.s`-без-dr и статические конверты идут прежними ветками.
 - Проверки: Tauri **23 passed** (добавлен snapshot roundtrip), `tauri build` exit 0. Сервер не менялся (13 passed). Ограничения: живой двусторонний сценарий не проверялся; reply-превью DR-сообщений — плейсхолдер; вложения/реакции/метаданные plaintext; `peer_public_key` responder-сессии заполняется только при следующей отправке; multi-device не поддержан.
+
+## 56. Этап 5.5q — reply-превью для Double Ratchet из локального кэша
+
+- `decrypt_reply_preview`: если `reply_to_content` — `OCE2E1:`-конверт и не расшифровался legacy/сессионным ключом (DR-конверт с consumed ciphertext), Tauri загружает `history-cache.json` (шифрованный) и ищет сообщение с `id == message.reply_to_message_id`; берёт его уже расшифрованный `content`, если он непустой и не конверт. Если оригинала в кэше нет — placeholder «🔒 Зашифрованный ответ».
+- Ограничение: работает после сохранения истории (App сохраняет `history-cache` после загрузки/изменений); для ещё не закэшированного оригинала будет placeholder до следующего обновления кэша. Tauri: 23 passed, `tauri build` exit 0; сервер не менялся.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
