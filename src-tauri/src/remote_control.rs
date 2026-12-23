@@ -106,6 +106,39 @@ impl RemotePermissions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteArea { View, Mouse, Keyboard, Files }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RemoteInputAction {
+    MouseMove { x: u16, y: u16 },
+    MouseButton { left: bool, down: bool, x: u16, y: u16 },
+    MouseWheel { delta: i32 },
+    Key { vk: u16, up: bool },
+}
+
+impl RemoteInputAction {
+    pub fn area(&self) -> RemoteArea {
+        match self {
+            RemoteInputAction::Key { .. } => RemoteArea::Keyboard,
+            _ => RemoteArea::Mouse,
+        }
+    }
+}
+
+#[cfg(windows)]
+pub fn execute_input_action(action: &RemoteInputAction) -> Result<(), String> {
+    match action {
+        RemoteInputAction::MouseMove { x, y } => win_input::send_mouse_move(*x, *y),
+        RemoteInputAction::MouseButton { left, down, x, y } => win_input::send_mouse_button(*left, *down, *x, *y),
+        RemoteInputAction::MouseWheel { delta } => win_input::send_mouse_wheel(*delta),
+        RemoteInputAction::Key { vk, up } => win_input::send_key(*vk, *up),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn execute_input_action(_action: &RemoteInputAction) -> Result<(), String> {
+    Err("Remote input injection is only implemented on Windows.".to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteState { Requested, Active, Denied, Stopped }
 

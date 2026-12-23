@@ -547,6 +547,50 @@ fn verify_update_manifest(current_version: String, manifest_json: String, public
     updates::verify_and_check(&current_version, &manifest, &public_key_base64)
 }
 
+#[derive(Default)]
+struct RemoteInputManager(std::sync::Mutex<Option<remote_control::RemoteControlSession>>);
+
+#[tauri::command]
+fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    let session = remote_control::RemoteControlSession::request(&id, &requester_id, permissions)?;
+    *state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())? = Some(session);
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.grant(permissions)
+}
+
+#[tauri::command]
+fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    guard.as_mut().ok_or_else(|| "No remote-control request is pending.".to_string())?.deny()
+}
+
+#[tauri::command]
+fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?.stop()
+}
+
+#[tauri::command]
+fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    if let Some(session) = guard.as_mut() { session.on_call_or_screen_ended(); }
+    *guard = None;
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, seq: u64, action: remote_control::RemoteInputAction) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|_| "Remote input state is unavailable.".to_string())?;
+    let session = guard.as_mut().ok_or_else(|| "No remote-control session is active.".to_string())?;
+    session.authorize_input(seq, action.area())?;
+    remote_control::execute_input_action(&action)
+}
+
 #[tauri::command]
 async fn check_updates(app: tauri::AppHandle) -> Result<updates::UpdateCheck, String> {
     let manifest_url = std::env::var("OPENCORD_UPDATE_MANIFEST_URL")
@@ -1964,7 +2008,8 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log])
+        .manage(RemoteInputManager::default())
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
