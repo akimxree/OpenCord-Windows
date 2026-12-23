@@ -5,6 +5,7 @@ use sha1::Sha1;
 use std::{env, time::{SystemTime, UNIX_EPOCH}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{error::AppError, routes::messages::authenticated_user, state::{AppState, CallEvent}};
@@ -55,6 +56,14 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
          AND ((user_low=$1 AND user_high=$2) OR (user_low=$2 AND user_high=$1)))"
     ).bind(sender_id).bind(input.target_user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if blocked { return Err(AppError::BadRequest); }
+
+    if input.signal_type.starts_with("remote_") && input.signal_type != "remote_input" {
+        let payload_text = serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string());
+        if let Err(error) = sqlx::query("INSERT INTO remote_audit_events (id,actor_id,peer_id,call_id,conversation_id,signal_type,payload) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+            .bind(Uuid::new_v4()).bind(sender_id).bind(input.target_user_id).bind(input.call_id).bind(input.conversation_id).bind(&input.signal_type).bind(payload_text)
+            .execute(&state.db).await
+        { tracing::error!(error = %error, "remote audit insert failed"); }
+    }
 
     let _ = state.call_events.send(CallEvent {
         recipient_id: input.target_user_id,
@@ -128,4 +137,34 @@ pub async fn ice_config(
     });
 
     Ok(Json(IceConfigResponse { ice_servers, expires_at, turn_configured: true }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAuditDto {
+    id: Uuid,
+    actor_id: Uuid,
+    peer_id: Uuid,
+    call_id: Uuid,
+    conversation_id: Uuid,
+    signal_type: String,
+    payload: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn remote_audit(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<RemoteAuditDto>>, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    let rows = sqlx::query("SELECT id,actor_id,peer_id,call_id,conversation_id,signal_type,payload,created_at FROM remote_audit_events WHERE actor_id=$1 OR peer_id=$1 ORDER BY created_at DESC LIMIT 100")
+        .bind(user_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+    let events = rows.iter().map(|row| Ok(RemoteAuditDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        actor_id: row.try_get("actor_id").map_err(|_| AppError::Internal)?,
+        peer_id: row.try_get("peer_id").map_err(|_| AppError::Internal)?,
+        call_id: row.try_get("call_id").map_err(|_| AppError::Internal)?,
+        conversation_id: row.try_get("conversation_id").map_err(|_| AppError::Internal)?,
+        signal_type: row.try_get("signal_type").map_err(|_| AppError::Internal)?,
+        payload: row.try_get("payload").map_err(|_| AppError::Internal)?,
+        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
+    })).collect::<Result<Vec<_>, AppError>>()?;
+    Ok(Json(events))
 }

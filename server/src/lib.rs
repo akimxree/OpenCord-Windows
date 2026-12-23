@@ -56,6 +56,7 @@ pub fn app(state: AppState) -> Router {
         .route("/devices/{id}", axum::routing::delete(routes::devices::revoke))
         .route("/calls/signal", post(routes::calls::signal))
         .route("/calls/ice-config", get(routes::calls::ice_config))
+        .route("/calls/remote-audit", get(routes::calls::remote_audit))
         .route("/ws", get(routes::ws::connect))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

@@ -1532,3 +1532,8 @@ textarea:focus-visible,
 .auth-switch { display: block; margin: 8px auto 0; border: 0; background: transparent; color: #a8b0bb; font: inherit; font-size: 11px; cursor: pointer; text-decoration: underline; }
 
 .recovery-codes { padding: 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 8px; background: rgba(255,255,255,.04); font-size: 11px; line-height: 1.7; user-select: text; white-space: pre; }
+
+.audit-list { display: grid; gap: 6px; margin-top: 8px; }
+.audit-row { padding: 6px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; overflow-wrap: anywhere; }
+.audit-row strong { font-size: 11px; }
+.audit-row small { display: block; margin-top: 2px; color: #9a9ca8; font-size: 10px; }
