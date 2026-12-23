@@ -164,3 +164,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 6.10: серверный аудит remote request/consent/stop — таблица `remote_audit_events`, GET /calls/remote-audit, Tauri `remote_audit_list` и модалка в профиле.
 - Stage 6.11: обратная связь о дропах ввода — owner отправляет подписанный `remote_input_drop`, контроллёр видит предупреждение.
 - Stage 6.12: permission-aware remote UI — overlay ввода только при mouse/keyboard, проверка разрешений на клиенте, кнопка «Отправить файл» при files.
+- Stage 8.9: авто-проверка обновлений после входа; финальные MSI/NSIS пересобраны с новыми функциями.

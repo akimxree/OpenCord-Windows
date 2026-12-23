@@ -947,3 +947,9 @@
 - При `remoteGranted.files` в remote bar контроллёра показана кнопка «Отправить файл» (`remote.sendFile`), вызывающая существующий `uploadAttachment()` (Tauri `attachments_upload`, E2EE encrypt attachment flow). Tauri/сервер/схема не менялись.
 - Проверки: `tsc --noEmit` 0, `tauri build` exit 0; сервер 13 passed, Tauri 33 passed. Live не проверялось.
 - Ограничения: файловый режим — передача файла в чат, не доступ к файловой системе удалённого ПК; view — обычный screen share; при files-only остаётся только кнопка файла; live не проверялось.
+
+## 100. Stage 8.9 — авто-проверка обновлений и финальная пересборка установщиков
+
+- React: useEffect при `authUser?.id` вызывает `check_updates` (существующий custom Ed25519 manifest verification); при `available` заполняет updateCheck, очищает ошибки/путь и открывает updates modal; ошибки (включая отсутствие `OPENCORD_UPDATE_MANIFEST_URL/PUBLIC_KEY`) тихо игнорируются. Ручная кнопка «Обновления» остаётся.
+- `npm run tauri build` (full bundle) exit 0; пересобраны после всех изменений: NSIS `OpenCord_0.1.0_x64-setup.exe` 2.70 MiB SHA256 `753952d39878…2ee1`, MSI 3.78 MiB SHA256 `b99dea76348b…6e66`; `docs/RELEASE_ARTIFACTS.md` обновлён.
+- Проверки: Tauri 33 passed (сервер не менялся, 13 passed), `tsc --noEmit` 0. VPS-деплой не требовался. Установщики не подписаны, не опубликованы, установка не проверялась.

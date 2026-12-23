@@ -169,6 +169,14 @@ export default function App() {
   const [updateDownloading, setUpdateDownloading] = useState(false);
   const [updateDownloadPath, setUpdateDownloadPath] = useState('');
   const [updateDownloadError, setUpdateDownloadError] = useState('');
+  useEffect(() => {
+    if (!authUser?.id) return;
+    let active = true;
+    void invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')
+      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); } })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [authUser?.id]);
   const checkUpdates = async () => {
     setUpdatesOpen(true); setUpdateCheck(null); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdateLoading(true);
     try { setUpdateCheck(await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')); }
