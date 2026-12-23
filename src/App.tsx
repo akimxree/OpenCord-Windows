@@ -277,6 +277,7 @@ export default function App() {
   const [remoteIncoming, setRemoteIncoming] = useState<{ fromUserId: string; permissions: RemotePermissions } | null>(null);
   const [remoteSelection, setRemoteSelection] = useState<RemotePermissions>({ view: false, mouse: false, keyboard: false, files: false });
   const remoteSeqRef = useRef(0);
+  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<void>) | null>(null);
   const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
   const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
   const stickerRateRef = useRef<number[]>([]);
@@ -897,7 +898,6 @@ export default function App() {
       }
     } catch (error) { announce(localizeError(String(error))); }
   };
-  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<void>) | null>(null);
   sendRemoteSignalRef.current = sendRemoteSignal;
   const requestRemoteControl = async () => {
     if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
