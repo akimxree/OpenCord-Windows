@@ -546,6 +546,12 @@
 - `src-tauri/src/e2ee.rs`: `directional_chains(shared, initiator)` выводит две цепочки через HKDF-SHA256 (`opencord-chain-a-v1` / `opencord-chain-b-v1`), инициатор отправляет по A/принимает по B, ответчик наоборот; `chain_step(chain_key)` — `message_key = HMAC-SHA256(chain, "opencord-msg-key-v1")`, `next_chain = HMAC-SHA256(chain, "opencord-chain-step-v1")`; старую цепочку вызывающий обязан не сохранять.
 - Unit-тесты: зеркальность directional chains и различие направлений; разные последовательные message keys; детерминированность. Tauri: **15 passed, 0 failed**.
 - Не интегрировано: `OCE2E1:`-конверты пока используют статический X3DH shared key с random nonce; цепочки/состояние ratchet не подключены к `E2eeSessionRecord`, нет Double Ratchet DH-step и хранения skipped keys. Сервер хранит метаданные/вложения plaintext.
+
+## 45. Этап 5.5f — safety number (ядро)
+
+- `src-tauri/src/e2ee.rs::safety_number(user_a, identity_a, user_b, identity_b)`: сортирует пары (user_id, identity public key), SHA-256 over `opencord-safety-v1` + данные, расширение вторым SHA-256 до 64 байт, 12 групп по 5 цифр (60-значный код), независим от порядка аргументов и меняется при смене ключа/user id.
+- Unit-тест: порядок аргументов не важен, 12 групп, только цифры/пробелы, изменение ключа или user id меняет код. Tauri: **16 passed, 0 failed**.
+- Не подключено: UI верификации, получение peer identity key без расхода OTP; сервер/DB не менялись.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

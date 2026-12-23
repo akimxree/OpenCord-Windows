@@ -297,3 +297,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] UI-формулировки: `composer.footnotePrivate` → «ТЕКСТ E2EE · ВЛОЖЕНИЯ НЕ ШИФРУЮТСЯ / TEXT E2EE · ATTACHMENTS NOT ENCRYPTED», `chat.privateConnectionHint` описывает шифрование текста и отсутствие шифрования вложений/реакций/метаданных
 - [x] Stage 5.5e: в `e2ee.rs` — `directional_chains(shared, initiator)` (HKDF цепочки A/B, зеркальные для сторон) и `chain_step(chain)` (HMAC-SHA256 message key + next chain key), 2 unit-теста — Tauri **15 passed**
 - [ ] Цепочки ещё не интегрированы в `OCE2E1:`-конверты/сессии (сейчас статический shared key + random nonce)
+- [x] Stage 5.5f: `e2ee::safety_number(user_a, identity_a, user_b, identity_b)` — 60-значный Signal-style код (12 групп по 5 цифр) из SHA-256 двух identity-ключей и user id, независим от порядка аргументов; unit-тест (16 Tauri tests)
+- [ ] Safety number не подключён к UI/получению peer identity key (команда/экран верификации)

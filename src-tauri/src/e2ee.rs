@@ -6,6 +6,7 @@
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
 use ring::hkdf::{Salt, HKDF_SHA256, KeyType};
 use ring::hmac;
+use ring::digest::{digest, SHA256};
 use x25519_dalek::{PublicKey, StaticSecret};
 
 const X3DH_INFO: &[u8] = b"opencord-x3dh-v1";
@@ -93,6 +94,40 @@ fn hmac_sha256(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
 /// The old chain key must not be retained for forward secrecy.
 pub fn chain_step(chain_key: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (hmac_sha256(chain_key, b"opencord-msg-key-v1"), hmac_sha256(chain_key, b"opencord-chain-step-v1"))
+}
+
+/// 60-digit Signal-style safety number for manual key verification. Both
+/// participants compute the same value regardless of argument order.
+pub fn safety_number(
+    user_a: &str,
+    identity_a: &[u8],
+    user_b: &str,
+    identity_b: &[u8],
+) -> String {
+    let mut left = (user_a, identity_a);
+    let mut right = (user_b, identity_b);
+    if left > right { std::mem::swap(&mut left, &mut right); }
+    let mut input = Vec::with_capacity(left.0.len() + left.1.len() + right.0.len() + right.1.len() + 20);
+    input.extend_from_slice(b"opencord-safety-v1");
+    input.extend_from_slice(left.0.as_bytes());
+    input.extend_from_slice(left.1);
+    input.extend_from_slice(right.0.as_bytes());
+    input.extend_from_slice(right.1);
+    let first = digest(&SHA256, &input);
+    let mut second_input = input.clone();
+    second_input.extend_from_slice(first.as_ref());
+    second_input.extend_from_slice(b"opencord-safety-v1-extend");
+    let second = digest(&SHA256, &second_input);
+    let mut bytes = Vec::with_capacity(64);
+    bytes.extend_from_slice(first.as_ref());
+    bytes.extend_from_slice(second.as_ref());
+    let mut groups = Vec::with_capacity(12);
+    for chunk in bytes.chunks(5).take(12) {
+        let mut value = 0u64;
+        for byte in chunk { value = (value << 8) | u64::from(*byte); }
+        groups.push(format!("{:05}", value % 100_000));
+    }
+    groups.join(" ")
 }
 
 /// Encrypts a message with ChaCha20-Poly1305. Caller must supply a unique
@@ -244,5 +279,19 @@ mod tests {
         let _ = chain;
         let (first, _) = chain_step(&directional_chains(&[32u8; 32], true).unwrap().0);
         assert_eq!(first, key1);
+    }
+
+    #[test]
+    fn safety_number_is_order_independent_and_key_bound() {
+        let a = [51u8; 32];
+        let b = [52u8; 32];
+        let ab = safety_number("user-a", &a, "user-b", &b);
+        assert_eq!(ab, safety_number("user-b", &b, "user-a", &a));
+        assert_eq!(ab.split(' ').count(), 12);
+        assert!(ab.chars().all(|c| c.is_ascii_digit() || c == ' '));
+        let mut changed = b;
+        changed[0] ^= 1;
+        assert_ne!(ab, safety_number("user-a", &a, "user-b", &changed));
+        assert_ne!(ab, safety_number("user-a", &a, "user-c", &b));
     }
 }
