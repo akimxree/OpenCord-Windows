@@ -473,6 +473,11 @@
 - Удалён неиспользуемый компонент `src/components/call/CallDeviceSettings.tsx` (нигде не импортировался; содержал дублирующие русские строки настроек).
 - Из `src-tauri/Cargo.toml` удалена зависимость `tauri-plugin-opener` (плагин не регистрировался с пакета D16); `Cargo.lock` обновлён.
 - Проверки: `cargo check`, `cargo test --locked` — 8 passed, `npm run tauri build -- --no-bundle` — exit 0. Сервер не менялся (13 passed).
+
+## 34. Честные формулировки приватности в UI
+
+- Исправлены вводящие в заблуждение строки: `chat.privateConnection` → «TLS-соединение с сервером / TLS connection to server», `chat.privateConnectionHint` → сообщения хранятся на сервере OpenCord, E2EE пока не включён; `composer.footnotePrivate` → «TLS ДО СЕРВЕРА · E2EE НЕ ВКЛЮЧЁН / TLS TO SERVER · E2EE NOT ENABLED».
+- Проверки: `npx tsc --noEmit` 0 ошибок, `npm run tauri build -- --no-bundle` exit 0. Rust не менялся (сервер 13 passed, Tauri 8 passed).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

@@ -274,3 +274,4 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 ## OpenCord 2.0 — гигиена D17 (пакет 1.7)
 - [x] Удалены неиспользуемая зависимость `tauri-plugin-opener` из `src-tauri/Cargo.toml` (lock обновлён) и мёртвый компонент `src/components/call/CallDeviceSettings.tsx` (нигде не импортировался)
 - [x] `cargo check`/`cargo test --locked` (8 passed) и `npm run tauri build -- --no-bundle` (exit 0) после изменений
+- [x] Честные формулировки приватности: вместо «Private connection / Приватность по умолчанию» UI показывает «TLS-соединение с сервером» и предупреждение, что сообщения хранятся на сервере, а E2EE пока не включён

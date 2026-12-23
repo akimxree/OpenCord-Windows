@@ -88,6 +88,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - [docs/E2EE_THREAT_MODEL.md](docs/E2EE_THREAT_MODEL.md) — модель угроз и архитектура E2EE (дизайн 5.2; пока НЕ реализовано).
 - [docs/PACKAGE-2.0-STAGE5.3.md](docs/PACKAGE-2.0-STAGE5.3.md) — Ed25519-идентичность устройства: приватный ключ в зашифрованном локальном хранилище, публичный ключ регистрируется на сервере.
 - Гигиена D17: удалён неиспользуемый `CallDeviceSettings.tsx` и зависимость `tauri-plugin-opener` (см. `docs/AUDIT_STAGE0.md`, раздел 33).
+- Честные формулировки приватности: UI больше не заявляет E2EE, а описывает TLS и хранение сообщений на сервере.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
