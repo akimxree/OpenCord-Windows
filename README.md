@@ -159,3 +159,4 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 14.1b: смена пароля отзывает остальные сессии и их presence-регистрации (текущая остаётся).
 - Stage 14.1c: rate limits — смена пароля 5/5 мин, friend request 20/мин (in-memory).
 - Stage 5.7: автоматическая ротация signed prekey раз в 7 дней с архивом (20), передачей `spk` в handshake и выбором старого ключа responder'ом.
+- Stage 14.2: публичная регистрация — POST /auth/register + Tauri auth_register + режим регистрации на экране входа (без восстановления доступа).

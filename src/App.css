@@ -1528,3 +1528,5 @@ textarea:focus-visible,
 
 .password-form { display: grid; gap: 7px; margin: 8px 0; }
 .password-form input { padding: 7px 9px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; background: rgba(255,255,255,.05); color: inherit; font: inherit; font-size: 11px; }
+
+.auth-switch { display: block; margin: 8px auto 0; border: 0; background: transparent; color: #a8b0bb; font: inherit; font-size: 11px; cursor: pointer; text-decoration: underline; }

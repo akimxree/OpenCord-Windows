@@ -21,6 +21,7 @@ pub struct AppState {
     pub remote_input_limiter: Arc<RateLimiter>,
     pub password_limiter: Arc<RateLimiter>,
     pub friend_request_limiter: Arc<RateLimiter>,
+    pub registration_limiter: Arc<RateLimiter>,
 }
 
 #[derive(Clone, Debug)]
@@ -73,6 +74,7 @@ impl AppState {
             remote_input_limiter: Arc::new(RateLimiter::new(1200, Duration::from_secs(10))),
             password_limiter: Arc::new(RateLimiter::new(5, Duration::from_secs(300))),
             friend_request_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(60))),
+            registration_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
         }
     }
 }

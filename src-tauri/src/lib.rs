@@ -143,6 +143,37 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
 }
 
 #[tauri::command]
+async fn auth_register(app: tauri::AppHandle, username: String, password: String, display_name: String) -> Result<UserDto, String> {
+    let api_base = api_base()?;
+    let identity = device_identity(&app).await?;
+    let public_key = device_public_key(&app).await?;
+    let response = http_client()
+        .post(format!("{api_base}/auth/register"))
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-public-key", &public_key)
+        .header("x-opencord-device-name", &identity.name)
+        .json(&serde_json::json!({ "username": username, "password": password, "displayName": display_name }))
+        .send().await
+        .map_err(|_| "Не удалось подключиться к серверу OpenCord.".to_string())?;
+    if !response.status().is_success() {
+        return Err(if response.status() == reqwest::StatusCode::BAD_REQUEST {
+            "Не удалось зарегистрироваться: имя пользователя занято или данные не соответствуют требованиям.".to_string()
+        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            "Слишком много попыток регистрации. Попробуйте позже.".to_string()
+        } else {
+            format!("Сервер вернул ошибку: HTTP {}", response.status())
+        });
+    }
+    let login: LoginResponse = response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+    token_entry()?
+        .set_password(&login.token)
+        .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
+    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    let _ = prekeys_publish_inner(&app).await;
+    Ok(login.user)
+}
+
+#[tauri::command]
 async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> {
     let api_base = api_base()?;
     let identity = device_identity(&app).await?;
@@ -2274,7 +2305,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, password_change, profile_update, profile_get, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, password_change, profile_update, profile_get, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

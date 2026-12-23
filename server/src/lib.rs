@@ -16,6 +16,7 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(routes::health::health))
         .route("/health/ready", get(routes::health::readiness))
         .route("/auth/login", post(routes::auth::login))
+        .route("/auth/register", post(routes::auth::register))
         .route("/auth/me", get(routes::auth::me))
         .route("/auth/profile", axum::routing::patch(routes::auth::update_profile))
         .route("/users/{id}/profile", get(routes::auth::profile_by_id))

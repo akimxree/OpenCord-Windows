@@ -121,6 +121,8 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [displayNameDraft, setDisplayNameDraft] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [peer, setPeer] = useState<Peer | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
@@ -766,19 +768,17 @@ export default function App() {
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (authBusy) return;
+    if (authMode === 'register' && !displayNameDraft.trim()) { setAuthError(t('auth.displayNameRequired')); return; }
     setAuthBusy(true);
     setAuthError('');
     try {
-      const user = await invoke<AuthUser>('auth_login', { username, password });
+      const user = authMode === 'register'
+        ? await invoke<AuthUser>('auth_register', { username, password, displayName: displayNameDraft.trim() })
+        : await invoke<AuthUser>('auth_login', { username, password });
       setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online');
-      setPassword('');
-    } catch (error) {
-      setAuthError(String(error));
-    } finally {
-      setAuthBusy(false);
-    }
+      setPassword(''); setDisplayNameDraft('');
+    } catch (error) { setAuthError(String(error)); } finally { setAuthBusy(false); }
   };
-
   const signOut = async () => {
     setAuthBusy(true);
     setAuthError('');
@@ -798,12 +798,12 @@ export default function App() {
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">PRIVATE COMMUNICATION</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">PRIVATE COMMUNICATION / 01</span>
-    <h1>{locale === 'ru' ? <>Добро пожаловать <em>снова.</em></> : <>Welcome <em>back.</em></>}</h1><p>{t('auth.subtitle')}</p>
-    <label className="auth-field"><span>USERNAME</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={64} /></label>
-    <label className="auth-field"><span>PASSWORD</span><input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t('auth.passwordPlaceholder')} required /></label>
+    <h1>{authMode === 'register' ? (locale === 'ru' ? <>Создайте <em>аккаунт.</em></> : <>Create <em>account.</em></>) : (locale === 'ru' ? <>Добро пожаловать <em>снова.</em></> : <>Welcome <em>back.</em></>)}</h1><p>{t(authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
+    {authMode === 'register' && <label className="auth-field"><span>DISPLAY NAME</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>USERNAME</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={64} /></label>
+    <label className="auth-field"><span>PASSWORD</span><input type="password" autoComplete={authMode === 'register' ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t(authMode === 'register' ? 'auth.passwordNewPlaceholder' : 'auth.passwordPlaceholder')} required /></label>
     {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
-    <button className="auth-submit" type="submit" disabled={authBusy || !username.trim() || !password}>{authBusy ? t('auth.signingIn') : t('auth.signIn')} <LockKeyhole size={15} /></button>
-    <LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
+    <button className="auth-submit" type="submit" disabled={authBusy || !username.trim() || !password}>{authBusy ? t(authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
+    <button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
   </form></main>;
 
   const announce = (text: string) => { const localized = localizeError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };

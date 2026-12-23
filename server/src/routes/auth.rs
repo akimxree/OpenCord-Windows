@@ -51,6 +51,29 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
     Ok(Json(LoginResponse { token, expires_at: expires_at.to_rfc3339(), user }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterRequest { pub username: String, pub password: String, pub display_name: String }
+
+pub async fn register(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<RegisterRequest>) -> Result<Json<LoginResponse>, AppError> {
+    if !state.registration_limiter.try_acquire("registration:global") { return Err(AppError::TooManyRequests); }
+    let username = input.username.trim().to_string();
+    let display_name = input.display_name.trim().to_string();
+    if username.chars().count() < 3 || username.chars().count() > 32
+        || !username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-') {
+        return Err(AppError::BadRequest);
+    }
+    if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) { return Err(AppError::BadRequest); }
+    if input.password.chars().count() < 12 || input.password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE lower(username)=lower($1))").bind(&username).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if exists { return Err(AppError::BadRequest); }
+    let hashed = hash_password(&input.password).map_err(|_| AppError::Internal)?;
+    let result = sqlx::query("INSERT INTO users (id, username, display_name, password_hash) VALUES ($1,$2,$3,$4)")
+        .bind(Uuid::new_v4()).bind(&username).bind(&display_name).bind(hashed).execute(&state.db).await;
+    if result.is_err() { return Err(AppError::BadRequest); }
+    login(State(state), headers, Json(LoginRequest { username, password: input.password })).await
+}
+
 pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<UserDto>, AppError> {
     let token_hash = hash_session_token(bearer(&headers)?);
     let row = sqlx::query("SELECT u.id, u.username, u.display_name, u.bio, u.show_bio, u.show_avatar, u.show_banner, u.show_last_seen, u.status_preference AS status FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()")

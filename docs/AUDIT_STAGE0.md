@@ -903,3 +903,12 @@
 - `E2eeSessionRecord.peer_signed_prekey_public` (serde default) сохраняется из bundle у initiator; `encrypt_outgoing_text` добавляет в JSON envelope поле `spk` (если непусто). `WireEnvelope.spk` default пуст. Responder в обоих handshake-путях (`decrypt_message_content` symmetric и `decrypt_dr_message`) выбирает signed_private по `spk`: текущий или из `archived_signed`; при пустом `spk` — текущий (совместимость).
 - Проверки: Tauri 33 passed (новых unit-тестов нет), `tauri build` exit 0; сервер не менялся (13 passed). VPS-деплой не требовался.
 - Ограничения: ручной команды/UI ротации нет; срабатывает только при `prekeys_publish_inner` (запуск/вход); архив 20; старый клиент, получивший bundle до ротации и отправивший handshake без `spk` после ротации, может не расшифроваться; multi-device E2EE/identity-rotation остаются.
+
+## 95. Stage 14.2 — публичная регистрация
+
+- `state.rs`: `registration_limiter = RateLimiter::new(10, 3600s)` (ключ `"registration:global"`, in-memory per-process).
+- `auth::register` (POST /auth/register): username trim 3..32 только ASCII alnum/_./-, display_name 1..64 без control, password 12..128; проверка `lower(username)` EXISTS → BadRequest; `hash_password` Argon2; INSERT users UUID; ошибка insert → BadRequest; затем вызывает существующий `login` (тот же LoginResponse/сессия/device upsert). Маршрут добавлен в lib.rs; миграций нет (users уже имеет lower(username) unique index).
+- Tauri `auth_register(app, username, password, display_name)`: POST /auth/register с device headers, ошибки 400/429 локализованы; сохраняет token в Windows Credential Manager, user-cache, вызывает `prekeys_publish_inner`; зарегистрирована в generate_handler.
+- React: login-экран получил `authMode: login|register`, поле DISPLAY NAME, heading/subtitle/placeholder/button для регистрации, переключатель «Нет аккаунта? Зарегистрироваться»/«Уже есть аккаунт? Войти»; `submitLogin` вызывает `auth_register` в режиме регистрации; ключи `auth.register*`, `auth.displayName*`, `auth.passwordNewPlaceholder`, `auth.haveNoAccount/haveAccount`, CSS `.auth-switch`.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T180039Z`, тег `opencord-backend:pre-registration-20261223`, образ `sha256:e860845a9edc…` healthy, `/health/ready` ready.
+- Внимание: регистрация **включена на production** и без инвайтов/подтверждения; rate limit 10/час на процесс (не распределённый). Восстановление доступа (forgot/reset password) отсутствует; live не проверялось.
