@@ -707,6 +707,11 @@
 - `scripts/sign_update_manifest.mjs <private-key.pem> <out.json> <version> <url> <sha256> [notes] [pubDate]`: проверяет Ed25519 PEM и sha256 (64 hex), строит canonical payload `opencord-update-v1|version|sha256|url|pubDate|notes` (идентично `updates.rs`), подписывает `crypto.sign(null, ...)`, пишет JSON `{version,notes,url,sha256,pubDate,signature}`.
 - package.json: `update-keygen`, `update-sign`. Проверка workflow выполнена локально во временном каталоге: сгенерирован ключ, подписан манифест, независимая Node-проверка SPKI/Ed25519 вернула `signature valid: true`; временный приватный ключ удалён. Tauri-сборка/сервер не менялись (27/13 passed).
 - Инструкция: приватный ключ не коммитить/не публиковать; `OPENCORD_UPDATE_PUBLIC_KEY` = `publicKeyBase64`; `OPENCORD_UPDATE_MANIFEST_URL` = HTTPS URL на подписанный JSON (или loopback для разработки). Остаётся внешняя публикация installer+manifest и настоящий релизный ключ — вне репозитория.
+
+## 70. Stage 8.7 — реальная сборка Windows-установщиков
+
+- `npm run tauri build` (без `--no-bundle`) завершился exit 0 и собрал MSI `OpenCord_0.1.0_x64_en-US.msi` (3.67 MiB, SHA-256 `22415131de8a…`) и NSIS `OpenCord_0.1.0_x64-setup.exe` (2.62 MiB, SHA-256 `94a1adfab56f…`) в `src-tauri/target/release/bundle/{msi,nsis}`. Артефакты локальные/незакоммиченные; см. [RELEASE_ARTIFACTS.md](RELEASE_ARTIFACTS.md).
+- Ограничения: установщики не подписаны Authenticode и не опубликованы; установка/обновление поверх старой версии не проверялись; версия 0.1.0, не 2.0.0. Это закрывает только наличие реального Windows release-артефакта, но не release readiness.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
