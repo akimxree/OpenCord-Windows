@@ -108,6 +108,64 @@ pub fn root_ratchet(root_key: &[u8; 32], dh_output: &[u8; 32]) -> Result<([u8; 3
     Ok((new_root, new_chain))
 }
 
+/// Maximum gap (in messages) the receiver will skip and cache keys for.
+pub const MAX_SKIP: u64 = 500;
+
+/// Stateful symmetric chain ratchet: separate send/receive HMAC chains with
+/// counters and a bounded skipped-message-key cache for out-of-order delivery.
+#[derive(Clone)]
+pub struct SymmetricRatchet {
+    send_chain: [u8; 32],
+    recv_chain: [u8; 32],
+    send_seq: u64,
+    recv_seq: u64,
+    skipped_keys: Vec<(u64, [u8; 32])>,
+}
+
+impl SymmetricRatchet {
+    pub fn new(shared: &[u8; 32], initiator: bool) -> Result<Self, String> {
+        let (send_chain, recv_chain) = directional_chains(shared, initiator)?;
+        Ok(Self { send_chain, recv_chain, send_seq: 0, recv_seq: 0, skipped_keys: Vec::new() })
+    }
+
+    /// Returns the sequence number and message key for the next outgoing message,
+    /// advancing (and discarding) the sending chain key.
+    pub fn next_send_key(&mut self) -> (u64, [u8; 32]) {
+        let (message_key, next_chain) = chain_step(&self.send_chain);
+        let seq = self.send_seq;
+        self.send_chain = next_chain;
+        self.send_seq += 1;
+        (seq, message_key)
+    }
+
+    pub fn send_seq(&self) -> u64 { self.send_seq }
+    pub fn recv_seq(&self) -> u64 { self.recv_seq }
+    pub fn skipped_len(&self) -> usize { self.skipped_keys.len() }
+
+    /// Gets the message key for an incoming sequence number. Messages older
+    /// than the current receive counter must be in the skipped-key cache.
+    pub fn receive_key(&mut self, seq: u64) -> Result<[u8; 32], String> {
+        if seq < self.recv_seq {
+            let position = self.skipped_keys.iter().position(|(stored, _)| *stored == seq)
+                .ok_or_else(|| "Message key is no longer available".to_string())?;
+            return Ok(self.skipped_keys.remove(position).1);
+        }
+        if seq - self.recv_seq > MAX_SKIP {
+            return Err("Message is too far ahead of the ratchet".to_string());
+        }
+        while self.recv_seq < seq {
+            let (message_key, next_chain) = chain_step(&self.recv_chain);
+            self.skipped_keys.push((self.recv_seq, message_key));
+            self.recv_chain = next_chain;
+            self.recv_seq += 1;
+        }
+        let (message_key, next_chain) = chain_step(&self.recv_chain);
+        self.recv_chain = next_chain;
+        self.recv_seq += 1;
+        Ok(message_key)
+    }
+}
+
 trait Fill32 {
     fn fill_to_32(self) -> Result<[u8; 32], ring::error::Unspecified>;
 }
@@ -333,5 +391,35 @@ mod tests {
         let (other_root, other_chain) = root_ratchet(&root, &other_dh).unwrap();
         assert_ne!(new_root, other_root);
         assert_ne!(chain, other_chain);
+    }
+
+    #[test]
+    fn ratchet_states_exchange_messages_and_handle_out_of_order() {
+        let shared = [71u8; 32];
+        let mut alice = SymmetricRatchet::new(&shared, true).unwrap();
+        let mut bob = SymmetricRatchet::new(&shared, false).unwrap();
+        let (a0, key_a0) = alice.next_send_key();
+        let (a1, key_a1) = alice.next_send_key();
+        assert_eq!((a0, a1), (0, 1));
+        // Bob receives message 1 first, then the skipped message 0.
+        assert_eq!(bob.receive_key(a1).unwrap(), key_a1);
+        assert_eq!(bob.skipped_len(), 1);
+        assert_eq!(bob.receive_key(a0).unwrap(), key_a0);
+        assert_eq!(bob.skipped_len(), 0);
+        assert!(bob.receive_key(a0).is_err());
+        // Bob's sending chain is independent from Alice's sequence numbers.
+        let (b0, key_b0) = bob.next_send_key();
+        assert_eq!(b0, 0);
+        assert_eq!(alice.receive_key(b0).unwrap(), key_b0);
+        let (b1, key_b1) = bob.next_send_key();
+        assert_eq!(alice.receive_key(b1).unwrap(), key_b1);
+    }
+
+    #[test]
+    fn ratchet_rejects_excessive_gap_without_advancing() {
+        let mut ratchet = SymmetricRatchet::new(&[72u8; 32], true).unwrap();
+        assert!(ratchet.receive_key(MAX_SKIP + 1).is_err());
+        assert_eq!(ratchet.recv_seq(), 0);
+        assert_eq!(ratchet.skipped_len(), 0);
     }
 }

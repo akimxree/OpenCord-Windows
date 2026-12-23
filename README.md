@@ -108,6 +108,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 5.5j: `root_ratchet` DH-root step в `src-tauri/src/e2ee.rs` (ядро Double Ratchet, не интегрировано).
 - Stage 5.5k: обнаружение смены Ed25519 identity key собеседника при отправке (fail-closed, `peer_public_key` в сессии).
 - Stage 5.5l: сброс E2EE-сессии из модалки safety number (`e2ee_reset_session`).
+- Stage 5.5m: состояние `SymmetricRatchet` (send/recv chains, счётчики, skipped keys) в `e2ee.rs` — ядро, ещё не подключено к конвертам.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами
