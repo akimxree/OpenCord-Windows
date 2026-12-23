@@ -458,16 +458,7 @@ async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: Stri
     let api_base = api_base()?;
     let token = read_session_token()?;
     let identity = device_identity(&app).await?;
-    let identity_response = http_client()
-        .get(format!("{api_base}/devices/conversation/{conversation_id}/identity"))
-        .bearer_auth(&token)
-        .header("x-opencord-device-id", &identity.id)
-        .header("x-opencord-device-name", &identity.name)
-        .send().await
-        .map_err(|_| "Не удалось получить ключи идентичности собеседника.".to_string())?;
-    if !identity_response.status().is_success() { return Err(api_error(identity_response.status())); }
-    let peer: PeerIdentityDto = identity_response.json().await
-        .map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())?;
+    let peer = fetch_conversation_identity(&api_base, &token, &identity, &conversation_id).await?;
     let me_response = http_client().get(format!("{api_base}/auth/me")).bearer_auth(&token).send().await
         .map_err(|_| "Не удалось получить свой профиль для safety number.".to_string())?;
     if !me_response.status().is_success() { return Err(api_error(me_response.status())); }
@@ -619,6 +610,8 @@ struct E2eeSessionRecord {
     sender_identity_key: String,
     ephemeral_key: String,
     used_one_time_prekey_id: Option<i32>,
+    #[serde(default)]
+    peer_public_key: String,
 }
 
 #[derive(Deserialize)]
@@ -662,10 +655,34 @@ async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &Devic
     response.json().await.map_err(|_| "Сервер вернул некорректный prekey bundle.".to_string())
 }
 
+async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerIdentityDto, String> {
+    let response = http_client()
+        .get(format!("{api_base}/devices/conversation/{conversation_id}/identity"))
+        .bearer_auth(token)
+        .header("x-opencord-device-id", &identity.id)
+        .header("x-opencord-device-name", &identity.name)
+        .send().await
+        .map_err(|_| "Не удалось получить ключи идентичности собеседника.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректные ключи идентичности.".to_string())
+}
+
 async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &str, api_base: &str, token: &str, identity: &DeviceIdentity) -> Result<E2eeSessionRecord, String> {
     let mut sessions = load_e2ee_sessions(app).await?;
-    if let Some(existing) = sessions.iter().find(|session| session.conversation_id == conversation_id) {
-        return Ok(existing.clone());
+    if let Some(existing) = sessions.iter().find(|session| session.conversation_id == conversation_id).cloned() {
+        let mut existing = existing;
+        if let Ok(peer) = fetch_conversation_identity(api_base, token, identity, conversation_id).await {
+            if peer.device_id == existing.peer_device_id {
+                if existing.peer_public_key.is_empty() {
+                    existing.peer_public_key = peer.public_key.clone();
+                    if let Some(slot) = sessions.iter_mut().find(|session| session.conversation_id == conversation_id) { slot.peer_public_key = peer.public_key; }
+                    save_e2ee_sessions(app, &sessions).await?;
+                } else if existing.peer_public_key != peer.public_key {
+                    return Err("Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.".to_string());
+                }
+            }
+        }
+        return Ok(existing);
     }
     let bundle = fetch_conversation_bundle(api_base, token, identity, conversation_id).await?;
     if !peer_prekey_verify(bundle.clone())? {
@@ -692,6 +709,7 @@ async fn get_or_create_e2ee_session(app: &tauri::AppHandle, conversation_id: &st
         sender_identity_key: prekeys.identity_public.clone(),
         ephemeral_key: base64::engine::general_purpose::STANDARD.encode(ephemeral_public.as_bytes()),
         used_one_time_prekey_id: bundle.one_time_prekey.as_ref().map(|otp| otp.key_id),
+        peer_public_key: bundle.public_key.clone(),
     };
     sessions.push(session.clone());
     save_e2ee_sessions(app, &sessions).await?;
@@ -752,6 +770,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
                 sender_identity_key: prekeys.identity_public.clone(),
                 ephemeral_key: wire.ek.clone(),
                 used_one_time_prekey_id: wire.opk,
+                peer_public_key: String::new(),
             };
             sessions.retain(|item| item.conversation_id != conversation_id);
             sessions.push(session);

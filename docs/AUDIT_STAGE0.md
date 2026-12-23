@@ -574,6 +574,12 @@
 - `src-tauri/src/e2ee.rs::root_ratchet(root_key, dh_output)` — `HKDF-SHA256(salt=root_key, ikm=dh_output)` с info `opencord-dh-ratchet-v1` → новый root key и `opencord-dh-chain-v1` → новая chain key (оба 32 байта, независимы, старые нужно удалять).
 - Unit-тест `dh_root_ratchet_is_deterministic_and_dh_bound`: детерминизм, root≠chain, root≠старый root, изменение DH выхода меняет оба ключа. Tauri: **17 passed, 0 failed**.
 - Не интегрировано: нет DH ratchet key pair/заголовка в envelope, нет хранения root/chain и skipped keys в `E2eeSessionRecord`; `OCE2E1:`-конверты по-прежнему статический X3DH shared key + random nonce. Сервер/UI не менялись.
+
+## 50. Этап 5.5k — обнаружение смены identity key собеседника
+
+- `E2eeSessionRecord.peer_public_key` (serde default); при создании инициаторной сессии заполняется `bundle.public_key`; в responder-сессии пусто до первой отправки.
+- `get_or_create_e2ee_session`: для существующей сессии запрашивает `/devices/conversation/{id}/identity` (без OTP); если `peer.device_id == session.peer_device_id`: пустой `peer_public_key` дозаполняется и сохраняется, а несовпадение ключа → ошибка «Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.» (fail-closed, сообщение не отправляется).
+- `conversation_safety_number` использует общий `fetch_conversation_identity`. Ограничения: нет UI-диалога смены ключа/кнопки сброса сессии; при другом device id проверка пропускается (multi-device не поддержан). Tauri: 17 passed, `tauri build` exit 0; сервер не менялся (13 passed).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

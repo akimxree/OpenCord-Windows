@@ -306,3 +306,5 @@ See `docs/PACKAGE-2.0-STAGE5.3.md`.
 - [x] Stage 5.5i: `GET /devices/conversation/{id}/identity` — peer identity keys (Ed25519/X25519, user/device id) только для участника переписки, без OTP; Tauri `conversation_safety_number` переведён на него, UI-пояснение обновлено; деплой VPS + Tauri release
 - [x] Stage 5.5j: `e2ee::root_ratchet(root_key, dh_output)` — HKDF-SHA256 root/chain step (`opencord-dh-ratchet-v1` / `opencord-dh-chain-v1`), 2 независимых 32-байтных вывода, unit-тест; Tauri **17 passed**
 - [ ] root_ratchet/DH-step ещё не интегрированы в сессии/конверты (нет ratchet header dh public key)
+- [x] Stage 5.5k: key-change detection в Tauri — `peer_public_key` в `E2eeSessionRecord`; при существующей сессии Ed25519 identity key сверяется через `/devices/conversation/{id}/identity`, изменение → fail-closed «Ключ безопасности собеседника изменился…»; пустое поле дозаполняется; responder-сессия заполняет при следующей отправке
+- [ ] Нет UI-предупреждения о смене ключа и кнопки сброса сессии/повторной сверки; multi-device по-прежнему не поддержан
