@@ -75,6 +75,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
     let mut message_action_events = state.message_action_events.subscribe();
     let mut call_events = state.call_events.subscribe();
     let mut presence_events = state.presence_events.subscribe();
+    let mut friend_events = state.friend_events.subscribe();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(25));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_pong = Instant::now();
@@ -142,6 +143,22 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
                             if let Ok(json) = serde_json::to_string(&payload) {
                                 if socket.send(Message::Text(json.into())).await.is_err() { break; }
                             }
+                        }
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            friend_event = friend_events.recv() => {
+                match friend_event {
+                    Ok(event) if event.recipient_id == user_id => {
+                        let payload = serde_json::json!({
+                            "event": "friends.changed",
+                            "kind": event.kind,
+                            "fromUserId": event.from_user_id,
+                        });
+                        if let Ok(json) = serde_json::to_string(&payload) {
+                            if socket.send(Message::Text(json.into())).await.is_err() { break; }
                         }
                     }
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

@@ -275,6 +275,7 @@ export default function App() {
   const messagesRef = useRef<Message[]>([]);
   const reconcileActionsRef = useRef<() => void>(() => {});
   const loadOlderHistoryRef = useRef<() => void>(() => {});
+  const loadFriendsRef = useRef<() => Promise<void>>(async () => {});
   const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
   const [remotePhase, setRemotePhase] = useState<RemotePhase>('idle');
   const [remoteGranted, setRemoteGranted] = useState<RemotePermissions | null>(null);
@@ -587,6 +588,7 @@ export default function App() {
     let unlistenStatus: (() => void) | undefined;
     let unlistenPresence: (() => void) | undefined;
     let unlistenMessageActions: (() => void) | undefined;
+    let unlistenFriends: (() => void) | undefined;
 
     const refreshHistory = async () => {
       try {
@@ -733,6 +735,12 @@ export default function App() {
         setPeer((current) => current ? { ...current, status: event.payload.status } : current);
       });
 
+      unlistenFriends = await listen<{ kind: string; fromUserId: string }>('friends-changed', (event) => {
+        if (!active) return;
+        void loadFriendsRef.current();
+        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) announce(t('friends.incomingToast'));
+      });
+
       unlistenStatus = await listen<string>('ws-status', (event) => {
         if (!active) return;
         const connected = event.payload === 'connected';
@@ -757,6 +765,7 @@ export default function App() {
       unlistenStatus?.();
       unlistenPresence?.();
       unlistenMessageActions?.();
+      unlistenFriends?.();
       void invoke('ws_stop').catch(() => {});
     };
   }, [authUser?.id]);
@@ -987,6 +996,7 @@ export default function App() {
     try { setFriendsOverview(await invoke<FriendsOverview>('friends_overview')); }
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
+  loadFriendsRef.current = loadFriends;
   const openFriends = async () => {
     setFriendsOpen(true); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
     await loadFriends(); setFriendsLoading(false);

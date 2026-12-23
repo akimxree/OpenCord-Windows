@@ -98,6 +98,13 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
     Ok(Json(users))
 }
 
+
+/// Notifies both users over WebSocket that their friend graph changed.
+fn notify_friend_change(state: &AppState, me: Uuid, other: Uuid, kind: &'static str) {
+    let _ = state.friend_events.send(crate::state::FriendEvent { recipient_id: me, kind, from_user_id: other });
+    let _ = state.friend_events.send(crate::state::FriendEvent { recipient_id: other, kind, from_user_id: me });
+}
+
 pub async fn request(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<FriendRequest>) -> Result<StatusCode, AppError> {
     let me = authenticated_user(&state, &headers).await?;
     if input.user_id == me { return Err(AppError::BadRequest); }
@@ -112,6 +119,7 @@ pub async fn request(State(state): State<AppState>, headers: HeaderMap, Json(inp
         None => {
             sqlx::query("INSERT INTO friendships (user_low,user_high,requested_by,status) VALUES ($1,$2,$3,'pending')")
                 .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+            notify_friend_change(&state, me, input.user_id, "request");
             Ok(StatusCode::NO_CONTENT)
         }
         Some((status, _)) if status == "accepted" || status == "blocked" => Err(AppError::BadRequest),
@@ -126,6 +134,7 @@ pub async fn accept(State(state): State<AppState>, headers: HeaderMap, Path(othe
     let result = sqlx::query("UPDATE friendships SET status='accepted', updated_at=now() WHERE user_low=$1 AND user_high=$2 AND status='pending' AND requested_by<>$3")
         .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() == 0 { return Err(AppError::NotFound); }
+    notify_friend_change(&state, me, other, "accepted");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -135,6 +144,7 @@ pub async fn decline(State(state): State<AppState>, headers: HeaderMap, Path(oth
     let result = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='pending' AND requested_by<>$3")
         .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() == 0 { return Err(AppError::NotFound); }
+    notify_friend_change(&state, me, other, "declined");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -144,6 +154,7 @@ pub async fn cancel(State(state): State<AppState>, headers: HeaderMap, Path(othe
     let result = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='pending' AND requested_by=$3")
         .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() == 0 { return Err(AppError::NotFound); }
+    notify_friend_change(&state, me, other, "cancelled");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -153,6 +164,7 @@ pub async fn remove(State(state): State<AppState>, headers: HeaderMap, Path(othe
     let result = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='accepted'")
         .bind(low).bind(high).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() == 0 { return Err(AppError::NotFound); }
+    notify_friend_change(&state, me, other, "removed");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -164,6 +176,7 @@ pub async fn block(State(state): State<AppState>, headers: HeaderMap, Path(other
         "INSERT INTO friendships (user_low,user_high,requested_by,status) VALUES ($1,$2,$3,'blocked') \
          ON CONFLICT (user_low,user_high) DO UPDATE SET status='blocked', requested_by=$3, updated_at=now()"
     ).bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    notify_friend_change(&state, me, other, "blocked");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -173,5 +186,6 @@ pub async fn unblock(State(state): State<AppState>, headers: HeaderMap, Path(oth
     let result = sqlx::query("DELETE FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='blocked' AND requested_by=$3")
         .bind(low).bind(high).bind(me).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() == 0 { return Err(AppError::NotFound); }
+    notify_friend_change(&state, me, other, "unblocked");
     Ok(StatusCode::NO_CONTENT)
 }

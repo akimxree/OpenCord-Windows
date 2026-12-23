@@ -2726,6 +2726,8 @@ async fn websocket_loop(
                                         if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&text) {
                                             if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
                                                 let _ = app.emit("call-event", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("friends.changed") {
+                                                let _ = app.emit("friends-changed", payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
                                                 let _ = app.emit("presence-updated", payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()).is_some_and(|event| event.starts_with("message.reaction_") || event == "message.receipt_updated") {
