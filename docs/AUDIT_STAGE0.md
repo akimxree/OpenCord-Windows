@@ -959,3 +959,9 @@
 - Сообщение пользователя: при регистрации клиент показал «Не удалось подключиться к серверу OpenCord.». Проверено: `POST https://akimx.duckdns.org/auth/register` с этой машины доступен (curl: 422 на `{}`; Rust/reqwest с тем же стеком: 400 на невалидном пароле), backend healthy, образ `sha256:6469fbacb679…` (Stage 6.11) содержит `/auth/register`.
 - `auth_register`: теперь 3 попытки запроса с паузами 400/800 мс для retryable ошибок (connect/timeout/request), затем исходный статус обрабатывается как раньше; при окончательной сетевой ошибке текст включает URL и `reqwest::Error`, чтобы отличать сеть/конфигурацию. Tauri 33 passed, `tsc --noEmit` 0.
 - Пересобраны NSIS (2.71 MiB, SHA256 `b42d456b590d…f497`) и MSI (3.78 MiB, SHA256 `58b606d7963e…8674`), `docs/RELEASE_ARTIFACTS.md` обновлён. Серверных изменений нет; live-проверка регистрации пользователем ожидается.
+
+## 102. Баг-фикс: builder error при регистрации — non-ASCII header
+
+- Повторный тест пользователя показал: `Не удалось подключиться к серверу OpenCord (https://akimx.duckdns.org/auth/register): builder error.` `builder error` — ошибка сборки запроса до сети. Причина: `device_identity` формировал `format!("{hostname} — OpenCord")` с em dash (`—`), а имя отправляется в HTTP-заголовке `x-opencord-device-name`; заголовки допускают только ASCII, поэтому reqwest отклонял запрос.
+- Добавлен `sanitize_device_name`: оставляет ASCII graphic + пробел, схлопывает пробелы, ограничивает 80 байтами, fallback `Windows PC - OpenCord`; при загрузке существующего `device.json` небезопасное имя заменяется и файл перезаписывается; для нового устройства имя строится с ASCII дефисом. Добавлен unit-test `device_names_are_ascii_header_safe` (HeaderValue::from_str ok).
+- Tauri 34 passed, `tsc --noEmit` 0; сервер/схема не менялись. Пересобраны установщики с хэшами `55a2fbdab2dc…cfd6` (NSIS) и `080d915b0090…8da7` (MSI); `RELEASE_ARTIFACTS.md` обновлён. Ожидается повторная проверка регистрации пользователем.

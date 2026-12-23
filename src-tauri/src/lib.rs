@@ -1071,16 +1071,52 @@ struct DeviceInfoDto {
 
 /// Stable per-installation device key stored in app data. It is an identifier,
 /// not a secret; cryptographic device keys belong to Stage 5.
+fn sanitize_device_name(raw: &str) -> String {
+    let mut value = String::new();
+    for ch in raw.chars() {
+        if value.len() >= 80 { break; }
+        if ch.is_ascii_graphic() || ch == ' ' {
+            value.push(ch);
+        } else if ch.is_whitespace() && !value.ends_with(' ') {
+            value.push(' ');
+        }
+    }
+    let value = value.trim().to_string();
+    if value.is_empty() || value == "OpenCord" { "Windows PC - OpenCord".to_string() } else { value }
+}
+
+#[cfg(test)]
+mod device_name_tests {
+    use super::sanitize_device_name;
+    #[test]
+    fn device_names_are_ascii_header_safe() {
+        let name = sanitize_device_name("ПК — OpenCord");
+        assert!(name.is_ascii());
+        assert!(!name.is_empty());
+        assert!(name.len() <= 80);
+        assert!(reqwest::header::HeaderValue::from_str(&name).is_ok());
+    }
+}
+
 async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
     let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
     let path = dir.join("device.json");
     if let Ok(data) = tokio::fs::read(&path).await {
-        if let Ok(identity) = serde_json::from_slice::<DeviceIdentity>(&data) {
-            if uuid::Uuid::parse_str(&identity.id).is_ok() { return Ok(identity); }
+        if let Ok(mut identity) = serde_json::from_slice::<DeviceIdentity>(&data) {
+            if uuid::Uuid::parse_str(&identity.id).is_ok() {
+                let safe_name = sanitize_device_name(&identity.name);
+                if safe_name != identity.name {
+                    identity.name = safe_name;
+                    if let Ok(serialized) = serde_json::to_vec(&identity) {
+                        let _ = tokio::fs::write(&path, serialized).await;
+                    }
+                }
+                return Ok(identity);
+            }
         }
     }
     let hostname = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".to_string());
-    let identity = DeviceIdentity { id: uuid::Uuid::new_v4().to_string(), name: format!("{hostname} — OpenCord") };
+    let identity = DeviceIdentity { id: uuid::Uuid::new_v4().to_string(), name: sanitize_device_name(&format!("{hostname} - OpenCord")) };
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
     tokio::fs::write(&path, &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
