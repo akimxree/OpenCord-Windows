@@ -62,6 +62,27 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
     Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)? }))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileUpdate { pub display_name: String }
+
+pub async fn update_profile(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<ProfileUpdate>) -> Result<Json<UserDto>, AppError> {
+    let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
+    let display_name = input.display_name.trim().to_string();
+    if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) {
+        return Err(AppError::BadRequest);
+    }
+    let row = sqlx::query("UPDATE users SET display_name=$1 WHERE id=$2 RETURNING id, username, display_name, status_preference AS status")
+        .bind(&display_name).bind(user_id).fetch_one(&state.db).await
+        .map_err(|error| { tracing::error!(error = %error, "profile update failed"); AppError::Internal })?;
+    Ok(Json(UserDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        username: row.try_get("username").map_err(|_| AppError::Internal)?,
+        display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?,
+        status: row.try_get("status").map_err(|_| AppError::Internal)?,
+    }))
+}
+
 pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, AppError> {
     let token_hash = hash_session_token(bearer(&headers)?);
     let revoked = super::presence::revoke_session(&state, &token_hash)

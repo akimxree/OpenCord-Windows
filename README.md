@@ -137,6 +137,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 6.8: серверный rate limit `remote_input` 1200 сигналов / 10 с на пользователя (429), плюс локальный Tauri-лимит.
 - Stage 6.9: remote_* сигналы подписываются Ed25519-ключом контролёра и проверяются владельцем (плюс сверка peer_public_key), canonical привязан к callId/беседе/отправителю/типу.
 - Stage 4.3/14: отзыв всех других устройств одной кнопкой в настройках (последовательный `device_revoke`).
+- Stage 13.1: редактирование display name в профиле (`PATCH /auth/profile`, Tauri `profile_update`, форма в поповере).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

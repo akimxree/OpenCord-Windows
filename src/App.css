@@ -1501,3 +1501,9 @@ textarea:focus-visible,
 .composer-reply-banner button { display:grid; width:24px; height:24px; place-items:center; border:0; border-radius:6px; background:transparent; color:#a9aeb7; cursor:pointer; }
 .composer-reply-banner button:hover { background:rgba(255,255,255,.08); color:#fff; }
 @media (hover:none) { .message-hover-actions { position:static; opacity:1; pointer-events:auto; transform:none; align-self:flex-start; margin-top:2px; } .stream-message--mine .message-hover-actions { align-self:flex-end; } }
+
+.profile-name-form { display: flex; gap: 6px; margin: 8px 0; }
+.profile-name-form input { min-width: 0; flex: 1; padding: 6px 8px; border: 1px solid rgba(255,255,255,.14); border-radius: 8px; background: rgba(255,255,255,.05); color: inherit; font-size: 11px; }
+.profile-name-form button { padding: 6px 9px; border: 0; border-radius: 8px; background: rgba(255,255,255,.12); color: inherit; font-size: 10px; cursor: pointer; }
+.profile-name-form button:disabled { opacity: .45; cursor: default; }
+.presence-error { margin: 0 0 8px; color: #ff8b8b; font-size: 10px; }

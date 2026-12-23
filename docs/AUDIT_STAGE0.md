@@ -777,6 +777,14 @@
 
 - `AudioVideoSettings`: `revokeAllOtherDevices()` после `window.confirm` отбирает `deviceList` с `!current && !revokedAt`, последовательно вызывает `invoke('device_revoke', {deviceId})`, выводит ошибку при сбое и перезагружает список `loadDevices()`. Кнопка «Отозвать другие устройства» рядом с очисткой локальных данных, disabled если других активных устройств нет; ключи `settings.revokeOthers`, `settings.revokeOthersConfirm`, `settings.noOtherDevices` ru/en.
 - Использует существующий серверный DELETE /devices/{id} (отзыв сессий/presence), миграций/сервера не требуется. Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. Live-сценарий не проверялся.
+
+## 81. Stage 13.1 — редактирование display name
+
+- Сервер `routes/auth.rs::update_profile` (route `PATCH /auth/profile` в `server/src/lib.rs`): `authenticated_user` → trim display_name, проверка 1..64 символов и отсутствия control chars; `UPDATE users SET display_name=$1 ... RETURNING` → `UserDto`. Миграций нет.
+- Tauri `profile_update(app, display_name)`: повторная валидация, `PATCH /auth/profile` с Bearer, ошибки `api_error`, ответ `UserDto`, сохранение в шифрованный `user-cache.json`; команда зарегистрирована.
+- React: `profileDraft/profileSaving/profileError`, синхронизация с `authUser.displayName`, `saveProfile()` → `invoke('profile_update')` → `setAuthUser(updated)`; в поповере профиля форма с input (maxLength 64), кнопка «Сохранить имя» (disabled при неизменном/пустом/сохранении), вывод ошибки. Ключи `profile.displayName`, `profile.save` ru/en, CSS `.profile-name-form`, `.presence-error`.
+- Проверки: сервер 13 passed, Tauri 33 passed, `tsc --noEmit` 0, `tauri build` exit 0. VPS: бэкап `/opt/opencord/backups/20261223T154841Z`, тег `opencord-backend:pre-profile-20261223`, образ `sha256:1f624a9d929e…` healthy, `/health/ready` ready.
+- Ограничения: меняется только display name; username/ID неизменны; аватара/био/баннера/приватности и медиа-профилей нет; другие клиенты увидят новое имя при следующем обновлении данных (presence/reboot).
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 
