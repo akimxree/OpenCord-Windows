@@ -15,6 +15,9 @@ class AppErrorBoundary extends React.Component<{ children: React.ReactNode }, { 
 }
 
 function showWindowError(message: string) {
+  // Chromium's ResizeObserver loop guard fires a benign window "error" event
+  // when layout observers settle a frame late; it is not an app failure.
+  if (/ResizeObserver loop/.test(message)) return;
   if (document.getElementById("fatal-error")) return;
   const pre = document.createElement("pre");
   pre.id = "fatal-error";

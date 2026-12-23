@@ -812,6 +812,7 @@ select:focus-visible {
     right: var(--oc-gap) !important;
     bottom: var(--oc-gap) !important;
     left: auto !important;
+    grid-column: auto !important;
     z-index: 40 !important;
     width: min(304px, calc(100vw - var(--oc-gap) * 2)) !important;
     height: auto !important;
