@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 mod storage;
 mod e2ee;
@@ -263,7 +263,7 @@ struct OutboxEntryDto {
 
 #[tauri::command]
 async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
-    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json"]).await
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json", "e2ee-attachment-keys.json"]).await
 }
 
 #[tauri::command]
@@ -819,7 +819,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         if let Some(key_string) = key_string {
             if let Ok(key) = decode_key_32(&key_string) {
                 if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &message.content) {
-                    message.content = text;
+                    message.content = finalize_decrypted_text(app, text).await;
                     let _ = decrypt_reply_preview(app, conversation_id, message).await;
                     return Ok(());
                 }
@@ -897,7 +897,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             sessions[position].ratchet = Some(snapshot);
             save_e2ee_sessions(app, &sessions).await?;
         }
-        message.content = text;
+        message.content = finalize_decrypted_text(app, text).await;
     } else {
         message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
     }
@@ -977,7 +977,7 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
             sessions[position].double_ratchet = Some(snapshot);
             save_e2ee_sessions(app, &sessions).await?;
         }
-        message.content = text;
+        message.content = finalize_decrypted_text(app, text).await;
     } else {
         message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
     }
@@ -1231,6 +1231,87 @@ async fn messages_mark_read(message_id: String) -> Result<ReceiptDto, String> {
     message_action_request(reqwest::Method::POST, format!("/messages/{message_id}/read"), None).await
 }
 
+const ATTACH_MARKER_PREFIX: &str = "OCATT1:";
+const ATTACH_FILE_MAGIC: &[u8; 4] = b"OCF1";
+const ATTACH_FILE_AAD: &[u8] = b"opencord-file-v1";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eeAttachmentKey { attachment_id: String, key: String }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentMarker { text: String, key: String, attachment_id: String }
+
+async fn load_attachment_keys(app: &tauri::AppHandle) -> Result<Vec<E2eeAttachmentKey>, String> {
+    Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app, "e2ee-attachment-keys.json").await?.unwrap_or_default())
+}
+
+async fn lookup_attachment_key(app: &tauri::AppHandle, attachment_id: &str) -> Result<Option<[u8; 32]>, String> {
+    let keys = load_attachment_keys(app).await?;
+    match keys.iter().find(|item| item.attachment_id == attachment_id) {
+        Some(item) => Ok(Some(decode_key_32(&item.key)?)),
+        None => Ok(None),
+    }
+}
+
+async fn store_attachment_key(app: &tauri::AppHandle, attachment_id: &str, key: &[u8; 32]) -> Result<(), String> {
+    use base64::Engine;
+    let mut keys = load_attachment_keys(app).await?;
+    keys.retain(|item| item.attachment_id != attachment_id);
+    keys.push(E2eeAttachmentKey { attachment_id: attachment_id.to_string(), key: base64::engine::general_purpose::STANDARD.encode(key) });
+    storage::save_json(app, "e2ee-attachment-keys.json", &keys).await
+}
+
+fn encrypt_attachment_bytes(bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
+    let mut key = [0u8; 32];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut key).map_err(|_| "Не удалось создать ключ вложения.".to_string())?;
+    let mut nonce = [0u8; 12];
+    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut nonce).map_err(|_| "Не удалось создать nonce вложения.".to_string())?;
+    let ciphertext = e2ee::encrypt_message(&key, &nonce, ATTACH_FILE_AAD, bytes)?;
+    let mut out = Vec::with_capacity(ATTACH_FILE_MAGIC.len() + nonce.len() + ciphertext.len());
+    out.extend_from_slice(ATTACH_FILE_MAGIC);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    Ok((out, key))
+}
+
+fn decrypt_attachment_bytes(key: &[u8; 32], bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < ATTACH_FILE_MAGIC.len() + 12 + 16 || &bytes[..4] != ATTACH_FILE_MAGIC { return Err("Некорректный зашифрованный файл.".to_string()); }
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&bytes[4..16]);
+    e2ee::decrypt_message(key, &nonce, ATTACH_FILE_AAD, &bytes[16..]).map_err(|_| "Не удалось расшифровать вложение: проверьте целостность файла.".to_string())
+}
+
+async fn finalize_decrypted_text(app: &tauri::AppHandle, text: String) -> String {
+    let Some(json) = text.strip_prefix(ATTACH_MARKER_PREFIX) else { return text; };
+    let Ok(marker) = serde_json::from_str::<AttachmentMarker>(json) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
+    let Ok(key) = decode_key_32(&marker.key) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
+    if store_attachment_key(app, &marker.attachment_id, &key).await.is_err() { return E2EE_DECRYPT_PLACEHOLDER.to_string(); }
+    marker.text
+}
+
+async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult) -> Result<AttachmentUploadResult, String> {
+    use base64::Engine;
+    let marker = format!("{}{}", ATTACH_MARKER_PREFIX, serde_json::json!({
+        "text": format!("📎 {filename}"),
+        "key": base64::engine::general_purpose::STANDARD.encode(key),
+        "attachmentId": attachment_id,
+    }));
+    let api_base = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(app).await?;
+    let encrypted = encrypt_outgoing_text(app, conversation_id, &api_base, &token, &identity, &marker).await?;
+    let response = http_client().put(format!("{api_base}/messages/{}", uploaded.message.id))
+        .bearer_auth(&token).header("x-opencord-fanout", "self")
+        .json(&EditMessageBody { content: &encrypted }).send().await
+        .map_err(|_| "Не удалось сохранить E2EE-метаданные вложения.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut message: MessageDto = response.json().await.map_err(|_| "Сервер вернул некорректный ответ после E2EE-вложения.".to_string())?;
+    decrypt_message_content(app, conversation_id, &mut message).await?;
+    Ok(AttachmentUploadResult { message, attachment: uploaded.attachment })
+}
+
 #[tauri::command]
 async fn attachments_list(message_id: String) -> Result<Vec<AttachmentDto>, String> {
     let api_base = api_base()?;
@@ -1263,36 +1344,17 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let metadata = tokio::fs::metadata(&path).await
         .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
     const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
-    if metadata.len() == 0 {
-        return Err("Пустые файлы нельзя отправлять.".to_string());
-    }
-    if metadata.len() > MAX_FILE_SIZE {
-        return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string());
-    }
+    if metadata.len() == 0 { return Err("Пустые файлы нельзя отправлять.".to_string()); }
+    if metadata.len() > MAX_FILE_SIZE { return Err("Файл превышает ограничение OpenCord в 100 MiB.".to_string()); }
+    if metadata.len() > MAX_FILE_SIZE - 64 { return Err("Файл слишком большой для E2EE-вложения (лимит 100 MiB).".to_string()); }
     let filename = path.file_name().and_then(|name| name.to_str())
         .ok_or_else(|| "Не удалось определить имя файла.".to_string())?.to_string();
     let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
-    // Stream the file from disk in bounded 64 KiB chunks instead of reading up
-    // to 100 MiB into memory before the upload starts.
-    let total = metadata.len();
-    let file = tokio::fs::File::open(&path).await
-        .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
-    const CHUNK_SIZE: usize = 64 * 1024;
-    let chunks = futures_util::stream::unfold((file, 0u64, app.clone()), move |(mut file, offset, app_handle)| async move {
-        let mut buffer = vec![0u8; CHUNK_SIZE];
-        match file.read(&mut buffer).await {
-            Ok(0) => None,
-            Ok(read) => {
-                let next = offset + read as u64;
-                let percent = ((next.min(total) * 100) / total.max(1)) as u8;
-                let _ = app_handle.emit("attachment-upload-progress", percent);
-                Some((Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::copy_from_slice(&buffer[..read])), (file, next, app_handle)))
-            }
-            Err(error) => Some((Err(error), (file, offset, app_handle))),
-        }
-    });
-    let body = reqwest::Body::wrap_stream(chunks);
-    upload_attachment_body(app, conversation_id, filename, mime_type, total, body).await.map(Some)
+    let plain = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
+    let (encrypted, key) = encrypt_attachment_bytes(&plain)?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), filename.clone(), mime_type, encrypted, true).await?;
+    let attachment_id = uploaded.attachment.id.clone();
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &attachment_id, &key, uploaded).await.map(Some)
 }
 
 /// Uploads a streaming body through the existing authenticated attachment
@@ -1303,6 +1365,7 @@ async fn upload_attachment_body(
     filename: String,
     mime_type: String,
     total: u64,
+    encrypted: bool,
     body: reqwest::Body,
 ) -> Result<AttachmentUploadResult, String> {
     let api_base = api_base()?;
@@ -1313,6 +1376,7 @@ async fn upload_attachment_body(
         .bearer_auth(token)
         .header(reqwest::header::CONTENT_TYPE, mime_type)
         .header(reqwest::header::CONTENT_LENGTH, total)
+        .header("x-opencord-encrypted", if encrypted { "1" } else { "0" })
         .body(body)
         .send().await
         .map_err(|_| "Не удалось загрузить файл. Проверьте соединение.".to_string())?;
@@ -1336,6 +1400,7 @@ async fn upload_attachment_data(
     filename: String,
     mime_type: String,
     file_bytes: Vec<u8>,
+    encrypted: bool,
 ) -> Result<AttachmentUploadResult, String> {
     let total = file_bytes.len();
     let chunk_size = 64 * 1024;
@@ -1351,7 +1416,7 @@ async fn upload_attachment_data(
         Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
     });
     let body = reqwest::Body::wrap_stream(chunks);
-    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, body).await
+    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, encrypted, body).await
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
@@ -1425,11 +1490,14 @@ async fn attachments_upload_clipboard(
         return Err("Содержимое файла не соответствует заявленному формату изображения.".to_string());
     }
     let filename = sanitize_clipboard_filename(&filename, extension);
-    upload_attachment_data(app, conversation_id, filename, mime_type, bytes).await
+    let (encrypted, key) = encrypt_attachment_bytes(&bytes)?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), filename.clone(), mime_type, encrypted, true).await?;
+    let attachment_id = uploaded.attachment.id.clone();
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &attachment_id, &key, uploaded).await
 }
 
 #[tauri::command]
-async fn attachments_preview(attachment_id: String, mime_type: String) -> Result<String, String> {
+async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String) -> Result<String, String> {
     let api_base = api_base()?;
     use base64::Engine;
     const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
@@ -1450,6 +1518,9 @@ async fn attachments_preview(attachment_id: String, mime_type: String) -> Result
     }
     let bytes = response.bytes().await
         .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
+    let bytes = if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
+        decrypt_attachment_bytes(&key, &bytes)?
+    } else { bytes.to_vec() };
     if bytes.len() as u64 > PREVIEW_LIMIT {
         return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
     }
@@ -1458,7 +1529,7 @@ async fn attachments_preview(attachment_id: String, mime_type: String) -> Result
 }
 
 #[tauri::command]
-async fn attachments_download(attachment_id: String, filename: String) -> Result<bool, String> {
+async fn attachments_download(app: tauri::AppHandle, attachment_id: String, filename: String) -> Result<bool, String> {
     let api_base = api_base()?;
     let Some(path) = rfd::FileDialog::new()
         .set_title("Сохранить вложение")
@@ -1474,6 +1545,12 @@ async fn attachments_download(attachment_id: String, filename: String) -> Result
         .map_err(|_| "Не удалось скачать файл. Проверьте соединение.".to_string())?;
     if !response.status().is_success() {
         return Err(api_error(response.status()));
+    }
+    if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
+        let bytes = response.bytes().await.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+        let plain = decrypt_attachment_bytes(&key, &bytes)?;
+        tokio::fs::write(&path, &plain).await.map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
+        return Ok(true);
     }
     // Stream the response to disk with a bounded buffer instead of loading the
     // entire attachment into RAM via response.bytes().

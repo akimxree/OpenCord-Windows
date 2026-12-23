@@ -220,7 +220,8 @@ pub async fn upload(
         return Err(AppError::BadRequest);
     }
 
-    if !declared_mime_matches_content(&mime_type, &head) {
+    let is_e2ee = headers.get("x-opencord-encrypted").and_then(|value| value.to_str().ok()) == Some("1");
+    if !is_e2ee && !declared_mime_matches_content(&mime_type, &head) {
         drop(file);
         let _ = fs::remove_file(&temp_path).await;
         return Err(AppError::BadRequest);
