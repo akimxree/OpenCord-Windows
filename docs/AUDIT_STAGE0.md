@@ -726,6 +726,13 @@
 - UI: кнопка «Запросить удалённое управление» в окне звонка; окно владельца «Запрос удалённого управления» с независимыми чекбоксами (Просмотр экрана/Мышь/Клавиатура/Передача файлов — недоступные для запроса disabled), кнопки «Разрешить выбранное» (только непустой выбор) и «Отклонить»; индикатор «Удалённое управление: …» с кнопкой «Остановить»; сброс при завершении звонка. Ключи `remote.*` ru/en, CSS `.remote-control-*`, `.remote-consent-*`.
 - Ограничения: реальная инъекция ввода в ОС не реализована — `remote_input` не исполняется; нет журналирования/аудита сеансов, проверки владельца на сервере/SendInput, защиты sequence на проводе (state machine в `remote_control.rs` пока не подключена к React), автостопа при завершении шаринга экрана, подтверждения личности управляющего. Tauri 32 passed, `tsc --noEmit` 0, `tauri build` exit 0, сервер 13 passed.
 - VPS: бэкап `20261223T150647Z`, тег `opencord-backend:pre-remote-signals-20261223`, образ `sha256:af24978e17d3…` healthy, `/health/ready` ready, миграций нет.
+
+## 73. Stage 6.3 — журнал сеансов и автостоп при завершении шаринга/звонка
+
+- Tauri: `remote_control_log(app, event, peer_id, permissions)` — allowlist событий `request|consent_granted|consent_denied|stop|auto_stop|input_ignored`, timestamp в UNIX секундах, append в шифрованный `remote-control-log.json` через storage, ограничение 300 записей (старые удаляются); команда зарегистрирована; файл добавлен в `local_cache_clear`.
+- React: `logRemoteEvent()` пишет request/consent_granted/consent_denied/stop; при завершении звонка активный запрос/сеанс → auto_stop; если владелец (`active-owner`) и `voiceCall.screenSharing` стал false → отправляется `remote_stop` собеседнику, состояние сбрасывается, пишется auto_stop; получение `remote_input` пока логируется как `input_ignored` (инъекции нет).
+- Tauri 32 passed, `tsc --noEmit` 0, `tauri build` exit 0; сервер не менялся (13 passed), VPS-деплой не требовался.
+- Ограничения: журнал локальный/шифрованный, UI для просмотра/экспорта нет; контроллер не получает отдельного сигнала окончания удалённого шаринга (если звонок продолжается, без явного stop от владельца у него останется локальный active-индикатор); реальная передача ввода по-прежнему не реализована.
 - Проверки: сервер 13 passed, Tauri 8 passed; миграция проверена в rolled-back транзакции; сервер выложен с бэкапом `20261223T114753Z` и тегом `opencord-backend:pre-d53-20261223`; Tauri release пересобран.
 - **VPS:** бэкап `/opt/opencord/backups/20261222T220513Z`, откат-образ `opencord-backend:pre-d41-20261223`; образ пересобран и выложен — migration `20261224000000|t`, таблица `devices` создана, `/health/ready` = ready, здоровье контейнера healthy, новый образ `sha256:a923245c0a94…`.
 

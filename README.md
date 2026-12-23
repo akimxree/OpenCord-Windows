@@ -129,6 +129,7 @@ npm run tauri build                                   # Windows-пакет (ес
 - Stage 8.7: собственные Windows-установщики NSIS/MSI 0.1.0 (`npm run tauri build`), SHA-256 и инструкция — `docs/RELEASE_ARTIFACTS.md`.
 - Stage 6.1: ядро согласия удалённого управления (`remote_control.rs`: независимые permissions, per-session grant, stop/auto-stop, sequence replay protection), без сетевой/UI/ОС-интеграции.
 - Stage 6.2: серверные remote_* signal-типы и React UI согласия (запрос/разрешения/индикатор/stop), без реальной передачи ввода в ОС.
+- Stage 6.3: шифрованный локальный журнал событий удалённого управления и автостоп владельца при завершении шаринга/звонка.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/SECURITY.md](docs/SECURITY.md), [docs/API.md](docs/API.md), [docs/DATABASE.md](docs/DATABASE.md), [docs/ROADMAP.md](docs/ROADMAP.md) — техническая документация (часть разделов относится к baseline и помечена как план/предложение).
 
 ## Правила работы с данными и секретами

@@ -272,7 +272,14 @@ export default function App() {
     try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
   }, [incomingStickersAllowed]);
   useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
-  useEffect(() => { if (voiceCall.call.status !== 'connected') { setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming]);
+  useEffect(() => {
+    if (remotePhase === 'active-owner' && !voiceCall.screenSharing) {
+      if (voiceCall.call.callId && peer?.id && conversationId) void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'remote_stop', payload: {} }).catch(() => {});
+      setRemotePhase('idle'); setRemoteGranted(null);
+      void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {});
+    }
+  }, [voiceCall.screenSharing, remotePhase, voiceCall.call.callId, conversationId, peer?.id]);
   useEffect(() => {
     if (!authUser) return;
     let active = true;
@@ -298,6 +305,8 @@ export default function App() {
           else { setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+        } else if (payload.signalType === 'remote_input') {
+          void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {});
         }
         return;
       }
@@ -786,6 +795,9 @@ export default function App() {
     }));
   };
   reconcileActionsRef.current = () => { void reconcileMessageActions(); };
+  const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
+    void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
+  };
   const sendRemoteSignal = (signalType: string, remotePayload: Record<string, unknown>) => {
     if (!voiceCall.call.callId || !peer?.id || !conversationId) return;
     void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload }).catch((error) => announce(String(error)));
@@ -794,19 +806,22 @@ export default function App() {
     if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle') return;
     sendRemoteSignal('remote_request', { permissions: { view: true, mouse: true, keyboard: true, files: true } });
     setRemotePhase('requesting');
+    logRemoteEvent('request', { view: true, mouse: true, keyboard: true, files: true });
   };
   const grantRemoteControl = () => {
     if (!remoteIncoming || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
     sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
     setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+    logRemoteEvent('consent_granted', remoteSelection);
   };
   const denyRemoteControl = () => {
     if (!remoteIncoming) return;
     sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
     setRemoteIncoming(null);
+    logRemoteEvent('consent_denied', null);
   };
   const stopRemoteControl = () => {
-    if (remotePhase !== 'idle' || remoteIncoming) sendRemoteSignal('remote_stop', {});
+    if (remotePhase !== 'idle' || remoteIncoming) { sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
   };
   const sendSticker = (emoji: string) => {

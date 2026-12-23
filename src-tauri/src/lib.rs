@@ -265,7 +265,7 @@ struct OutboxEntryDto {
 
 #[tauri::command]
 async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
-    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json", "e2ee-attachment-keys.json"]).await
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json"]).await
 }
 
 #[tauri::command]
@@ -609,6 +609,27 @@ fn launch_update_installer(app: tauri::AppHandle, path: String) -> Result<(), St
 #[tauri::command]
 fn quit_for_update(app: tauri::AppHandle) {
     app.exit(0);
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteControlLogEntry {
+    timestamp_secs: u64,
+    event: String,
+    peer_id: String,
+    permissions: Vec<String>,
+}
+
+#[tauri::command]
+async fn remote_control_log(app: tauri::AppHandle, event: String, peer_id: String, permissions: Vec<String>) -> Result<(), String> {
+    if !matches!(event.as_str(), "request" | "consent_granted" | "consent_denied" | "stop" | "auto_stop" | "input_ignored") {
+        return Err("Unknown remote-control log event.".to_string());
+    }
+    let mut log = storage::load_json::<Vec<RemoteControlLogEntry>>(&app, "remote-control-log.json").await?.unwrap_or_default();
+    let timestamp_secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0);
+    log.push(RemoteControlLogEntry { timestamp_secs, event, peer_id, permissions });
+    if log.len() > 300 { let remove = log.len() - 300; log.drain(0..remove); }
+    storage::save_json(&app, "remote-control-log.json", &log).await
 }
 
 #[tauri::command]
@@ -1943,7 +1964,7 @@ async fn websocket_loop(
 pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
