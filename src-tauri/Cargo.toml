@@ -39,7 +39,7 @@ android-native-keyring-store = "1.0"
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-rfd = "0.15"
+rfd = "0.18"
 
 [profile.release]
 codegen-units = 1
