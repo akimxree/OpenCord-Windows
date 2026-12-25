@@ -33,7 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 keyring-core = "1.1"
-android-native-keyring-store = "1.0"
+android-native-keyring-store = "2.0"
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", default-features = false, features = ["windows-native"] }
