@@ -49,3 +49,60 @@ pgdata/
 /server/target/
 src-tauri/target/
 
+
+# Android / Gradle generated files
+.gradle/
+**/.gradle/
+**/build/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/.gradle/
+
+# IDE and temporary files
+*.tmp
+*.bak
+*.backup
+*.pre-android-merge
+*.pre-e2ee-cache-backup
+*.emoji-backup
+
+# Local release signing material
+*.jks
+*.keystore
+*.p12
+*.pfx
+
+# Local legacy release artifacts
+/opencord-backend-update.tar.gz
+/migration_backup/
+*.failed-restore-backup
+*.pre-platform-merge
+/server-merge-diff.txt
+
+# Local UI screenshots and test artifacts
+/docs/screenshots/
+
+# Internal development notes
+/docs/NEXT_AGENT_PROMPT.md
+
+# Documentation and local development artifacts
+/docs/
+/server/*.md
+*.log
+*.tmp
+*.bak
+*.backup
+*.failed-restore-backup
+*.pre-platform-merge
+*.emoji-backup
+
+# Local UI test artifacts
+/test-results/
+/playwright-report/
+/coverage/
+
+# Local legacy documentation
+/*.md
+/*.txt
+/deploy/*.md
+/docs/
+/server/*.md

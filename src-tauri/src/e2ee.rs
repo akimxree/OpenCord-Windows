@@ -505,7 +505,9 @@ pub fn decrypt_envelope(key: &[u8; 32], conversation_id: &str, sender_device_id:
 /// independent ratchet session for that target device. A recipient picks the
 /// wrap addressed to its own device key, recovers the content key and decrypts.
 pub const MULTI_ENVELOPE_PREFIX: &str = "OCMDE1:";
+pub const MULTI_ENVELOPE_V2_PREFIX: &str = "OCMDE2:";
 pub const MULTI_CONTENT_AAD_PREFIX: &str = "opencord-multi-v1";
+pub const MULTI_CONTENT_AAD_V2_PREFIX: &str = "opencord-multi-v2";
 
 pub struct MultiEnvelope {
     pub nonce: String,
@@ -517,11 +519,19 @@ pub fn multi_content_aad(conversation_id: &str, sender_device_id: &str) -> Vec<u
     format!("{MULTI_CONTENT_AAD_PREFIX}|{conversation_id}|{sender_device_id}").into_bytes()
 }
 
+pub fn multi_content_aad_v2(conversation_id: &str, sender_device_row_id: &str) -> Vec<u8> {
+    format!("{MULTI_CONTENT_AAD_V2_PREFIX}|{conversation_id}|{sender_device_row_id}").into_bytes()
+}
+
 /// Parses a multi-device container. Returns `None` when `content` is not one.
 pub fn parse_multi_envelope(content: &str) -> Option<MultiEnvelope> {
-    let json = content.strip_prefix(MULTI_ENVELOPE_PREFIX)?;
+    let (json, expected_version) = if let Some(json) = content.strip_prefix(MULTI_ENVELOPE_V2_PREFIX) {
+        (json, 2)
+    } else if let Some(json) = content.strip_prefix(MULTI_ENVELOPE_PREFIX) {
+        (json, 1)
+    } else { return None; };
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    if value.get("v")?.as_u64()? != 1 { return None; }
+    if value.get("v")?.as_u64()? != expected_version { return None; }
     let nonce = value.get("n")?.as_str()?.to_string();
     let content = value.get("c")?.as_str()?.to_string();
     if nonce.is_empty() || content.is_empty() { return None; }
@@ -545,12 +555,37 @@ pub fn build_multi_envelope(nonce_b64: &str, content_b64: &str, entries: &[(Stri
     Ok(format!("{MULTI_ENVELOPE_PREFIX}{}", serde_json::to_string(&body).map_err(|_| "Multi-envelope encoding failed".to_string())?))
 }
 
+pub fn build_multi_envelope_v2(nonce_b64: &str, content_b64: &str, entries: &[(String, String)]) -> Result<String, String> {
+    let bundles: Vec<serde_json::Value> = entries.iter()
+        .map(|(target, envelope)| serde_json::json!({ "t": target, "c": envelope }))
+        .collect();
+    let body = serde_json::json!({ "v": 2, "n": nonce_b64, "c": content_b64, "b": bundles });
+    Ok(format!("{MULTI_ENVELOPE_V2_PREFIX}{}", serde_json::to_string(&body).map_err(|_| "Multi-envelope encoding failed".to_string())?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn public(private: &[u8; 32]) -> [u8; 32] {
         *PublicKey::from(&StaticSecret::from(*private)).as_bytes()
+    }
+
+    #[test]
+    fn multi_envelope_v1_and_v2_roundtrip() {
+        let entries = vec![("device-row-123".to_string(), "OCE2E1:{}".to_string())];
+        let v1 = build_multi_envelope("bm9uY2U=", "Y2lwaGVy", &entries).unwrap();
+        let parsed_v1 = parse_multi_envelope(&v1).unwrap();
+        assert_eq!(parsed_v1.bundles[0].0, "device-row-123");
+
+        let v2 = build_multi_envelope_v2("bm9uY2U=", "Y2lwaGVy", &entries).unwrap();
+        assert!(v2.starts_with(MULTI_ENVELOPE_V2_PREFIX));
+        let parsed_v2 = parse_multi_envelope(&v2).unwrap();
+        assert_eq!(parsed_v2.bundles[0].0, "device-row-123");
+        assert_ne!(
+            multi_content_aad("conversation", "same-device-key"),
+            multi_content_aad_v2("conversation", "device-row-123")
+        );
     }
 
     #[test]

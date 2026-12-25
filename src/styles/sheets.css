@@ -1,0 +1,281 @@
+/* OpenCord — anchored sheets for narrow windows.
+   Pattern sources (open-ui):
+   - 1316930259 · Plasma transaction detail sheet: trigger → dimmed, steady
+     backdrop → one quick settling travel; the content behind never scales.
+   - 1862119436 · Ben Journal pull-down: handle-led direct manipulation,
+     short drag cancels and settles back, long drag / flick commits.
+   Imported last so these responsive rules own the layered legacy cascade. */
+
+.oc-workspace {
+  --oc-sheet-top: 48px;
+  --oc-sheet-enter: 220ms;
+  --oc-sheet-exit: 180ms;
+  --oc-sheet-spring: var(--ease-emphasized);
+  --oc-sheet-travel: 36px;
+}
+@media (max-height: 700px) {
+  .oc-workspace { --oc-sheet-top: 40px; }
+}
+
+/* Let the workspace and auth screen exist below the old 800px desktop floor. */
+html, body, #root { min-width: 0 !important; min-height: 0 !important; }
+
+/* ---- Scrim: darkens without scaling or reflowing the conversation ------- */
+.oc-sheet-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 38;
+  background: rgba(3, 3, 5, .66);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity var(--oc-sheet-exit) ease, visibility 0s linear var(--oc-sheet-exit);
+}
+.oc-sheet-scrim.is-open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 180ms ease, visibility 0s;
+}
+
+/* ---- Header trigger: only rendered when the inbox is a sheet ------------- */
+.stage-header > .stage-identity { flex: 1 1 auto; min-width: 0; }
+.stage-conversations { flex: none; }
+.stage-action { min-width: 40px; min-height: 40px; }
+
+/* ---- Sheet chrome -------------------------------------------------------- */
+.oc-sheet-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border: 1px solid var(--oc-line);
+  border-radius: 12px;
+  background: #141519;
+  color: #C6C7CE;
+  cursor: pointer;
+}
+.oc-sheet-close:hover { border-color: rgba(255, 94, 0, .4); background: #1A1719; color: #fff; }
+
+.oc-sheet-grip {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+.oc-sheet-grip::before {
+  content: "";
+  display: block;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .12));
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .05);
+}
+.oc-sheet-grip:hover::before { background: linear-gradient(180deg, rgba(255, 174, 140, .65), rgba(255, 120, 110, .3)); }
+.oc-sheet-grip:focus-visible { outline: none; }
+.oc-sheet--dragging { transition: none !important; }
+.oc-sheet--dragging .oc-sheet-grip { cursor: grabbing; }
+.oc-sheet:focus { outline: none !important; }
+
+.oc-sheet-grip--inbox { right: 2px; top: 50%; width: 22px; height: 76px; transform: translateY(-50%); }
+.oc-sheet-grip--inbox::before { width: 4px; height: 44px; }
+.oc-sheet-grip--details { left: 2px; top: 50%; width: 22px; height: 76px; transform: translateY(-50%); }
+.oc-sheet-grip--details::before { width: 4px; height: 44px; }
+
+/* The details panel scrolls inside a wrapper so its grip never scrolls away. */
+.context-scroll {
+  display: flex;
+  /* Cancel the panel's 20px inline padding so the footer's -20px bleed
+     lands on the panel edge instead of widening the scroll box (which
+     produced a horizontal scrollbar inside the details panel). */
+  width: auto;
+  margin: 0 -20px;
+  padding: 0 20px;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/* ---- Details: right-hand anchored sheet below 1280px -------------------- */
+@media (max-width: 1279px) {
+  .oc-workspace > .context-panel,
+  .oc-workspace:not(.oc-workspace--with-context) > .context-panel {
+    display: flex !important;
+    position: absolute !important;
+    top: var(--oc-sheet-top) !important;
+    right: var(--oc-gap) !important;
+    bottom: var(--oc-gap) !important;
+    left: auto !important;
+    grid-column: auto !important;
+    grid-row: auto !important;
+    z-index: 40 !important;
+    width: min(304px, calc(100vw - var(--oc-gap) * 2)) !important;
+    height: auto !important;
+    max-height: none !important;
+    border: 1px solid rgba(255, 255, 255, .10) !important;
+    border-radius: 22px !important;
+    background: #0E0F13 !important;
+    box-shadow: -20px 18px 55px rgba(0, 0, 0, .55), 0 0 40px rgba(var(--glow-rgb-accent), .08) !important;
+    overflow: hidden !important;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateX(calc(100% + var(--oc-sheet-travel)));
+    transition: transform var(--oc-sheet-exit) var(--oc-sheet-spring), opacity 180ms ease, visibility 0s linear var(--oc-sheet-exit);
+  }
+  .oc-workspace > .context-panel.context-panel--open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateX(var(--oc-drag, 0px));
+    transition: transform var(--oc-sheet-enter) var(--oc-sheet-spring), opacity 200ms ease, visibility 0s;
+  }
+  .oc-workspace > .context-panel .context-header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: #0E0F13;
+  }
+}
+
+/* ---- Inbox: left-hand anchored sheet below 960px ------------------------ */
+@media (max-width: 959px) {
+  .oc-workspace,
+  .oc-workspace.oc-workspace--with-context,
+  .oc-workspace:not(.oc-workspace--with-context) {
+    grid-template-columns: 56px minmax(0, 1fr) !important;
+    gap: var(--oc-gap) !important;
+    min-width: 0 !important;
+  }
+  .oc-workspace > .icon-rail { grid-column: 1 !important; grid-row: 2 !important; }
+  .oc-workspace > .conversation-stage { grid-column: 2 !important; grid-row: 2 !important; }
+  .oc-workspace > .inbox-panel {
+    display: flex !important;
+    position: absolute !important;
+    grid-column: auto !important;
+    grid-row: auto !important;
+    top: var(--oc-sheet-top) !important;
+    right: auto !important;
+    bottom: var(--oc-gap) !important;
+    left: calc(var(--oc-gap) + 56px + var(--oc-gap)) !important;
+    width: min(320px, calc(100vw - 56px - var(--oc-gap) * 3)) !important;
+    min-height: 0 !important;
+    z-index: 40 !important;
+    border: 1px solid rgba(255, 255, 255, .10) !important;
+    border-radius: 22px !important;
+    background: #0E0F13 !important;
+    box-shadow: 20px 18px 55px rgba(0, 0, 0, .55), 0 0 40px rgba(var(--glow-rgb-accent), .08) !important;
+    overflow-y: auto !important;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transform: translateX(calc(-100% - var(--oc-sheet-travel) - var(--oc-gap)));
+    transition: transform var(--oc-sheet-exit) var(--oc-sheet-spring), opacity 180ms ease, visibility 0s linear var(--oc-sheet-exit);
+  }
+  .oc-workspace > .inbox-panel.inbox-panel--open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transform: translateX(var(--oc-drag, 0px));
+    transition: transform var(--oc-sheet-enter) var(--oc-sheet-spring), opacity 200ms ease, visibility 0s;
+  }
+  .stage-header { gap: 8px; }
+}
+
+/* ---- Phone: details becomes a bottom sheet, like the two references ---- */
+@media (max-width: 620px) {
+  .auth-screen { min-width: 0 !important; min-height: 0 !important; }
+  .stage-header { padding: 0 10px !important; min-height: 60px !important; }
+  .stage-header .stage-avatar { display: none !important; }
+  .stage-actions { gap: 4px; }
+  .stage-action-divider { margin: 0 2px; }
+  .stage-name { font-size: 13px; }
+  .stage-presence { max-width: 30vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; }
+  .conversation-stage > .stage-scroll { padding-right: 10px; padding-left: 10px; }
+  .stream-message { max-width: min(92%, 100%); }
+  .message-stream { gap: 10px; }
+  .day-marker { margin-bottom: 6px; }
+  .composer-zone { margin: 0 6px 6px !important; padding: 6px 6px 0 !important; }
+  .composer-shell { gap: 4px; padding: 4px 5px; }
+  .composer-tool { width: 34px; height: 34px; }
+  .composer-send { min-width: 38px; width: 38px; padding: 0; }
+  .composer-send span { display: none; }
+  .composer-footnote { display: none !important; }
+  .composer-shell textarea { padding: 8px 2px; font-size: 12px; line-height: 1.45; }
+
+  .oc-workspace > .context-panel,
+  .oc-workspace:not(.oc-workspace--with-context) > .context-panel {
+    top: auto !important;
+    left: var(--oc-gap) !important;
+    right: var(--oc-gap) !important;
+    bottom: var(--oc-gap) !important;
+    width: auto !important;
+    max-width: none !important;
+    height: min(620px, calc(100dvh - var(--oc-sheet-top) - var(--oc-gap) - 28px)) !important;
+    max-height: calc(100dvh - var(--oc-sheet-top) - var(--oc-gap) - 28px) !important;
+    border-radius: 24px !important;
+    transform: translateY(calc(100% + var(--oc-sheet-travel))) !important;
+    transition: transform var(--oc-sheet-exit) var(--oc-sheet-spring), opacity 180ms ease, visibility 0s linear var(--oc-sheet-exit);
+  }
+  .oc-workspace > .context-panel.context-panel--open {
+    transform: translateY(var(--oc-drag, 0px)) !important;
+    transition: transform var(--oc-sheet-enter) var(--oc-sheet-spring), opacity 200ms ease, visibility 0s;
+  }
+  .oc-workspace > .context-panel > .oc-sheet-grip--details {
+    top: 4px;
+    left: 50%;
+    width: 56px;
+    height: 26px;
+    transform: translateX(-50%);
+  }
+  .oc-workspace > .context-panel > .oc-sheet-grip--details::before {
+    width: 34px;
+    height: 4px;
+    background: linear-gradient(90deg, rgba(255, 255, 255, .18), rgba(255, 255, 255, .42), rgba(255, 255, 255, .18));
+  }
+}
+
+/* ---- Touch sizing: drawer controls reach the 44px comfortable target ---- */
+@media (pointer: coarse) {
+  .oc-sheet-close,
+  .stage-conversations,
+  .stage-action,
+  .context-header .plain-icon { min-width: 44px; min-height: 44px; }
+  .context-header .plain-icon { width: 44px; height: 44px; }
+  .composer-tool { min-width: 44px; min-height: 44px; }
+  .rail-item, .rail-profile { min-width: 44px; min-height: 44px; }
+}
+
+/* ---- Reduced motion: swap state, do not travel; no overshoot or spinners - */
+@media (prefers-reduced-motion: reduce) {
+  .oc-sheet-scrim { transition: none !important; }
+}
+@media (prefers-reduced-motion: reduce) and (max-width: 1279px) {
+  .oc-workspace > .context-panel,
+  .oc-workspace:not(.oc-workspace--with-context) > .context-panel,
+  .oc-workspace > .context-panel.context-panel--open {
+    transform: none !important;
+    transition: none !important;
+  }
+}
+@media (prefers-reduced-motion: reduce) and (max-width: 959px) {
+  .oc-workspace > .inbox-panel,
+  .oc-workspace > .inbox-panel.inbox-panel--open {
+    transform: none !important;
+    transition: none !important;
+  }
+}

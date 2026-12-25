@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react';
+import { AtSign, Trash2 } from 'lucide-react';
 import { Avatar, Modal } from '../ui';
 import { t, useLocale, type MessageKey } from '../../localization';
 
@@ -6,7 +6,7 @@ export type FriendUser = { id: string; username: string; displayName: string; st
 export type FriendsOverview = { friends: FriendUser[]; incoming: FriendUser[]; outgoing: FriendUser[]; blocked: FriendUser[] };
 export type RemoteAuditEntry = { id: string; actorId: string; peerId: string; callId: string; conversationId: string; signalType: string; payload: string; createdAt: string };
 export type UpdateCheck = { available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string };
-export type PeerProfile = { id: string; username: string; displayName: string; status: string; bio: string };
+export type PeerProfile = { id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null };
 
 function formatDateTime(value: string, locale: string) {
   const date = new Date(value);
@@ -179,15 +179,37 @@ export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose
   profile: PeerProfile; avatarUrl: string | null; bannerUrl: string | null; error: string; onClose: () => void;
 }) {
   useLocale();
-  return <Modal title={t('profile.peerTitle')} eyebrow="OPENCORD / PROFILE" closeLabel={t('settings.close')} onClose={onClose} size="sm">
-    <div className="profile-banner" style={bannerUrl ? { backgroundImage: `url(${bannerUrl})` } : undefined} />
-    {error && <p className="oc-error">{error}</p>}
-    <div className="peer-profile-head">
-      <Avatar src={avatarUrl ?? undefined} name={profile.displayName} size="md" />
-      <div><b>{profile.displayName}</b> <small>@{profile.username}</small></div>
+  const statusKey = profile.status === 'dnd' || profile.status === 'busy' ? 'dnd' : profile.status === 'playing' ? 'playing' : profile.status === 'online' ? 'online' : 'offline';
+  const statusLabel = t(('peer.' + statusKey) as MessageKey);
+  const fallbackLetter = profile.displayName.trim().charAt(0).toLocaleUpperCase() || '@';
+  return <Modal title={t('profile.peerTitle')} eyebrow="OPENCORD / PROFILE" closeLabel={t('settings.close')} onClose={onClose} size="md" className="oc-dialog--peer" titleDot={false}>
+    <div className="peer-profile">
+      <div className={`peer-cover${bannerUrl ? ' peer-cover--image' : ''}`} style={bannerUrl ? { backgroundImage: `url(${bannerUrl})` } : undefined}>
+        {!bannerUrl && <span className="peer-cover-mark" aria-hidden="true">{fallbackLetter}</span>}
+      </div>
+      <div className="peer-profile-hero">
+        <span className={`peer-profile-avatar peer-profile-avatar--${statusKey}`}>
+          <Avatar src={avatarUrl ?? undefined} name={profile.displayName} size="xl" />
+        </span>
+        <div className="peer-profile-title">
+          <h3>{profile.displayName}</h3>
+          <p><AtSign size={13} aria-hidden="true" />{profile.username}</p>
+        </div>
+        <span className={`peer-profile-status peer-profile-status--${statusKey}`}><i aria-hidden="true" />{statusLabel}</span>
+      </div>
+      <div className="peer-profile-body">
+        {error && <p className="oc-error">{error}</p>}
+        <section className="peer-about-card">
+          <span className="peer-section-label">{t('profile.about')}</span>
+          <p className={profile.bio ? '' : 'peer-about-empty'}>{profile.bio || t('profile.noBio')}</p>
+        </section>
+        <dl className="peer-facts">
+          <div><dt>{t('profile.username')}</dt><dd>@{profile.username}</dd></div>
+          <div><dt>{t('profile.status')}</dt><dd><span className={`peer-inline-status peer-profile-status--${statusKey}`}><i aria-hidden="true" />{statusLabel}</span></dd></div>
+          {profile.status !== 'online' && profile.lastSeenAt && <div><dt>{t('profile.lastSeen')}</dt><dd>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(profile.lastSeenAt))}</dd></div>}
+        </dl>
+      </div>
     </div>
-    <p className="oc-hint">{profile.bio || t('profile.noBio')}</p>
-    <p className="oc-hint">{t('profile.status')}: {profile.status}</p>
   </Modal>;
 }
 

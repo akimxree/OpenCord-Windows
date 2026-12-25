@@ -760,40 +760,36 @@ button{ -webkit-tap-highlight-color:transparent }
 
 
 /* PACKAGE 15.3.3 — content-sized message rows; toolbar is out of flow. */
+/* PACKAGE 15.3.3 — full-width flat message rows. */
 .message-stream {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: stretch;
   min-width: 0;
 }
-.message-stream > .stream-message {
-  display: inline-flex !important;
-  flex: 0 1 auto !important;
-  width: fit-content !important;
+
+.message-stream > .stream-message,
+.message-stream > .stream-message.stream-message--mine {
+  display: flex !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
   max-width: 100% !important;
-  min-width: 0 !important;
-  align-self: flex-start !important;
+  align-self: stretch !important;
+  margin-left: 0 !important;
+  flex-direction: row !important;
+  justify-content: flex-start !important;
   box-sizing: border-box;
 }
-.message-stream > .stream-message.stream-message--mine {
-  width: fit-content !important;
-  max-width: 100% !important;
-  align-self: flex-end !important;
-  margin-left: 0 !important;
-  justify-content: flex-end;
-}
+
 .message-stream > .stream-message > .stream-message-body,
 .message-stream > .stream-message.stream-message--mine > .stream-message-body {
   display: flex;
   flex: 0 1 auto !important;
   width: fit-content !important;
-  max-width: min(100%, 570px) !important;
+  max-width: min(76%, 570px) !important;
   min-width: 0 !important;
   align-items: flex-start;
   position: relative;
-}
-.message-stream > .stream-message.stream-message--mine > .stream-message-body {
-  align-items: flex-end;
 }
 .message-hover-actions {
   position: absolute !important;
@@ -831,4 +827,20 @@ button{ -webkit-tap-highlight-color:transparent }
 }
 .stream-message--mine .message-reply-preview {
   align-self: flex-end;
+}
+
+/* FINAL OVERRIDE: PC flat timeline alignment */
+.oc-runtime--desktop .message-stream > .stream-message,
+.oc-runtime--desktop .message-stream > .stream-message.stream-message--mine {
+  width: 100% !important;
+  max-width: 100% !important;
+  align-self: stretch !important;
+  flex-direction: row !important;
+  justify-content: flex-start !important;
+  margin-left: 0 !important;
+}
+
+.oc-runtime--desktop .message-stream > .stream-message > .stream-message-body,
+.oc-runtime--desktop .message-stream > .stream-message.stream-message--mine > .stream-message-body {
+  align-items: flex-start !important;
 }

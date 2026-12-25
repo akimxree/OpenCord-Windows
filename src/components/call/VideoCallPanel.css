@@ -81,3 +81,41 @@
 .screen-share-audio-warning{flex-basis:100%;max-width:620px;color:#ffbd83;text-align:center;line-height:1.4}
 @media(max-width:900px){.screen-share-audio-controls{max-width:92vw;gap:8px 12px}.video-call-bottom{gap:10px}}
 @media(max-width:600px){.screen-share-audio-controls{font-size:9px;padding:6px 8px}.screen-share-audio-volume input{width:72px}.video-call-dock-wrap{width:100%}}
+
+/* Native OpenCord expanded viewer. Keep the WebRTC video in its React tree;
+   avoid WebView/browser fullscreen chrome entirely. */
+.video-call-panel.video-call-panel--expanded {
+  position: fixed !important;
+  z-index: 9999 !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 14px !important;
+  gap: 10px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #08090d !important;
+  box-shadow: none !important;
+}
+.video-call-panel--expanded .video-call-scene {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  border-radius: 14px;
+  background: #050508;
+}
+.video-call-panel--expanded .video-call-main-tile { padding: 0; }
+.video-call-panel--expanded .video-call-remote-video { object-fit: contain; }
+.video-call-panel--expanded .video-call-self-tile { top: 18px; right: 18px; width: clamp(140px, 17vw, 260px); }
+.video-call-panel--expanded .video-call-expand { position: fixed; top: 16px; right: 16px; bottom: auto; }
+.video-call-panel--expanded .video-call-bottom { justify-content: center; }
+.video-call-panel--expanded .video-call-bottom-meta,
+.video-call-panel--expanded .video-call-topline { display: none; }
+.video-call-panel--expanded .video-call-dock-wrap { gap: 8px; }
+@media (max-width: 600px) {
+  .video-call-panel.video-call-panel--expanded { padding: 8px !important; }
+  .video-call-panel--expanded .video-call-self-tile { top: 12px; right: 12px; width: 112px; }
+}

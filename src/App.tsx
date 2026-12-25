@@ -3,24 +3,28 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
-  Bell, Check, ChevronDown, FileText,
+  ArrowLeft, Bell, Check, ChevronDown, ChevronRight, FileText, Hand, Menu,
   Image as ImageIcon, Info, MessageCircle,
-  Paperclip, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
-  X, LogOut, LockKeyhole, Moon, Circle, Volume2, BellRing, Pencil, Trash2, Minus, Reply,
+  Paperclip, PanelLeft, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
+  X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
   Users,
 } from 'lucide-react';
-import { Avatar } from './components/ui';
+import { Avatar, Modal } from './components/ui';
 import './App.css';
 import './styles/designer-overrides.css';
 import './styles/premium.css';
+import './styles/desktop-mobile-chat.css';
 import {
-  AuditModal, ConfirmDeleteModal, FriendsModal, PasswordModal, PeerProfileModal, SafetyModal, UpdatesModal,
+  AuditModal, ConfirmDeleteModal, PasswordModal, PeerProfileModal, SafetyModal, UpdatesModal,
   type FriendUser, type FriendsOverview, type RemoteAuditEntry,
 } from './components/modals/AppModals';
 import { CallPanel } from './components/call/CallPanel';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
+import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
+import { FriendsView } from './components/views/FriendsView';
+import { NotificationsView } from './components/views/NotificationsView';
 import { LanguageSwitch } from './localization/LanguageSwitch';
 import { t, useLocale, localizeError, localizeCallError, type MessageKey } from './localization';
 import {
@@ -53,6 +57,15 @@ function keyToVk(code: string): number | null {
   return null;
 }
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
+
+/** Android gets its own Telegram-style shell; ?platform=android forces it for review. */
+function detectAndroidRuntime() {
+  if (typeof window === 'undefined') return false;
+  const forced = new URLSearchParams(window.location.search).get('platform');
+  if (forced === 'android') return true;
+  if (forced === 'desktop') return false;
+  return /Android/i.test(navigator.userAgent);
+}
 
 function clipboardExtension(mimeType: string) {
   if (mimeType === 'image/jpeg') return 'jpg';
@@ -146,11 +159,42 @@ export default function App() {
   const [editingDraft, setEditingDraft] = useState('');
   const [replyTarget, setReplyTarget] = useState<Message | null>(null);
   const [dismissedHoverActionsFor, setDismissedHoverActionsFor] = useState<string | null>(null);
-  const [messageMenu, setMessageMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [messageMenu, setMessageMenu] = useState<{ id: string; x: number; y: number; emojiOpen: boolean } | null>(null);
   const [deleteConfirmMessageId, setDeleteConfirmMessageId] = useState<string | null>(null);
   // On narrow windows the details panel is an overlay drawer, so it starts
   // collapsed there and opens via the header toggle instead of covering chat.
   const [infoOpen, setInfoOpen] = useState(() => typeof window === 'undefined' || window.innerWidth >= 1280);
+  // Narrow-window navigation: the inbox is docked on wide windows and becomes
+  // an anchored, dismissible sheet below 960px.
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [isAndroidRuntime] = useState(detectAndroidRuntime);
+  const [androidScreen, setAndroidScreen] = useState<'list' | 'chat'>('list');
+  const [androidDrawerOpen, setAndroidDrawerOpen] = useState(false);
+  const inboxModal = useMediaQuery('(max-width: 959px)');
+  const detailsModal = useMediaQuery('(max-width: 1279px)');
+  const detailsBottom = useMediaQuery('(max-width: 620px)');
+  const compactComposer = useMediaQuery('(max-width: 620px)');
+  // Android's Telegram-style chat list replaces the narrow overlay Inbox sheet.
+  const inboxSheetModal = inboxModal && !isAndroidRuntime;
+  const inboxTriggerRef = useRef<HTMLButtonElement>(null);
+  const inboxPanelRef = useRef<HTMLElement>(null);
+  const detailsTriggerRef = useRef<HTMLButtonElement>(null);
+  const detailsPanelRef = useRef<HTMLElement>(null);
+  const androidRailRef = useRef<HTMLElement>(null);
+  const androidMenuButtonRef = useRef<HTMLButtonElement>(null);
+  const longPressRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickUntilRef = useRef(0);
+  const detailsWasModalRef = useRef(detailsModal);
+
+  useEffect(() => {
+    if (inboxSheetModal) setInboxOpen(false);
+  }, [inboxSheetModal]);
+  useEffect(() => {
+    if (detailsWasModalRef.current === detailsModal) return;
+    detailsWasModalRef.current = detailsModal;
+    setInfoOpen(!detailsModal);
+  }, [detailsModal]);
   const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId });
   const [notice, setNotice] = useState('');
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
@@ -164,7 +208,7 @@ export default function App() {
   const [updateCheck, setUpdateCheck] = useState<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string } | null>(null);
   const [updateError, setUpdateError] = useState('');
   const [updateLoading, setUpdateLoading] = useState(false);
-  const [friendsOpen, setFriendsOpen] = useState(false);
+  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications'>('chat');
   const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
   const [friendsQuery, setFriendsQuery] = useState('');
   const [friendsResults, setFriendsResults] = useState<FriendUser[]>([]);
@@ -237,14 +281,17 @@ export default function App() {
   const [ownBannerUrl, setOwnBannerUrl] = useState<string | null>(null);
   const [peerBannerUrl, setPeerBannerUrl] = useState<string | null>(null);
   const [bannerUploading, setBannerUploading] = useState(false);
-  const [peerProfile, setPeerProfile] = useState<{ id: string; username: string; displayName: string; status: string; bio: string } | null>(null);
+  const [peerProfile, setPeerProfile] = useState<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null } | null>(null);
   const [peerProfileError, setPeerProfileError] = useState('');
   useEffect(() => { setProfileDraft(authUser?.displayName ?? ''); setProfileBioDraft(authUser?.bio ?? ''); setShowBioDraft(authUser?.showBio ?? true); setShowAvatarDraft(authUser?.showAvatar ?? true); setShowBannerDraft(authUser?.showBanner ?? true); setShowLastSeenDraft(authUser?.showLastSeen ?? true); setProfileError(''); }, [authUser?.displayName, authUser?.bio, authUser?.showBio, authUser?.showAvatar, authUser?.showBanner, authUser?.showLastSeen]);
   useEffect(() => { if (!authUser?.id) { setOwnAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: authUser.id }).then((url) => { if (active) setOwnAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
   useEffect(() => { if (!peer?.id) { setPeerAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: peer.id }).then((url) => { if (active) setPeerAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
   useEffect(() => { if (!authUser?.id) { setOwnBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: authUser.id }).then((url) => { if (active) setOwnBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
   useEffect(() => { if (!peer?.id) { setPeerBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: peer.id }).then((url) => { if (active) setPeerBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
-  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notificationsOpen = activeView === 'notifications';
+  const [notifyPromptDismissed, setNotifyPromptDismissed] = useState(() => {
+    try { return localStorage.getItem('opencord.notifyPromptDismissed') === '1'; } catch { return true; }
+  });
   const [presence, setPresence] = useState(() => localStorage.getItem('opencord-presence') || 'online');
   const [notifyMessages, setNotifyMessages] = useState(() => localStorage.getItem('opencord-notify-messages') !== 'false');
   const [notifyCalls, setNotifyCalls] = useState(() => localStorage.getItem('opencord-notify-calls') !== 'false');
@@ -258,10 +305,57 @@ export default function App() {
   });
   const [callChatUnread, setCallChatUnread] = useState(0);
   const [callChatResizing, setCallChatResizing] = useState(false);
+  const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
+  const featureViewOpen = activeView !== 'chat' && voiceCall.call.status === 'idle';
+  const androidSurface = voiceCall.call.status !== 'idle' ? 'chat' : activeView !== 'chat' ? activeView : androidScreen;
+  const inboxDrawerOpen = inboxSheetModal && inboxOpen;
+  const detailsDrawerOpen = detailsModal && infoOpen && !callChatVisible && !featureViewOpen;
+  // Modal sheet behavior only applies while the panel is an overlay; on wide
+  // windows both panels stay docked and the conversation keeps its own focus flow.
+  useSheetFocus({ open: inboxDrawerOpen, modal: inboxSheetModal, onClose: () => setInboxOpen(false), panelRef: inboxPanelRef, triggerRef: inboxTriggerRef });
+  useSheetFocus({ open: detailsDrawerOpen, modal: detailsModal, onClose: () => setInfoOpen(false), panelRef: detailsPanelRef, triggerRef: detailsTriggerRef });
+  useSheetFocus({ open: isAndroidRuntime && androidDrawerOpen, modal: isAndroidRuntime && androidDrawerOpen, onClose: () => setAndroidDrawerOpen(false), panelRef: androidRailRef, triggerRef: androidMenuButtonRef });
+  const inboxDrag = useSheetDrag({ panelRef: inboxPanelRef, axis: 'x', sign: -1, onDismiss: () => setInboxOpen(false) });
+  const detailsDrag = useSheetDrag({ panelRef: detailsPanelRef, axis: detailsBottom ? 'y' : 'x', sign: 1, onDismiss: () => setInfoOpen(false) });
+  useEffect(() => { if (inboxDrawerOpen) inboxPanelRef.current?.style.removeProperty('--oc-drag'); }, [inboxDrawerOpen]);
+  useEffect(() => { if (detailsDrawerOpen) detailsPanelRef.current?.style.removeProperty('--oc-drag'); }, [detailsDrawerOpen]);
+  useEffect(() => {
+    if (!androidDrawerOpen && !messageMenu) return;
+    const onKeyDown = (event: { key: string }) => {
+      if (event.key !== 'Escape') return;
+      if (androidDrawerOpen) setAndroidDrawerOpen(false);
+      if (messageMenu) setMessageMenu(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [androidDrawerOpen, messageMenu]);
+  useEffect(() => () => { if (longPressRef.current !== null) window.clearTimeout(longPressRef.current); }, []);
   const [clipboardImage, setClipboardImage] = useState<PendingClipboardImage | null>(null);
   const [sendingClipboardImage, setSendingClipboardImage] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // The long placeholder ("… Ctrl+V вставит изображение") slips under the
+  // send button in narrow windows; fall back to the short text whenever the
+  // textarea is narrower than the full placeholder.
+  const [compactPlaceholder, setCompactPlaceholder] = useState(compactComposer);
+  useEffect(() => {
+    const textarea = inputRef.current;
+    if (!textarea || typeof ResizeObserver === 'undefined') { setCompactPlaceholder(compactComposer); return; }
+    const check = () => {
+      const style = window.getComputedStyle(textarea);
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      context.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      const needed = context.measureText(t('composer.placeholder')).width;
+      const available = textarea.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+      setCompactPlaceholder(compactComposer || available < needed + 4);
+    };
+    check();
+    const observer = new ResizeObserver(check);
+    observer.observe(textarea);
+    return () => observer.disconnect();
+  }, [compactComposer, locale, conversationId, detailsModal, activeView]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageIdsRef = useRef<Set<string>>(new Set());
   const readReportedRef = useRef<Set<string>>(new Set());
@@ -290,7 +384,7 @@ export default function App() {
   const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
   const stickerRateRef = useRef<number[]>([]);
   const peerRef = useRef<Peer | null>(peer);
-  const presenceSnapshotRef = useRef<Record<string, string>>({});
+  const presenceSnapshotRef = useRef<Record<string, PresenceSnapshot>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
   const uiSoundPreferencesRef = useRef(uiSoundPreferences);
   const callChatOpenRef = useRef(callChatOpen);
@@ -545,7 +639,7 @@ export default function App() {
     invoke<DirectConversation>('messages_direct')
       .then(async (conversation) => {
         if (!active) return;
-        setPeer({ ...conversation.peer, status: presenceSnapshotRef.current[conversation.peer.id] ?? conversation.peer.status });
+        setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
         setConversationId(conversation.conversationId);
         const mapped = conversation.messages.map((item) => ({
           id: item.id,
@@ -585,7 +679,7 @@ export default function App() {
           const cached = await invoke<DirectConversation | null>('local_history_load');
           if (!active) return;
           if (!cached) { setMessagesError(String(error)); return; }
-          setPeer({ ...cached.peer, status: presenceSnapshotRef.current[cached.peer.id] ?? cached.peer.status });
+          setPeer({ ...cached.peer, ...(presenceSnapshotRef.current[cached.peer.id] ?? {}), id: cached.peer.id, username: cached.peer.username, displayName: cached.peer.displayName, status: presenceSnapshotRef.current[cached.peer.id]?.status ?? cached.peer.status });
           setConversationId(cached.conversationId);
           const mapped = cached.messages.map((item) => ({
             id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
@@ -624,15 +718,43 @@ export default function App() {
         if (!active) return;
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
-        setMessages((current) => {
+                setMessages((current) => {
           const byId = new Map<string, Message>(current.map((item) => [item.id, item]));
-          for (const item of history) byId.set(item.id, {
-            id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
-            mine: item.senderId === authUser.id, createdAt: item.createdAt,
-            editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
-            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
-            reactions: byId.get(item.id)?.reactions ?? [], receipts: byId.get(item.id)?.receipts ?? [],
-          });
+
+          for (const item of history) {
+            const previous = byId.get(item.id);
+            const incomingIsUndecryptable =
+              item.content === '🔐 Не удалось расшифровать сообщение' ||
+              item.content.startsWith('OCE2E1:') ||
+              item.content.startsWith('OCMDE1:');
+
+            const previousHasPlaintext = !!previous &&
+              previous.text.length > 0 &&
+              previous.text !== '🔐 Не удалось расшифровать сообщение' &&
+              !previous.text.startsWith('OCE2E1:') &&
+              !previous.text.startsWith('OCMDE1:');
+
+            const preservePlaintext = previousHasPlaintext &&
+              incomingIsUndecryptable &&
+              !item.deletedAt &&
+              previous.editedAt === item.editedAt;
+
+            byId.set(item.id, {
+              id: item.id,
+              text: preservePlaintext ? previous!.text : item.content,
+              time: formatMessageTime(item.createdAt),
+              mine: item.senderId === authUser.id,
+              createdAt: item.createdAt,
+              editedAt: item.editedAt,
+              deletedAt: item.deletedAt,
+              replyToMessageId: item.replyToMessageId,
+              replyToAuthor: item.replyToAuthor,
+              replyToContent: item.replyToContent,
+              reactions: previous?.reactions ?? [],
+              receipts: previous?.receipts ?? [],
+            });
+          }
+
           return [...byId.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
         });
         await Promise.all(incoming.filter((item) => item.content.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
@@ -678,11 +800,11 @@ export default function App() {
       try {
         const snapshot = await invoke<PresenceSnapshot[]>('presence_list');
         if (!active) return;
-        for (const item of snapshot) presenceSnapshotRef.current[item.userId] = item.status;
+        for (const item of snapshot) presenceSnapshotRef.current[item.userId] = item;
         const currentPeer = peerRef.current;
         if (currentPeer) {
-          const status = presenceSnapshotRef.current[currentPeer.id];
-          if (status) setPeer((current) => current && current.id === currentPeer.id ? { ...current, status } : current);
+          const presenceItem = presenceSnapshotRef.current[currentPeer.id];
+          if (presenceItem) setPeer((current) => current && current.id === currentPeer.id ? { ...current, status: presenceItem.status, lastSeenAt: presenceItem.lastSeenAt ?? null } : current);
         }
       } catch (error) {
         if (active) console.warn('Presence reconciliation failed:', error);
@@ -758,9 +880,9 @@ export default function App() {
       unlistenPresence = await listen<PresenceUpdatedEvent>('presence-updated', (event) => {
         const currentPeer = peerRef.current;
         if (!active) return;
-        presenceSnapshotRef.current[event.payload.userId] = event.payload.status;
+        presenceSnapshotRef.current[event.payload.userId] = { userId: event.payload.userId, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null };
         if (!currentPeer || event.payload.userId !== currentPeer.id) return;
-        setPeer((current) => current ? { ...current, status: event.payload.status } : current);
+        setPeer((current) => current ? { ...current, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null } : current);
       });
 
       unlistenFriends = await listen<{ kind: string; fromUserId: string }>('friends-changed', (event) => {
@@ -1036,7 +1158,8 @@ export default function App() {
   };
   loadFriendsRef.current = loadFriends;
   const openFriends = async () => {
-    setFriendsOpen(true); setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
+    setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
+    setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
     await loadFriends(); setFriendsLoading(false);
   };
   const searchFriends = async () => {
@@ -1053,8 +1176,8 @@ export default function App() {
   };
   const openPeerProfile = async () => {
     if (!peer?.id) return;
-    setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '' });
-    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string }>('profile_get', { userId: peer.id }); setPeerProfile(profile); }
+    setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '', lastSeenAt: peer.lastSeenAt ?? null });
+    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); setPeerProfile(profile); setPeer((current) => current && current.id === profile.id ? { ...current, status: profile.status, lastSeenAt: profile.lastSeenAt ?? null } : current); }
     catch (error) { setPeerProfileError(localizeError(String(error))); }
   };
   const sendSticker = (emoji: string) => {
@@ -1139,10 +1262,63 @@ export default function App() {
       setMessageMenu(null); setDeleteConfirmMessageId(null); announce(t('toast.messageDeleted'));
     } catch (error) { announce(String(error)); }
   };
+  const openMessageMenuAt = (message: Message, x: number, y: number) => {
+    if (message.deletedAt) return;
+    setMessageMenu({
+      id: message.id,
+      x: Math.max(8, Math.min(x, window.innerWidth - 210)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 150)),
+      emojiOpen: false,
+    });
+  };
   const openMessageMenu = (event: MouseEvent, message: Message) => {
     event.preventDefault(); event.stopPropagation();
-    if (message.deletedAt) return;
-    setMessageMenu({ id: message.id, x: Math.min(event.clientX, window.innerWidth - 210), y: Math.min(event.clientY, window.innerHeight - 150) });
+    openMessageMenuAt(message, event.clientX, event.clientY);
+  };
+  const cancelMessageLongPress = () => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current);
+      longPressRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+  const moveMessageLongPress = (event: ReactPointerEvent<HTMLElement>) => {
+    const origin = longPressOriginRef.current;
+    if (origin && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 12) cancelMessageLongPress();
+  };
+  // Telegram's Android gesture: press and hold a bubble to reveal reactions
+  // and message actions instead of relying on desktop hover controls.
+  const startMessageLongPress = (event: ReactPointerEvent<HTMLElement>, message: Message) => {
+    if (!isAndroidRuntime || (event.pointerType !== 'touch' && event.pointerType !== 'pen')) return;
+    if ((event.target as HTMLElement).closest('button, a, input, textarea')) return;
+    cancelMessageLongPress();
+    const pointerY = event.clientY;
+    longPressOriginRef.current = { x: event.clientX, y: event.clientY };
+    longPressRef.current = window.setTimeout(() => {
+      longPressRef.current = null;
+      longPressOriginRef.current = null;
+      // The release that follows a long-press would otherwise click straight
+      // through the freshly opened sheet and close it again.
+      suppressClickUntilRef.current = performance.now() + 700;
+      if (typeof navigator.vibrate === 'function') navigator.vibrate(8);
+      openMessageMenuAt(message, window.innerWidth - 180, pointerY);
+    }, 430);
+  };
+  const dismissNotifyPrompt = () => {
+    setNotifyPromptDismissed(true);
+    try { localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* session only */ }
+  };
+  const markNotificationsRead = () => setNotifications((items) => items.map((item) => ({ ...item, read: true })));
+  const openNotifications = () => {
+    dismissNotifyPrompt();
+    setPreferencesOpen(false);
+    setAndroidDrawerOpen(false);
+    setInboxOpen(false);
+    setActiveView('notifications');
+  };
+  const toggleNotifications = () => {
+    if (activeView === 'notifications') { setActiveView('chat'); return; }
+    openNotifications();
   };
 
   const toggleReaction = async (message: Message, emoji: string) => {
@@ -1242,7 +1418,7 @@ export default function App() {
       if (next) setCallChatUnread(0);
       return next;
     });
-    setPreferencesOpen(false); setNotificationsOpen(false); setEmojiPickerOpen(false);
+    setPreferencesOpen(false); setActiveView((view) => view === 'notifications' ? 'chat' : view); setEmojiPickerOpen(false);
   };
 
   const beginCallChatResize = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1314,6 +1490,7 @@ export default function App() {
   const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
   const peerStatusLabel = peerStatus === 'do-not-disturb' ? t('peer.dnd') : peerStatus === 'playing' ? t('peer.playing') : peerStatus === 'online' ? t('peer.online') : t('peer.offline');
   const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
+  const peerLastSeenLabel = peerStatus === 'online' ? '' : peer?.lastSeenAt ? new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(peer.lastSeenAt)) : '';
   const lastMessage = messages[messages.length - 1];
   const filtered = peerName.toLowerCase().includes(query.toLowerCase());
 
@@ -1321,7 +1498,7 @@ export default function App() {
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
       <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
-      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>
+      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} В· {clipboardImage.mimeType}</span></div>
       <div className="composer-clipboard-preview-actions">
         <button type="button" className="is-send" title={t('composer.sendImage')} aria-label={t('composer.sendImage')} disabled={!conversationId || sendingClipboardImage || uploading} onClick={() => void sendClipboardImage()}>{sendingClipboardImage ? <LoaderCircle size={15} className="attachment-spinner" /> : <Send size={15} />}</button>
         <button type="button" title={t('composer.removeImage')} aria-label={t('composer.removeImageTitle')} disabled={sendingClipboardImage} onClick={clearClipboardImage}><X size={15} /></button>
@@ -1335,60 +1512,169 @@ export default function App() {
           {emojiPickerOpen && <div className="composer-emoji-picker" role="dialog" aria-label={t('composer.emojiPicker')}>{EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('composer.emojiLabel', { emoji })} onClick={() => insertEmoji(emoji)}>{emoji}</button>)}</div>}
         </span>
       </div>
-      <textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} onPaste={(event) => void handleClipboardPaste(event)} placeholder={t('composer.placeholder')} rows={1} aria-label={t('composer.aria')} />
+      <textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} onPaste={(event) => void handleClipboardPaste(event)} placeholder={compactPlaceholder ? t('composer.placeholderCompact') : t('composer.placeholder')} rows={1} aria-label={t('composer.aria')} />
       <button type="button" className="composer-send" disabled={(!draft.trim() && !clipboardImage) || sending || sendingClipboardImage || uploading || !conversationId} aria-label={t('composer.sendAria')} onClick={() => void send()}><Send size={16} /><span>{sending || sendingClipboardImage ? t('composer.sending') : t('common.send')}</span></button>
     </div>
     {uploading && <div className="attachment-upload-progress" role="status"><div><span>{t('composer.uploading')}</span><strong>{uploadProgress}%</strong></div><i><b style={{ width: `${uploadProgress}%` }} /></i></div>}
     <div className="composer-footnote"><span>{t('composer.footnoteEnter')}</span><span>{t('composer.footnoteShift')}</span><span className="composer-lock"><ShieldCheck size={12} /> {t('composer.footnotePrivate')}</span></div>
   </div>;
 
-  const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
-  return <main className={`oc-workspace${infoOpen && !callChatVisible ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}`} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => messageMenu && setMessageMenu(null)}>
+  const showNotifyPrompt = !isAndroidRuntime && !notifyPromptDismissed && activeView === 'chat' && !audioVideoSettingsOpen && !updatesOpen && !safetyOpen && !preferencesOpen;
+  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
     <WindowChrome />
+    {preferencesOpen && <Modal
+      title={t('account.title')}
+      eyebrow="OPENCORD / ACCOUNT"
+      description={t('account.subtitle')}
+      closeLabel={t('common.close')}
+      onClose={() => setPreferencesOpen(false)}
+      size="xl"
+      className="oc-dialog--account"
+      padded={false}
+      icon={<Settings2 size={20} />}
+      titleDot={false}
+    >
+      <div className="account-window">
+        <div className="account-main">
+          <section className="account-hero">
+            <div className="account-banner" style={ownBannerUrl ? { backgroundImage: `url(${ownBannerUrl})` } : undefined} />
+            <div className="account-identity">
+              <Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} size="xl" />
+              <div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div>
+              <div className="account-media-actions">
+                <button type="button" className="oc-btn" disabled={avatarUploading} onClick={() => void uploadAvatar()}>{avatarUploading ? t('common.loading') : t('profile.changeAvatar')}</button>
+                <button type="button" className="oc-btn" disabled={bannerUploading} onClick={() => void uploadBanner()}>{bannerUploading ? t('common.loading') : t('profile.changeBanner')}</button>
+              </div>
+            </div>
+          </section>
+          <div className="account-columns">
+            <div className="account-column">
+              <form className="account-card" onSubmit={(event) => { event.preventDefault(); void saveProfile(); }}>
+                <div className="account-card-head"><strong>{t('account.profileSection')}</strong><small>{t('account.profileHint')}</small></div>
+                <label className="account-field"><span>{t('profile.displayName')}</span><input value={profileDraft} maxLength={64} onChange={(event) => setProfileDraft(event.target.value)} placeholder={t('profile.displayName')} /></label>
+                <label className="account-field"><span>{t('profile.bio')}</span><textarea rows={3} maxLength={500} value={profileBioDraft} onChange={(event) => setProfileBioDraft(event.target.value)} placeholder={t('profile.bio')} /></label>
+                <button type="submit" className="oc-btn oc-btn--primary" disabled={profileSaving || !profileDraft.trim() || (profileDraft.trim() === authUser.displayName && profileBioDraft.trim() === (authUser.bio ?? '') && showBioDraft === (authUser.showBio ?? true) && showAvatarDraft === (authUser.showAvatar ?? true) && showBannerDraft === (authUser.showBanner ?? true) && showLastSeenDraft === (authUser.showLastSeen ?? true))}>{profileSaving ? t('common.loading') : t('profile.save')}</button>
+                {profileError && <p className="presence-error">{profileError}</p>}
+              </form>
+              <section className="account-card">
+                <div className="account-card-head"><strong>{t('account.privacy')}</strong><small>{t('account.privacyHint')}</small></div>
+                <div className="account-privacy-grid">
+                  <label className="account-check"><input type="checkbox" checked={showBioDraft} onChange={(event) => setShowBioDraft(event.target.checked)} /><span>{t('profile.showBio')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showAvatarDraft} onChange={(event) => setShowAvatarDraft(event.target.checked)} /><span>{t('profile.showAvatar')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showBannerDraft} onChange={(event) => setShowBannerDraft(event.target.checked)} /><span>{t('profile.showBanner')}</span></label>
+                  <label className="account-check"><input type="checkbox" checked={showLastSeenDraft} onChange={(event) => setShowLastSeenDraft(event.target.checked)} /><span>{t('profile.showLastSeen')}</span></label>
+                </div>
+              </section>
+            </div>
+            <div className="account-column">
+              <section className="account-card account-links">
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); setPasswordOpen(true); setPasswordError(''); setPasswordDone(false); setRecoveryCodes([]); setRecoveryError(''); }}>
+                  <span className="account-link-icon"><LockKeyhole size={17} /></span>
+                  <span><strong>{t('password.change')}</strong><small>{t('account.passwordHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); void openAudit(); }}>
+                  <span className="account-link-icon"><ShieldCheck size={17} /></span>
+                  <span><strong>{t('audit.title')}</strong><small>{t('account.auditHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); openNotifications(); }}>
+                  <span className="account-link-icon"><Bell size={17} /></span>
+                  <span><strong>{t('presence.notificationSettings')}</strong><small>{t('account.notificationsHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
+                <div className="account-link account-language-row">
+                  <span className="account-link-icon"><Settings2 size={17} /></span>
+                  <span><strong>{t('language.label')}</strong></span>
+                  <LanguageSwitch />
+                </div>
+              </section>
+              <button type="button" className="account-signout" onClick={() => { setPreferencesOpen(false); void signOut(); }}><LogOut size={16} /> {t('nav.signOut')}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </Modal>}
+    <div className={`oc-sheet-scrim${inboxDrawerOpen ? ' is-open' : ''}`} aria-hidden="true" onClick={() => { if (inboxDrawerOpen) setInboxOpen(false); }} />
+    <div className={`oc-sheet-scrim${detailsDrawerOpen ? ' is-open' : ''}`} aria-hidden="true" onClick={() => { if (detailsDrawerOpen) setInfoOpen(false); }} />
+    {isAndroidRuntime && androidSurface === 'list' && <header className="android-appbar">
+      <button ref={androidMenuButtonRef} type="button" className="android-appbar-button" aria-label={t('android.openMenu')} aria-controls="oc-primary-rail" aria-expanded={androidDrawerOpen} onClick={() => { setActiveView('chat'); setPreferencesOpen(false); setAndroidDrawerOpen(true); }}><Menu size={22} /></button>
+      <div className="android-appbar-title"><span>{t('android.chats')}</span><small>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</small></div>
+      <button type="button" className="android-appbar-button android-appbar-bell" aria-label={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={20} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
+    </header>}
+    {isAndroidRuntime && androidDrawerOpen && <div className="android-drawer-scrim" aria-hidden="true" onClick={() => setAndroidDrawerOpen(false)} />}
     {audioVideoSettingsOpen && <AudioVideoSettings devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
     {auditOpen && <AuditModal entries={auditEntries} loading={auditLoading} error={auditError} currentUserId={authUser.id} onClose={() => setAuditOpen(false)} />}
     {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
-    {friendsOpen && <FriendsModal overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onClose={() => setFriendsOpen(false)} />}
     {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onClose={() => setUpdatesOpen(false)} />}
     {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => void resetE2eeSession()} onClose={() => setSafetyOpen(false)} />}
-    <nav className="icon-rail" aria-label={t('nav.main')}>
+    <nav ref={androidRailRef} tabIndex={-1} id="oc-primary-rail" className="icon-rail" aria-label={t('nav.main')} aria-hidden={isAndroidRuntime && !androidDrawerOpen ? true : undefined} inert={isAndroidRuntime && !androidDrawerOpen ? true : undefined} onClick={(event) => { if (isAndroidRuntime && (event.target as HTMLElement).closest('button')) setAndroidDrawerOpen(false); }}>
       <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
       <div className="rail-group">
-        <button type="button" className="rail-item rail-item--active" aria-label={t('nav.messages')} title={t('nav.messages')} aria-current="page"><MessageCircle size={19} /><i /></button>
-        <button type="button" className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.notifications')} title={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={() => { setNotificationsOpen((value) => !value); setPreferencesOpen(false); setNotifications((items) => items.map((item) => ({ ...item, read: true }))); }}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
+        <button type="button" className={`rail-item${activeView === 'chat' ? ' rail-item--active' : ''}`} aria-label={t('nav.messages')} title={t('nav.messages')} aria-current={activeView === 'chat' ? 'page' : undefined} onClick={() => { setActiveView('chat'); if (isAndroidRuntime) { setInfoOpen(false); setAndroidScreen('list'); setAndroidDrawerOpen(false); } else if (inboxSheetModal) { setInfoOpen(false); setInboxOpen(true); } }}><MessageCircle size={19} /><i /></button>
+        <button type="button" className={`rail-item${notificationsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.notifications')} title={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={19} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
       </div>
       <div className="rail-bottom">
-        <button type="button" className={`rail-item${friendsOpen ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
+        <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
         <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
+        <div className="rail-statuses" role="group" aria-label={t('presence.myStatus')}>
+          {[
+            { id: 'online', label: t('presence.online'), hint: t('presence.available') },
+            { id: 'busy', label: t('presence.busy'), hint: t('presence.muteNotifications') },
+            { id: 'offline', label: t('presence.invisible'), hint: t('presence.showOffline') },
+          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><i aria-hidden="true" /><span>{item.label}</span></button>)}
+        </div>
         <span className="rail-divider" aria-hidden="true" />
-        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => { setPreferencesOpen((value) => !value); setNotificationsOpen(false); }}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
+        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} В· ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
         <button type="button" className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
       </div>
     </nav>
 
-    <aside className="inbox-panel" aria-label={t('inbox.conversations')}>
-      <div className="inbox-topline"><span>{t('inbox.privateSpace')} <b>01</b></span></div>
-      <div className="inbox-heading"><div><p>{t('inbox.yourMessages')}</p><h1>Inbox<span>.</span></h1></div></div>
+    <aside ref={inboxPanelRef} id="oc-inbox-panel" tabIndex={-1} className={`inbox-panel oc-sheet${inboxSheetModal ? ' oc-sheet--overlay' : ''}${inboxOpen ? ' inbox-panel--open' : ''}`} aria-label={t('inbox.conversations')} aria-hidden={inboxSheetModal && !inboxOpen ? true : undefined} inert={inboxSheetModal && !inboxOpen ? true : undefined}>
+      {inboxSheetModal && <button type="button" className="oc-sheet-close" aria-label={t('common.close')} title={t('common.close')} onClick={() => setInboxOpen(false)}><X size={16} /></button>}
+      {inboxSheetModal && <div className="oc-sheet-grip oc-sheet-grip--inbox" aria-hidden="true" title={t('sheet.dragToClose')} {...inboxDrag} />}
+      {!isAndroidRuntime && <div className="pc-sidebar-head">
+        <div className="pc-sidebar-workspace">
+          <img className="pc-sidebar-logo" src="/opencord-icon.png" alt="" />
+          <div><strong>OpenCord</strong><small>{t('inbox.privateWorkspace')}</small></div>
+          <ChevronDown size={15} aria-hidden="true" />
+        </div>
+        <div className="pc-channel-title"><span aria-hidden="true">#</span><strong>{t('inbox.directMessages')}</strong></div>
+      </div>}
       <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
       <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>01</span></div>
-      {filtered ? <button className="conversation-card conversation-card--active" aria-current="page">
+      {filtered ? <button className="conversation-card conversation-card--active" aria-current="page" onClick={() => { setActiveView('chat'); if (inboxSheetModal) setInboxOpen(false); if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); } }}>
         <div className="conversation-card-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div>
         <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
         
       </button> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
-      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><div className="footer-user"><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></div></div>
+      {showNotifyPrompt && <section className="pc-notify-prompt" aria-label={t('onboarding.notifyTitle')}>
+        <div className="pc-notify-icon"><Bell size={17} /></div>
+        <div className="pc-notify-copy"><strong>{t('onboarding.notifyTitle')}</strong><p>{t('onboarding.notifyBody')}</p></div>
+        <div className="pc-notify-actions">
+          <button type="button" className="pc-notify-skip" onClick={dismissNotifyPrompt}>{t('onboarding.notifyLater')}</button>
+          <button type="button" className="pc-notify-allow" onClick={() => { dismissNotifyPrompt(); openNotifications(); }}>{t('onboarding.notifySettings')}</button>
+        </div>
+        <Hand size={26} className="pc-notify-hand" aria-hidden="true" />
+      </section>}
+      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
     </aside>
 
-    <section className="conversation-stage" aria-label={t('chat.stageAria', { name: peerName })}>
+    <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
-        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} onClick={() => setInfoOpen((value) => !value)}><Info size={18} /></button></div>
+        {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
+        {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
+        {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">В·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">В·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
+          <CallPanel isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
         </div>
         {voiceCall.call.status === 'connected' && <div className="remote-control-bar">
           {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={() => void requestRemoteControl()}>{t('remote.request')}</button>}
@@ -1412,9 +1698,9 @@ export default function App() {
         <div className="stage-scroll" ref={scrollRef} aria-live="polite">
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
-          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)}>
-            {!message.mine && <Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="sm" className="stream-avatar" />}
-            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{peerName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+            <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
+            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>В·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
@@ -1423,7 +1709,7 @@ export default function App() {
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
                 </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
-                <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
+                <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} В· {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` В· ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
             })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{message.text}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
@@ -1436,16 +1722,40 @@ export default function App() {
     </section>
 
     {peerProfile && <PeerProfileModal profile={peerProfile} avatarUrl={peerAvatarUrl} bannerUrl={peerBannerUrl} error={peerProfileError} onClose={() => setPeerProfile(null)} />}
-    {preferencesOpen && <section className="presence-popover" role="dialog" aria-label={t('presence.profileAndStatus')}><div className="presence-popover-head"><strong>{t('presence.myStatus')}</strong><button className="plain-icon" onClick={() => setPreferencesOpen(false)} aria-label={t('common.close')}><X size={15}/></button></div><div className="profile-banner" style={ownBannerUrl ? { backgroundImage: `url(${ownBannerUrl})` } : undefined} /><div className="presence-user"><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} size="lg"/><div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div></div><button type="button" className="av-settings__test" disabled={avatarUploading} onClick={() => void uploadAvatar()}>{avatarUploading ? t('common.loading') : t('profile.changeAvatar')}</button><button type="button" className="av-settings__test" disabled={bannerUploading} onClick={() => void uploadBanner()}>{bannerUploading ? t('common.loading') : t('profile.changeBanner')}</button><form className="profile-name-form" onSubmit={(event) => { event.preventDefault(); void saveProfile(); }}><input value={profileDraft} maxLength={64} onChange={(event) => setProfileDraft(event.target.value)} placeholder={t('profile.displayName')} aria-label={t('profile.displayName')} /><textarea className="profile-bio-input" maxLength={500} rows={2} value={profileBioDraft} onChange={(event) => setProfileBioDraft(event.target.value)} placeholder={t('profile.bio')} aria-label={t('profile.bio')} /><label className="profile-privacy-check"><input type="checkbox" checked={showBioDraft} onChange={(event) => setShowBioDraft(event.target.checked)} />{t('profile.showBio')}</label><label className="profile-privacy-check"><input type="checkbox" checked={showAvatarDraft} onChange={(event) => setShowAvatarDraft(event.target.checked)} />{t('profile.showAvatar')}</label><label className="profile-privacy-check"><input type="checkbox" checked={showBannerDraft} onChange={(event) => setShowBannerDraft(event.target.checked)} />{t('profile.showBanner')}</label><label className="profile-privacy-check"><input type="checkbox" checked={showLastSeenDraft} onChange={(event) => setShowLastSeenDraft(event.target.checked)} />{t('profile.showLastSeen')}</label><button type="submit" disabled={profileSaving || !profileDraft.trim() || (profileDraft.trim() === authUser.displayName && profileBioDraft.trim() === (authUser.bio ?? '') && showBioDraft === (authUser.showBio ?? true) && showAvatarDraft === (authUser.showAvatar ?? true) && showBannerDraft === (authUser.showBanner ?? true) && showLastSeenDraft === (authUser.showLastSeen ?? true))}>{profileSaving ? t('common.loading') : t('profile.save')}</button></form>{profileError && <p className="presence-error">{profileError}</p>}<button type="button" className="av-settings__test" onClick={() => { setPasswordOpen(true); setPasswordError(''); setPasswordDone(false); setRecoveryCodes([]); setRecoveryError(''); }}>{t('password.change')}</button><button type="button" className="av-settings__test" onClick={() => void openAudit()}>{t('audit.title')}</button><div className="presence-language"><span>{t('language.label')}</span><LanguageSwitch /></div><div className="presence-options">{[{id:'online',label:t('presence.online'),hint:t('presence.available'),icon:<Circle size={13}/>},{id:'busy',label:t('presence.busy'),hint:t('presence.muteNotifications'),icon:<Moon size={13}/>},{id:'offline',label:t('presence.invisible'),hint:t('presence.showOffline'),icon:<Circle size={13}/>}].map((item) => <button key={item.id} className={`presence-option${presence===item.id?' presence-option--active':''}`} onClick={() => changePresence(item.id)}>{item.icon}<span><b>{item.label}</b><small>{item.hint}</small></span>{presence===item.id && <Check size={15}/>}</button>)}</div><button className="presence-settings-link" onClick={() => { setPreferencesOpen(false); setNotificationsOpen(true); }}><Settings2 size={14}/> {t('presence.notificationSettings')}</button></section>}
-    {notificationsOpen && <section className="notifications-popover" role="dialog" aria-label={t('notifications.title')}><div className="presence-popover-head"><div><strong>{t('notifications.title')}</strong><small>{t('notifications.local')}</small></div><button className="plain-icon" onClick={() => setNotificationsOpen(false)} aria-label={t('common.close')}><X size={15}/></button></div>{notifications.length === 0 ? <div className="notification-empty"><span><BellRing size={20}/></span><b>{t('notifications.quiet')}</b><p>{t('notifications.quietHint')}</p></div> : <div className="notification-live-list">{notifications.map((item) => <article className={`notification-live-item${item.read ? '' : ' notification-live-item--unread'}`} key={item.id}><span className="notification-live-dot"/><div><strong>{item.senderName}</strong><p>{item.preview}</p><time>{formatMessageTime(item.createdAt)}</time></div></article>)}</div>}<div className="notification-preferences"><strong>{t('notifications.quick')}</strong><label><span><Bell size={15}/> {t('notifications.messages')}</span><input type="checkbox" checked={notifyMessages} onChange={(e) => updateNotification('messages',e.target.checked)}/></label><label><span><Phone size={15}/> {t('notifications.calls')}</span><input type="checkbox" checked={notifyCalls} onChange={(e) => updateNotification('calls',e.target.checked)}/></label><label><span><Volume2 size={15}/> {t('notifications.sounds')}</span><input type="checkbox" checked={notifySounds} onChange={(e) => updateNotification('sounds',e.target.checked)}/></label><div className="ui-sound-settings"><strong>{t('notifications.uiSounds')}</strong><label className="ui-sound-volume"><span>{t('notifications.volume')} <output>{Math.round(uiSoundPreferences.volume * 100)}%</output></span><input type="range" min="0" max="1" step="0.01" value={uiSoundPreferences.volume} disabled={!notifySounds} onChange={(e) => setUiSoundVolume(Number(e.target.value))}/></label><div className="ui-sound-categories">{(['messages','notifications','files','errors'] as UiSoundCategory[]).map((category) => <label key={category}><input type="checkbox" checked={uiSoundPreferences.categories[category]} disabled={!notifySounds} onChange={(e) => setUiSoundCategory(category, e.target.checked)}/>{t(`sound.${category}` as MessageKey)}</label>)}</div></div></div></section>}
-    <aside className={`context-panel${infoOpen ? ' context-panel--open' : ''}`} aria-hidden={!infoOpen}>
+    <aside ref={detailsPanelRef} id="oc-details-panel" tabIndex={-1} className={`context-panel oc-sheet${detailsModal ? ' oc-sheet--overlay' : ''}${infoOpen ? ' context-panel--open' : ''}`} role={detailsModal ? 'dialog' : undefined} aria-modal={detailsModal && infoOpen && !callChatVisible ? true : undefined} aria-label={t('chat.details')} aria-hidden={!infoOpen} inert={!infoOpen ? true : undefined}>
+      {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
+      <div className="context-scroll">
       <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
       <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
       <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
+      </div>
     </aside>
-    {messageMenu && <div className="message-context-menu" style={{ left: messageMenu.x, top: messageMenu.y }} onClick={(event) => event.stopPropagation()}><button onClick={() => { const selected = messages.find((item) => item.id === messageMenu.id); if (selected) beginReply(selected); }}><Reply size={14}/> {t('chat.reply')}</button>{messages.find((item) => item.id === messageMenu.id)?.mine && (attachmentsByMessage[messageMenu.id]?.length ?? 0) === 0 && <button onClick={() => { const selected = messages.find((item) => item.id === messageMenu.id); if (selected) { setEditingMessageId(selected.id); setEditingDraft(selected.text); } setMessageMenu(null); }}><Pencil size={14}/> {t('chat.edit')}</button>}{messages.find((item) => item.id === messageMenu.id)?.mine && <button className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(messageMenu.id); setMessageMenu(null); }}><Trash2 size={14}/> {t('chat.delete')}</button>}</div>}
+    {messageMenu && (() => {
+      const selected = messages.find((item) => item.id === messageMenu.id);
+      if (!selected) return null;
+      const closeMenuThenReact = (emoji: string) => { setMessageMenu(null); void toggleReaction(selected, emoji); };
+      return <>
+        {isAndroidRuntime && <div className="message-menu-scrim" aria-hidden="true" onClick={() => { if (performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }} />}
+        <div className={`message-context-menu${isAndroidRuntime ? ' message-context-menu--sheet' : ''}${messageMenu.emojiOpen ? ' is-emoji-open' : ''}`} style={isAndroidRuntime ? undefined : { left: messageMenu.x, top: messageMenu.y }} onClick={(event) => event.stopPropagation()} role="menu" aria-label={t('chat.messageActions')}>
+          {isAndroidRuntime && <span className="message-menu-grip" aria-hidden="true" />}
+          <div className="message-menu-reactions" role="group" aria-label={t('chat.quickReactions')}>
+            {['👍', '❤️', '🔥', '😂', '🎉', '👀'].map((emoji) => <button type="button" key={emoji} className="message-menu-reaction" aria-label={t('chat.reactionLabel', { emoji })} autoFocus={emoji === '👍'} onClick={() => closeMenuThenReact(emoji)}>{emoji}</button>)}
+            <button type="button" className="message-menu-reaction message-menu-more" aria-label={t('chat.moreReactions')} aria-expanded={messageMenu.emojiOpen} onClick={() => setMessageMenu((current) => current ? { ...current, emojiOpen: !current.emojiOpen } : current)}><Smile size={16} /></button>
+          </div>
+          {messageMenu.emojiOpen && <div className="message-menu-emoji-grid" role="group" aria-label={t('chat.moreReactions')}>
+            {EMOJI_CHOICES.map((emoji) => <button type="button" key={emoji} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => closeMenuThenReact(emoji)}>{emoji}</button>)}
+          </div>}
+          <div className="message-menu-actions">
+            <button type="button" role="menuitem" onClick={() => beginReply(selected)}><Reply size={15} /> {t('chat.reply')}</button>
+            {selected.mine && (attachmentsByMessage[selected.id]?.length ?? 0) === 0 && <button type="button" role="menuitem" onClick={() => { setEditingMessageId(selected.id); setEditingDraft(selected.text); setMessageMenu(null); }}><Pencil size={15} /> {t('chat.edit')}</button>}
+            {selected.mine && <button type="button" role="menuitem" className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(selected.id); setMessageMenu(null); }}><Trash2 size={15} /> {t('chat.delete')}</button>}
+            <button type="button" role="menuitem" className="message-menu-cancel" onClick={() => setMessageMenu(null)}>{t('common.cancel')}</button>
+          </div>
+        </div>
+      </>;
+    })()}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
     {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
       <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>
@@ -1455,3 +1765,4 @@ export default function App() {
     <div className="toast" role="status" aria-live="polite" data-visible={Boolean(notice)}>{notice}</div>
   </main>;
 }
+

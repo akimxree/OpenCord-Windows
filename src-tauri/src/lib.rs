@@ -89,6 +89,8 @@ struct PeerProfileDto {
     status: String,
     #[serde(default)]
     bio: String,
+    #[serde(default)]
+    last_seen_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -664,6 +666,73 @@ async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, 
     };
     storage::save_json(app, "device-prekeys.json", &stored).await?;
     Ok(stored)
+}
+
+#[tauri::command]
+async fn e2ee_prekeys_diagnostics(
+    app: tauri::AppHandle,
+    conversation_id: String,
+) -> Result<serde_json::Value, String> {
+    use base64::Engine;
+
+    let prekeys = storage::load_json::<DevicePrekeys>(
+        &app,
+        "device-prekeys.json",
+    ).await?.ok_or("Локальные prekeys не найдены")?;
+
+    let api = api_base()?;
+    let token = read_session_token()?;
+    let identity = device_identity(&app).await?;
+
+    let roster = fetch_conversation_roster(
+        &api, &token, &identity, &conversation_id
+    ).await?;
+
+    let local_hash = ring::digest::digest(
+        &ring::digest::SHA256,
+        &base64::engine::general_purpose::STANDARD
+            .decode(&prekeys.identity_public)
+            .map_err(|_| "Ошибка локального ключа")?,
+    );
+
+    let devices: Vec<serde_json::Value> = roster.iter().map(|device| {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&device.identity_key_public)
+            .unwrap_or_default();
+
+        let hash = ring::digest::digest(
+            &ring::digest::SHA256,
+            &decoded,
+        );
+
+        serde_json::json!({
+            "deviceId": device.device_id,
+            "deviceKey": device.device_key,
+            "userId": device.user_id,
+            "own": device.own,
+            "isCurrentDevice": device.device_key == identity.id,
+            "identityKeyValid": decoded.len() == 32,
+            "fingerprint": hash.as_ref().iter()
+                .map(|b| format!("{:02x}", b))
+                .collect::<String>(),
+        })
+    }).collect();
+
+    Ok(serde_json::json!({
+        "localFingerprint": local_hash.as_ref().iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>(),
+        "published": prekeys.published,
+        "devices": devices.iter().map(|d| {
+            serde_json::json!({
+                "deviceId": d["deviceId"],
+                "deviceKey": d["deviceKey"],
+                "userId": d["userId"],
+                "own": d["own"],
+                "isCurrentDevice": d["isCurrentDevice"],
+            })
+        }).collect::<Vec<_>>(),
+    }))
 }
 
 async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
@@ -1776,7 +1845,80 @@ async fn decrypt_multi_envelope(app: &tauri::AppHandle, conversation_id: &str, m
     Ok(())
 }
 
+async fn cached_message_text(
+    app: &tauri::AppHandle,
+    conversation_id: &str,
+    message: &MessageDto,
+) -> Option<String> {
+    if message.deleted_at.is_some() {
+        return None;
+    }
+
+    let cache = storage::load_json::<DirectConversationDto>(app, "history-cache.json")
+        .await
+        .ok()??;
+
+    if cache.conversation_id != conversation_id {
+        return None;
+    }
+
+    let cached = cache.messages.iter().find(|item| item.id == message.id)?;
+
+    if cached.deleted_at.is_some() || cached.edited_at != message.edited_at {
+        return None;
+    }
+
+    let content = cached.content.trim();
+    if content.is_empty()
+        || content == E2EE_DECRYPT_PLACEHOLDER
+        || content == E2EE_REPLY_PLACEHOLDER
+        || content.starts_with(e2ee::ENVELOPE_PREFIX)
+        || content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX)
+    {
+        return None;
+    }
+
+    Some(cached.content.clone())
+}
+
 async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    let encrypted = message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX)
+        || message.content.starts_with(e2ee::ENVELOPE_PREFIX);
+
+    if !encrypted {
+        return Ok(());
+    }
+
+    // Replaying an already-consumed Double Ratchet message cannot decrypt it again.
+    // Restore the exact cached plaintext for this message revision before touching Ratchet state.
+    if let Some(cached) = cached_message_text(app, conversation_id, message).await {
+        message.content = cached;
+        return Ok(());
+    }
+
+    match decrypt_message_content_inner(app, conversation_id, message).await {
+        Ok(()) => {
+            if message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX)
+                || message.content.starts_with(e2ee::ENVELOPE_PREFIX)
+            {
+                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+            }
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!(
+                "E2EE decryption failed: conversation={} message={} error={}",
+                conversation_id,
+                message.id,
+                error
+            );
+            message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+            Ok(())
+        }
+    }
+}
+
+async fn decrypt_message_content_inner(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
     if message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) {
         let Some(container) = e2ee::parse_multi_envelope(&message.content) else {
             message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
@@ -2642,6 +2784,8 @@ async fn call_signal(
 struct PresenceSnapshotDto {
     user_id: String,
     status: String,
+    #[serde(default)]
+    last_seen_at: Option<String>,
 }
 
 #[tauri::command]
@@ -2823,7 +2967,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

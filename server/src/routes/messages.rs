@@ -54,6 +54,7 @@ pub struct SendMessageRequest {
 pub struct HistoryQuery {
     pub before: Option<DateTime<Utc>>,
     pub limit: Option<i64>,
+    pub conversation_id: Option<Uuid>,
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
@@ -190,6 +191,55 @@ pub async fn direct_conversation(
     Ok(Json(ConversationDto { conversation_id, peer, messages }))
 }
 
+/// Load a specific direct conversation requested by a push notification.
+/// Membership is checked before either peer metadata or message history is read.
+pub async fn conversation_by_id(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<Json<ConversationDto>, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    let peer_row = sqlx::query(
+        "SELECT u.id, u.username, u.display_name, u.status \
+         FROM conversation_members mine \
+         JOIN conversation_members theirs ON theirs.conversation_id = mine.conversation_id AND theirs.user_id <> mine.user_id \
+         JOIN users u ON u.id = theirs.user_id \
+         JOIN conversations c ON c.id = mine.conversation_id \
+         WHERE mine.conversation_id = $1 AND mine.user_id = $2 AND c.type = 'direct' \
+         LIMIT 1"
+    )
+    .bind(conversation_id).bind(user_id).fetch_optional(&state.db).await
+    .map_err(|e| { tracing::error!(error = %e, "conversation peer lookup failed"); AppError::Internal })?
+    .ok_or(AppError::Unauthorized)?;
+
+    let peer = PeerDto {
+        id: peer_row.try_get("id").map_err(|_| AppError::Internal)?,
+        username: peer_row.try_get("username").map_err(|_| AppError::Internal)?,
+        display_name: peer_row.try_get("display_name").map_err(|_| AppError::Internal)?,
+        status: peer_row.try_get("status").map_err(|_| AppError::Internal)?,
+    };
+    let rows = sqlx::query(
+        "SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, \
+         (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, \
+         (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content \
+         FROM messages m WHERE m.conversation_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT 50"
+    ).bind(conversation_id).fetch_all(&state.db).await
+    .map_err(|e| { tracing::error!(error = %e, "conversation history lookup failed"); AppError::Internal })?;
+    let mut messages = rows.into_iter().map(|row| Ok(MessageDto {
+        id: row.try_get("id").map_err(|_| AppError::Internal)?,
+        sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
+        content: row.try_get("content").map_err(|_| AppError::Internal)?,
+        created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
+        edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
+        deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
+        reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
+        reply_to_author: row.try_get("reply_to_author").unwrap_or(None),
+        reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
+    })).collect::<Result<Vec<_>, AppError>>()?;
+    messages.reverse();
+    Ok(Json(ConversationDto { conversation_id, peer, messages }))
+}
+
 pub async fn history(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -197,13 +247,26 @@ pub async fn history(
 ) -> Result<Json<Vec<MessageDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
-    let conversation_id: Uuid = sqlx::query_scalar(
-        "SELECT c.id FROM conversations c \
-         JOIN conversation_members mine ON mine.conversation_id = c.id AND mine.user_id = $1 \
-         JOIN conversation_members other ON other.conversation_id = c.id AND other.user_id <> $1 \
-         WHERE c.type = 'direct' LIMIT 1"
-    )
-    .bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::BadRequest)?;
+    // A caller may request history for a specific conversation (for example,
+    // after opening a push notification). Never silently fall back to another
+    // conversation: verify membership before querying any messages.
+    let conversation_id = if let Some(requested_id) = query.conversation_id {
+        let is_member: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2)"
+        ).bind(requested_id).bind(user_id).fetch_one(&state.db).await
+            .map_err(|e| { tracing::error!(error = %e, "conversation membership lookup failed"); AppError::Internal })?;
+        if !is_member { return Err(AppError::Unauthorized); }
+        requested_id
+    } else {
+        sqlx::query_scalar(
+            "SELECT c.id FROM conversations c \
+             JOIN conversation_members mine ON mine.conversation_id = c.id AND mine.user_id = $1 \
+             JOIN conversation_members other ON other.conversation_id = c.id AND other.user_id <> $1 \
+             WHERE c.type = 'direct' ORDER BY c.updated_at DESC LIMIT 1"
+        ).bind(user_id).fetch_optional(&state.db).await
+            .map_err(|e| { tracing::error!(error = %e, "default conversation lookup failed"); AppError::Internal })?
+            .ok_or(AppError::BadRequest)?
+    };
 
     let rows = if let Some(before) = query.before {
         sqlx::query("SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content FROM messages m WHERE m.conversation_id = $1 AND m.created_at < $2 ORDER BY m.created_at DESC, m.id DESC LIMIT $3")
@@ -325,6 +388,12 @@ pub async fn send(
 
     tx.commit().await.map_err(|e| { tracing::error!(error = %e, "message transaction commit failed"); AppError::Internal })?;
     let message = fetch_message(&state.db, id).await?;
+    let sender_name: String = sqlx::query_scalar("SELECT display_name FROM users WHERE id=$1")
+        .bind(user_id).fetch_one(&state.db).await
+        .map_err(|e| { tracing::error!(error = %e, "message sender lookup failed"); AppError::Internal })?;
+    for recipient_id in &recipients {
+        super::push::notify_new_message(&state, *recipient_id, input.conversation_id, &sender_name).await;
+    }
 
     // New clients opt in to receiving their own events on other devices; old
     // clients keep the previous recipients-only behavior.

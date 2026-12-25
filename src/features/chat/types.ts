@@ -39,7 +39,7 @@ export type OutboxEntry = {
   createdAt: string;
 };
 export type AuthUser = { id: string; username: string; displayName: string; status: string; bio?: string; showBio?: boolean; showAvatar?: boolean; showBanner?: boolean; showLastSeen?: boolean };
-export type Peer = { id: string; username: string; displayName: string; status: string };
+export type Peer = { id: string; username: string; displayName: string; status: string; lastSeenAt?: string | null };
 export type DirectConversation = { conversationId: string; peer: Peer; messages: ApiMessage[] };
 export type MessageCreatedEvent = { event: string; conversationId: string; message: ApiMessage };
 export type PresenceUpdatedEvent = { event: 'presence.updated'; userId: string; status: string; lastSeenAt?: string | null };

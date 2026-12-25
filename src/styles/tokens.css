@@ -1,4 +1,4 @@
-/* OpenCord — designer UI Kit tokens. Dense surfaces, no glassmorphism. */
+/* OpenCord вЂ” designer UI Kit tokens. Dense surfaces, no glassmorphism. */
 @font-face {
   font-family: "Golos Text";
   src: url("../assets/fonts/GolosText-Cyrillic.woff2") format("woff2");
@@ -59,7 +59,7 @@
   /* Typography */
   --font-size-xs: 12px; --font-size-sm: 12px; --font-size-md: 14px;
   --font-size-lg: 18px; --font-size-xl: 22px; --font-size-2xl: 28px; --font-size-3xl: 36px;
-  --font-family: "Golos Text", "Segoe UI", sans-serif;
+  --font-family: "Golos Text", "Segoe UI Emoji", "Segoe UI Symbol", "Segoe UI", sans-serif;
   /* Motion */
   --duration-fast: 140ms; --duration-normal: 220ms; --duration-slow: 360ms;
   --ease-standard: cubic-bezier(.2,0,0,1); --ease-emphasized: cubic-bezier(.22,1,.36,1);
@@ -71,7 +71,7 @@
   --shadow-glow-primary: 0 0 24px rgba(255,0,122,.22);
   --shadow-glow-cyan: 0 0 20px rgba(0,210,255,.12);
   --shadow-glass: none;
-  /* Premium glow system — restrained, hierarchical, never used on long text. */
+  /* Premium glow system вЂ” restrained, hierarchical, never used on long text. */
   /* Comma-separated RGB channels: used as rgba(var(--glow-rgb-*), alpha). */
   --glow-rgb-accent: 255, 72, 78;
   --glow-rgb-pink: 255, 0, 122;
@@ -101,3 +101,4 @@
   --gradient-glass: #141519;
   --blur-glass-light: 0px; --blur-glass-medium: 0px; --blur-glass-heavy: 0px;
 }
+

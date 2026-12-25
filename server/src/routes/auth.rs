@@ -16,7 +16,7 @@ pub struct LoginRequest { pub username: String, pub password: String }
 pub struct UserDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String, pub show_bio: bool, pub show_avatar: bool, pub show_banner: bool, pub show_last_seen: bool }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PublicProfileDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String }
+pub struct PublicProfileDto { pub id: Uuid, pub username: String, pub display_name: String, pub status: String, pub bio: String, pub last_seen_at: Option<chrono::DateTime<chrono::Utc>> }
 #[derive(Serialize)]
 pub struct LoginResponse { pub token: String, pub expires_at: String, pub user: UserDto }
 
@@ -131,7 +131,7 @@ pub async fn update_profile(State(state): State<AppState>, headers: HeaderMap, J
 
 pub async fn profile_by_id(State(state): State<AppState>, Path(user_id): Path<Uuid>, headers: HeaderMap) -> Result<Json<PublicProfileDto>, AppError> {
     let _requester = crate::routes::messages::authenticated_user(&state, &headers).await?;
-    let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, status_preference AS status FROM users WHERE id=$1")
+    let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, status, last_seen_at, show_last_seen FROM users WHERE id=$1")
         .bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
     let show_bio: bool = row.try_get("show_bio").map_err(|_| AppError::Internal)?;
     let bio: String = if show_bio { row.try_get("bio").map_err(|_| AppError::Internal)? } else { String::new() };
@@ -141,6 +141,7 @@ pub async fn profile_by_id(State(state): State<AppState>, Path(user_id): Path<Uu
         display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?,
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
         bio,
+        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
     }))
 }
 

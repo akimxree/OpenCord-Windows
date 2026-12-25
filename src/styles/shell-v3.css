@@ -1,0 +1,847 @@
+/* OpenCord v3 — two runtime shells sharing one component system.
+ *
+ * PC  (oc-runtime--desktop): Discord-inspired workspace rail → direct-message
+ *     sidebar → dense channel timeline → member/details panel. Flat messages,
+ *     a compact header, hover actions and a one-time notification coachmark.
+ * Android (oc-runtime--android): Telegram-inspired full-screen chat list →
+ *     chat screen, bubble timeline, long-press message menu with a reaction
+ *     row, bottom sheets for the existing profile/notification panels.
+ *
+ * Imported last from main.tsx. Feature markup (calls, attachments, remote
+ * control, settings, modals, registration, recovery…) is unchanged.
+ */
+
+/* ---------------------------------------------- shared message action menu
+   PC: compact popover anchored to the pointer, with a reaction rail on top.
+   Android overrides below turn the same DOM into a bottom action sheet.     */
+.message-context-menu {
+  z-index: 1500;
+  display: grid;
+  gap: 6px;
+  min-width: 236px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, .10) !important;
+  border-radius: 12px !important;
+  background: #14151A !important;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .55) !important;
+}
+.message-menu-reactions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: #0B0C10;
+}
+.message-context-menu .message-menu-reaction {
+  display: grid;
+  flex: 1 1 0;
+  width: 34px;
+  height: 34px;
+  min-width: 0;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 20px !important;
+  line-height: 1;
+}
+.message-context-menu .message-menu-reaction:hover,
+.message-context-menu .message-menu-reaction:focus-visible { background: rgba(255, 255, 255, .08) !important; transform: translateY(-1px); }
+.message-context-menu .message-menu-more { color: var(--oc-muted) !important; }
+.message-menu-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 2px;
+  max-height: 164px;
+  padding: 4px 2px;
+  overflow-y: auto;
+  border-radius: 10px;
+  background: #0B0C10;
+}
+.message-context-menu .message-menu-emoji-grid button {
+  display: grid;
+  min-width: 0;
+  height: 32px;
+  place-items: center;
+  padding: 0;
+  border-radius: 6px;
+  font-size: 18px !important;
+}
+.message-menu-actions { display: grid; gap: 1px; }
+.message-context-menu .message-menu-actions button {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12px !important;
+  text-align: left;
+}
+.message-context-menu .message-menu-actions button:hover { background: rgba(255, 255, 255, .06) !important; }
+.message-context-menu .message-menu-cancel { display: none !important; }
+.message-menu-grip { display: none; }
+
+/* ======================================================================== PC */
+
+.oc-runtime--desktop.oc-workspace {
+  background: #07080B !important;
+}
+.oc-runtime--desktop > .icon-rail,
+.oc-runtime--desktop > .inbox-panel {
+  border: 1px solid rgba(255, 255, 255, .065) !important;
+  border-radius: 16px !important;
+  background: #0D0E12 !important;
+  box-shadow: none !important;
+}
+.oc-runtime--desktop > .icon-rail { padding: 12px 0; }
+.oc-runtime--desktop > .icon-rail .rail-brand { margin-bottom: 6px; border-radius: 12px; }
+.oc-runtime--desktop > .icon-rail .rail-item { border-radius: 10px; }
+.oc-runtime--desktop > .icon-rail .rail-item--active {
+  border-color: transparent !important;
+  background: rgba(255, 94, 0, .12) !important;
+}
+.oc-runtime--desktop > .icon-rail .rail-item--active i { height: 18px; background: var(--oc-orange); }
+.oc-runtime--desktop > .icon-rail .rail-group,
+.oc-runtime--desktop > .icon-rail .rail-bottom { gap: 6px; }
+.oc-runtime--desktop > .conversation-stage {
+  border: 1px solid rgba(255, 255, 255, .065) !important;
+  border-radius: 16px !important;
+  background: #0B0C10 !important;
+  box-shadow: 0 14px 44px rgba(0, 0, 0, .22) !important;
+}
+.oc-runtime--desktop > .inbox-panel { padding: 14px 12px 12px !important; gap: 10px !important; }
+
+/* -- PC sidebar: workspace → channel list --------------------------------- */
+.pc-sidebar-head { display: grid; gap: 12px; }
+.pc-sidebar-workspace {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px 11px;
+  border-bottom: 1px solid rgba(255, 255, 255, .07);
+}
+.pc-sidebar-logo { width: 32px; height: 32px; flex: none; border-radius: 9px; }
+.pc-sidebar-workspace > div { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.pc-sidebar-workspace strong { color: var(--oc-text); font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
+.pc-sidebar-workspace small { overflow: hidden; color: var(--oc-muted); font-size: 9px; font-weight: 600; letter-spacing: .09em; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
+.pc-sidebar-workspace > svg { flex: none; color: var(--oc-muted); }
+.pc-channel-title { display: flex; align-items: center; gap: 8px; padding: 0 2px; color: var(--oc-muted); font-size: 12px; }
+.pc-channel-title > span { color: var(--oc-orange); font-size: 18px; font-weight: 700; line-height: 1; }
+.pc-channel-title > strong { font-weight: 600; }
+
+.oc-runtime--desktop .conversation-search {
+  height: 34px;
+  padding: 0 10px;
+  border-color: rgba(255, 255, 255, .065);
+  border-radius: 8px;
+  background: #090A0E;
+}
+.oc-runtime--desktop .conversation-search input { font-size: 12px; }
+.oc-runtime--desktop .conversation-list-label { margin: 0 4px -3px; }
+.oc-runtime--desktop .conversation-card {
+  min-height: 52px;
+  padding: 8px 9px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.oc-runtime--desktop .conversation-card:hover { background: rgba(255, 255, 255, .045) !important; }
+.oc-runtime--desktop .conversation-card--active {
+  background: rgba(255, 255, 255, .075) !important;
+  box-shadow: inset 2px 0 0 var(--oc-orange) !important;
+}
+.oc-runtime--desktop .conversation-card-title strong { font-size: 13px; }
+.oc-runtime--desktop .conversation-card-main { gap: 3px; }
+.oc-runtime--desktop .conversation-card-main p { font-size: 11px; }
+.oc-runtime--desktop .inbox-footer { gap: 0; }
+.oc-runtime--desktop .footer-plan { padding: 10px 4px; }
+.oc-runtime--desktop .footer-user { padding-top: 10px; }
+
+/* -- PC notification coachmark (Discord's pointing-hand onboarding cue) ---- */
+.pc-notify-prompt {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 4px 9px;
+  margin-top: 6px;
+  padding: 11px 11px 30px;
+  border: 1px solid rgba(255, 255, 255, .085);
+  border-radius: 12px;
+  background: #111217;
+}
+.pc-notify-icon { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 9px; background: rgba(255, 94, 0, .13); color: #FFB18A; }
+.pc-notify-copy { min-width: 0; }
+.pc-notify-copy strong { display: block; color: var(--oc-text); font-size: 12px; font-weight: 650; }
+.pc-notify-copy p { margin: 3px 0 0; color: var(--oc-muted); font-size: 10px; line-height: 1.5; }
+.pc-notify-actions { grid-column: 1 / -1; display: flex; gap: 6px; margin-top: 5px; }
+.pc-notify-actions button {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.pc-notify-skip { border: 1px solid rgba(255, 255, 255, .085); background: transparent; color: var(--oc-muted); }
+.pc-notify-skip:hover { color: var(--oc-text); background: rgba(255, 255, 255, .05); }
+.pc-notify-allow { flex: 1; border: 0; background: var(--oc-accent); color: #0A0A0C; }
+.pc-notify-allow:hover { filter: brightness(1.08); }
+.pc-notify-hand {
+  position: absolute;
+  right: 26px;
+  bottom: -17px;
+  color: var(--oc-cyan);
+  fill: rgba(0, 210, 255, .14);
+  pointer-events: none;
+  filter: drop-shadow(0 0 8px rgba(0, 210, 255, .3));
+  animation: oc-hand-bob 1300ms ease-in-out infinite;
+}
+@keyframes oc-hand-bob {
+  0%, 100% { transform: translateY(-3px) scale(.96); }
+  50% { transform: translateY(4px) scale(1); }
+}
+
+/* -- PC channel header ---------------------------------------------------- */
+.oc-runtime--desktop > .conversation-stage > .stage-header {
+  min-height: 56px !important;
+  gap: 10px;
+  padding: 0 14px 0 12px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, .065) !important;
+  background: #0D0E12 !important;
+}
+.pc-dm-glyph {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  background: rgba(255, 94, 0, .12);
+  color: #FFAD7A;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+}
+.stage-id-text {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, auto) auto;
+  align-items: center;
+  column-gap: 4px;
+}
+.stage-id-text .stage-name { grid-column: 1; grid-row: 1; min-width: 0; }
+.stage-id-text .plain-icon {
+  grid-column: 2;
+  grid-row: 1;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+.stage-id-text .stage-presence { grid-column: 1 / -1; grid-row: 2; margin-top: 2px; }
+.oc-runtime--desktop .stage-header > .stage-identity { flex: 1 1 auto; min-width: 0; }
+.oc-runtime--desktop .stage-header .stage-action {
+  width: 40px !important;
+  height: 40px !important;
+  min-width: 40px !important;
+  min-height: 40px !important;
+  border: 0 !important;
+  border-radius: 8px !important;
+  background: transparent !important;
+  color: var(--oc-muted) !important;
+}
+.oc-runtime--desktop .stage-header .stage-action:hover:not(:disabled) { background: rgba(255, 255, 255, .07) !important; color: #fff !important; }
+.oc-runtime--desktop .stage-header .stage-action--selected { background: rgba(255, 94, 0, .13) !important; color: #FFB18A !important; }
+.oc-runtime--desktop .stage-action-divider { display: none; }
+
+/* -- PC timeline: Discord-like flat rows with visible authors ------------- */
+.oc-runtime--desktop > .conversation-stage > .stage-scroll { padding: 10px 14px 4px !important; }
+/* A wide window caps the timeline at 980px; it must stay centered in the
+   stage instead of sticking to the left edge (designer-overrides.css zeroes
+   the inline margins with higher specificity, so the centering is explicit).
+   The composer bar underneath matches the same width. */
+.oc-runtime--desktop .message-stream {
+  max-width: 980px !important;
+  gap: 2px;
+  padding-bottom: 8px;
+  margin-inline: auto !important;
+}
+.oc-runtime--desktop .message-stream > .stream-message {
+  display: flex !important;
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  align-self: stretch !important;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 4px 10px 4px 6px !important;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+.oc-runtime--desktop .stream-message:hover { background: rgba(255, 255, 255, .025); }
+.oc-runtime--desktop .message-stream > .stream-message.stream-message--mine {
+  width: 100% !important;
+  max-width: 100% !important;
+  align-self: stretch !important;
+  justify-content: flex-start;
+  flex-direction: row !important;
+}
+.oc-runtime--desktop .stream-avatar { width: 36px; height: 36px; flex: none; margin-top: 2px; }
+.oc-runtime--desktop .message-stream > .stream-message > .stream-message-body,
+.oc-runtime--desktop .message-stream > .stream-message.stream-message--mine > .stream-message-body {
+  min-width: 0;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  max-width: 100% !important;
+  align-items: flex-start !important;
+  gap: 2px !important;
+}
+.oc-runtime--desktop .stream-author {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #F2F4F8;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.oc-runtime--desktop .stream-author span,
+.oc-runtime--desktop .stream-author time { color: var(--oc-muted); font-size: 10px; font-weight: 500; }
+.oc-runtime--desktop .stream-bubble,
+.oc-runtime--desktop .stream-message--mine .stream-bubble,
+.oc-runtime--desktop .stream-message:hover .stream-bubble,
+.oc-runtime--desktop .stream-message--mine:hover .stream-bubble {
+  width: auto;
+  max-width: 100%;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: #E1E4EB !important;
+  font-size: 14px;
+  line-height: 1.55;
+  transform: none !important;
+}
+.oc-runtime--desktop .stream-bubble--deleted { color: var(--oc-muted) !important; }
+.oc-runtime--desktop .stream-meta { font-size: 9px; }
+.oc-runtime--desktop .stream-meta > time { display: none; }
+.oc-runtime--desktop .stream-message-body { max-width: 100%; }
+.oc-runtime--desktop .message-hover-actions {
+  top: -14px;
+  right: 4px;
+  padding: 2px 4px;
+  border-color: rgba(255, 255, 255, .085);
+  border-radius: 8px;
+  background: #14151A;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+  visibility: visible !important;
+  opacity: 0;
+  pointer-events: none;
+}
+.oc-runtime--desktop .stream-message:hover .message-hover-actions,
+.oc-runtime--desktop .stream-message:focus-within .message-hover-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.oc-runtime--desktop .message-reply-preview { margin-bottom: 2px; padding: 2px 8px; border-left-color: var(--oc-orange); background: rgba(255, 255, 255, .025); font-size: 11px; }
+.oc-runtime--desktop .message-reaction { border-color: rgba(255, 255, 255, .09); background: rgba(255, 255, 255, .04); }
+.oc-runtime--desktop .message-reaction--mine { border-color: rgba(255, 94, 0, .45); background: rgba(255, 94, 0, .13); }
+
+/* -- PC composer: one anchored input bar --------------------------------- */
+.oc-runtime--desktop > .conversation-stage > .composer-zone {
+  /* Full stage width with the same 14px inline inset as the timeline; the
+     extra 10px on the right matches the reserved scrollbar gutter so the
+     composer and the 980px message column share the same center line. */
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 6px 24px 12px 14px !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  box-sizing: border-box;
+}
+/* The composer children share the timeline's 980px measure on wide windows
+   so the input bar, banners, upload progress and footnote stay centered
+   under the messages instead of stretching to the full stage. */
+.oc-runtime--desktop > .conversation-stage > .composer-zone > * {
+  width: 100%;
+  max-width: 980px;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  box-sizing: border-box;
+}
+.oc-runtime--desktop .composer-shell {
+  min-height: 50px;
+  max-width: 980px !important;
+  padding: 4px 8px !important;
+  border: 1px solid rgba(255, 255, 255, .075) !important;
+  border-radius: 10px !important;
+  background: #14151A !important;
+  box-shadow: none !important;
+}
+.oc-runtime--desktop .composer-shell textarea { padding: 8px 4px; font-size: 13px; }
+.oc-runtime--desktop .composer-send { min-width: 74px; height: 36px; border-radius: 8px; }
+.oc-runtime--desktop .composer-footnote {
+  max-width: 980px !important;
+  margin: 5px auto 0 !important;
+  gap: 12px;
+}
+
+/* -- PC member / details panel ------------------------------------------ */
+@media (min-width: 1280px) {
+  .oc-runtime--desktop > .context-panel {
+    border: 1px solid rgba(255, 255, 255, .065) !important;
+    border-radius: 16px !important;
+    background: #0D0E12 !important;
+    box-shadow: none !important;
+  }
+  .oc-runtime--desktop > .context-panel .context-header { min-height: 56px !important; }
+  .oc-runtime--desktop > .context-panel .context-profile { padding: 20px 0 18px; }
+}
+
+@media (max-width: 959px) {
+  .oc-runtime--desktop > .inbox-panel { border-radius: 20px !important; }
+  .pc-notify-prompt { display: none !important; }
+  .oc-runtime--desktop > .icon-rail { border-radius: 14px !important; }
+}
+
+/* ==================================================================== ANDROID */
+
+.oc-workspace.oc-runtime--android {
+  position: relative;
+  display: block !important;
+  width: 100vw !important;
+  height: 100dvh !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  border: 0 !important;
+  background: #090A0D !important;
+  grid-template-columns: none !important;
+  grid-template-rows: none !important;
+}
+.oc-workspace.oc-runtime--android > .oc-titlebar { display: none !important; }
+
+/* -- Android top app bar (chat list) -------------------------------------- */
+.oc-workspace.oc-runtime--android > .android-appbar {
+  position: absolute;
+  z-index: 50;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  height: calc(64px + env(safe-area-inset-top));
+  align-items: center;
+  gap: 4px;
+  padding: env(safe-area-inset-top) 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, .065);
+  background: #0E0F13;
+}
+.android-appbar-button {
+  position: relative;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #E7E9EF;
+  cursor: pointer;
+}
+.android-appbar-button:active { background: rgba(255, 255, 255, .08); }
+.android-appbar-title { display: grid; flex: 1; min-width: 0; gap: 1px; }
+.android-appbar-title span { color: #F2F4F8; font-size: 19px; font-weight: 700; letter-spacing: -.35px; }
+.android-appbar-title small { color: var(--oc-muted); font-size: 11px; }
+.android-appbar .notification-badge { top: 11px; right: 11px; width: 8px; height: 8px; }
+
+/* -- Android primary menu: the shared icon rail becomes a labeled drawer --- */
+.oc-workspace.oc-runtime--android > .icon-rail {
+  position: absolute !important;
+  z-index: 90 !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  display: flex !important;
+  width: min(304px, 84vw) !important;
+  height: auto !important;
+  align-items: stretch !important;
+  flex-direction: column !important;
+  gap: 4px !important;
+  padding: calc(18px + env(safe-area-inset-top)) 12px calc(16px + env(safe-area-inset-bottom)) !important;
+  overflow-y: auto !important;
+  border: 0 !important;
+  border-right: 1px solid rgba(255, 255, 255, .09) !important;
+  border-radius: 0 22px 22px 0 !important;
+  background: #0E0F13 !important;
+  box-shadow: 24px 0 60px rgba(0, 0, 0, .5) !important;
+  visibility: hidden;
+  transform: translateX(-104%);
+  transition: transform 220ms var(--ease-emphasized), visibility 0s linear 220ms !important;
+}
+.oc-workspace.oc-runtime--android > .icon-rail:focus { outline: none !important; }
+.oc-workspace.oc-runtime--android.android-drawer-open > .icon-rail {
+  visibility: visible;
+  transform: translateX(0);
+  transition: transform 220ms var(--ease-emphasized), visibility 0s !important;
+}
+.android-drawer-scrim {
+  position: absolute;
+  z-index: 85;
+  inset: 0;
+  background: rgba(2, 2, 4, .58);
+}
+.oc-workspace.oc-runtime--android > .icon-rail .rail-group,
+.oc-workspace.oc-runtime--android > .icon-rail .rail-bottom { width: 100%; align-items: stretch; gap: 4px; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-bottom { margin-top: auto; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-brand {
+  display: flex;
+  width: 100%;
+  height: 58px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  margin: 0 0 10px;
+  padding: 0 8px;
+  border: 0 !important;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.oc-workspace.oc-runtime--android > .icon-rail .rail-brand::after { content: "OpenCord"; color: #F2F4F8; font-size: 22px; font-weight: 700; letter-spacing: -.5px; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-brand .oc-logo-img { width: 38px; height: 38px; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item,
+.oc-workspace.oc-runtime--android > .icon-rail .rail-profile {
+  display: flex !important;
+  width: 100% !important;
+  height: 48px !important;
+  min-width: 0 !important;
+  min-height: 48px !important;
+  align-items: center !important;
+  justify-content: flex-start !important;
+  gap: 14px !important;
+  padding: 0 14px !important;
+  border: 0 !important;
+  border-radius: 12px !important;
+  background: transparent !important;
+  color: #E7E9EF !important;
+  box-shadow: none !important;
+}
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item:hover,
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item--active { background: rgba(255, 94, 0, .12) !important; color: #FFD3BA !important; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item::after,
+.oc-workspace.oc-runtime--android > .icon-rail .rail-profile::after { content: attr(aria-label); color: inherit; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item svg,
+.oc-workspace.oc-runtime--android > .icon-rail .rail-profile .oc-avatar { flex: none; }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-item--active i { left: 0; width: 3px; height: 24px; background: var(--oc-orange); }
+.oc-workspace.oc-runtime--android > .icon-rail .rail-divider { width: 100%; height: 1px; margin: 6px 0; background: rgba(255, 255, 255, .07); }
+.oc-workspace.oc-runtime--android > .icon-rail .notification-badge { top: 10px; right: auto; left: 30px; }
+
+/* -- Android list screen: Inbox becomes the full-screen chat list ---------- */
+.oc-workspace.oc-runtime--android[data-android-screen="list"] > .inbox-panel {
+  position: absolute !important;
+  z-index: 20 !important;
+  inset: calc(64px + env(safe-area-inset-top)) 0 0 0 !important;
+  display: flex !important;
+  width: auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  flex-direction: column !important;
+  gap: 10px !important;
+  margin: 0 !important;
+  padding: 14px 14px calc(22px + env(safe-area-inset-bottom)) !important;
+  overflow-y: auto !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #0B0C10 !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  transform: none !important;
+  pointer-events: auto !important;
+  transition: none !important;
+}
+.oc-workspace.oc-runtime--android[data-android-screen="chat"] > .inbox-panel { display: none !important; }
+.oc-workspace.oc-runtime--android .inbox-topline,
+.oc-workspace.oc-runtime--android .inbox-heading,
+.oc-workspace.oc-runtime--android .inbox-footer,
+.oc-workspace.oc-runtime--android .conversation-list-label { display: none !important; }
+.oc-workspace.oc-runtime--android .conversation-search {
+  height: 44px;
+  flex: none;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: #14161B;
+  color: var(--oc-muted);
+}
+.oc-workspace.oc-runtime--android .conversation-search input { font-size: 14px; }
+.oc-workspace.oc-runtime--android .conversation-card {
+  display: flex;
+  min-height: 72px;
+  align-items: center;
+  gap: 12px !important;
+  padding: 10px 4px !important;
+  border: 0 !important;
+  border-bottom: 1px solid rgba(255, 255, 255, .055) !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  text-align: left;
+}
+.oc-workspace.oc-runtime--android .conversation-card:active { background: rgba(255, 255, 255, .045) !important; }
+.oc-workspace.oc-runtime--android .conversation-card .oc-avatar--md { width: 52px; height: 52px; font-size: 16px; }
+.oc-workspace.oc-runtime--android .conversation-card-main { gap: 3px; }
+.oc-workspace.oc-runtime--android .conversation-card-title strong { font-size: 16px; font-weight: 650; }
+.oc-workspace.oc-runtime--android .conversation-card-title time { font-size: 11px; }
+.oc-workspace.oc-runtime--android .conversation-card-main p { font-size: 13px; }
+.oc-workspace.oc-runtime--android .conversation-card-status { display: none; }
+
+/* -- Android chat screen --------------------------------------------------- */
+.oc-workspace.oc-runtime--android > .conversation-stage {
+  position: absolute !important;
+  z-index: 10 !important;
+  inset: 0 !important;
+  display: flex !important;
+  width: auto !important;
+  height: auto !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #090A0D !important;
+  box-shadow: none !important;
+}
+.oc-workspace.oc-runtime--android[data-android-screen="list"] > .conversation-stage { display: none !important; }
+.oc-workspace.oc-runtime--android .stage-header {
+  min-height: calc(62px + env(safe-area-inset-top)) !important;
+  flex: none;
+  gap: 2px;
+  padding: env(safe-area-inset-top) 5px 0 3px !important;
+  border-bottom: 1px solid rgba(255, 255, 255, .065) !important;
+  background: #0E0F13 !important;
+}
+.oc-runtime--android .android-back {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #F2F4F8;
+  cursor: pointer;
+}
+.oc-runtime--android .android-back:active { background: rgba(255, 255, 255, .08); }
+.oc-workspace.oc-runtime--android .stage-header .stage-avatar { display: block !important; }
+.oc-workspace.oc-runtime--android .stage-header .stage-identity { flex: 1 1 auto; gap: 8px; }
+.oc-runtime--android .stage-id-text .plain-icon { width: 32px; height: 32px; min-width: 32px; min-height: 32px; }
+.oc-runtime--android .stage-name { font-size: 15px; font-weight: 650; }
+.oc-runtime--android .stage-presence { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.oc-runtime--android .stage-header .stage-actions { gap: 0; }
+.oc-runtime--android .stage-header .stage-action-divider { display: none; }
+.oc-runtime--android .stage-header .stage-action { width: 44px !important; height: 44px !important; border: 0 !important; background: transparent !important; color: #C6C9D2 !important; }
+
+.oc-workspace.oc-runtime--android .stage-scroll {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 10px;
+  padding: 12px 12px 6px !important;
+  overflow-y: auto;
+  background:
+    radial-gradient(90% 60% at 100% 0%, rgba(255, 94, 0, .05), transparent 60%),
+    radial-gradient(80% 55% at 0% 100%, rgba(0, 210, 255, .035), transparent 65%),
+    #090A0D !important;
+}
+.oc-workspace.oc-runtime--android .day-marker { margin: 0 auto 2px; font-size: 10px; }
+.oc-workspace.oc-runtime--android .message-stream { max-width: 100% !important; gap: 9px; padding: 0 0 4px; }
+.oc-workspace.oc-runtime--android .stream-message { max-width: 86% !important; gap: 6px; align-items: flex-end; }
+.oc-workspace.oc-runtime--android .stream-message--mine { align-self: flex-end; flex-direction: row-reverse; }
+.oc-workspace.oc-runtime--android .stream-message--mine .stream-avatar { display: none; }
+.oc-workspace.oc-runtime--android .stream-avatar { width: 30px; height: 30px; flex: none; margin-bottom: 2px; }
+.oc-workspace.oc-runtime--android .stream-author { display: none !important; }
+.oc-workspace.oc-runtime--android .stream-message-body { gap: 3px !important; }
+.oc-workspace.oc-runtime--android .stream-bubble {
+  width: fit-content;
+  max-width: 100%;
+  padding: 9px 12px !important;
+  border: 1px solid rgba(255, 255, 255, .055) !important;
+  border-radius: 17px 17px 17px 5px !important;
+  background: #17191F !important;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, .18);
+  color: #EDEFF4 !important;
+  font-size: 13.5px;
+  line-height: 1.48;
+}
+.oc-workspace.oc-runtime--android .stream-message--mine .stream-bubble {
+  border-color: rgba(255, 94, 0, .24) !important;
+  border-radius: 17px 17px 5px 17px !important;
+  background: linear-gradient(135deg, rgba(255, 94, 0, .26), rgba(255, 0, 122, .2)), #18131A !important;
+}
+.oc-workspace.oc-runtime--android .stream-meta { font-size: 9px; }
+.oc-workspace.oc-runtime--android .stream-message--mine .stream-meta { justify-content: flex-end; }
+.oc-workspace.oc-runtime--android .message-reply-preview { margin-bottom: 2px; padding: 4px 8px; font-size: 10px; }
+.oc-workspace.oc-runtime--android .message-reactions { gap: 4px; }
+.oc-workspace.oc-runtime--android .message-reaction { min-height: 28px; padding: 2px 9px; }
+.oc-workspace.oc-runtime--android .message-reaction--mine { border-color: rgba(255, 94, 0, .45) !important; background: rgba(255, 94, 0, .13) !important; }
+/* Hover controls are not needed on a phone; they remain reachable by keyboard focus. */
+.oc-workspace.oc-runtime--android .message-hover-actions {
+  position: absolute;
+  top: -16px;
+  right: 4px;
+  margin: 0;
+  align-self: auto;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(3px);
+}
+.oc-workspace.oc-runtime--android .stream-message:focus-within .message-hover-actions { opacity: 1; pointer-events: auto; transform: translateY(0); }
+
+/* -- Android composer: Telegram-style rounded bar ------------------------- */
+.oc-workspace.oc-runtime--android .composer-zone {
+  flex: none;
+  margin: 0 !important;
+  padding: 7px 10px calc(9px + env(safe-area-inset-bottom)) !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  background: #0B0C10 !important;
+  box-shadow: none !important;
+}
+.oc-workspace.oc-runtime--android .composer-shell {
+  min-height: 48px !important;
+  gap: 2px !important;
+  padding: 3px 6px !important;
+  border: 1px solid rgba(255, 255, 255, .075) !important;
+  border-radius: 24px !important;
+  background: #17191F !important;
+  box-shadow: 0 5px 18px rgba(0, 0, 0, .22) !important;
+}
+.oc-workspace.oc-runtime--android .composer-tools { gap: 0; }
+.oc-workspace.oc-runtime--android .composer-tool { width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 50%; color: #A9ADBB; }
+.oc-workspace.oc-runtime--android .composer-shell textarea { min-height: 40px; padding: 9px 4px !important; color: #F2F4F8; font-size: 14px; line-height: 1.45; }
+.oc-workspace.oc-runtime--android .composer-send { width: 44px; min-width: 44px; height: 44px; padding: 0 !important; border-radius: 50% !important; }
+.oc-workspace.oc-runtime--android .composer-send span { display: none; }
+.oc-workspace.oc-runtime--android .composer-footnote { display: none !important; }
+
+/* -- Android bottom sheets for the existing profile / notification panels -- */
+.oc-workspace.oc-runtime--android > .presence-popover,
+.oc-workspace.oc-runtime--android > .notifications-popover {
+  position: fixed !important;
+  z-index: 120 !important;
+  top: auto !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: auto !important;
+  max-height: 86dvh;
+  padding: 18px 18px calc(24px + env(safe-area-inset-bottom)) !important;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, .08) !important;
+  border-radius: 24px 24px 0 0 !important;
+  background: #121317 !important;
+  box-shadow: 0 -24px 70px rgba(0, 0, 0, .6) !important;
+  animation: oc-android-sheet-in 220ms var(--ease-emphasized) both;
+}
+
+/* -- Android message context sheet (Telegram long-press menu) -------------- */
+@keyframes oc-android-sheet-in {
+  from { opacity: 0; transform: translateY(22px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes oc-android-reactions-in {
+  from { opacity: 0; transform: scale(.92) translateY(4px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+.oc-workspace.oc-runtime--android .message-menu-scrim { position: fixed; z-index: 1400; inset: 0; background: rgba(0, 0, 0, .5); }
+.oc-workspace.oc-runtime--android .message-context-menu {
+  position: fixed !important;
+  z-index: 1600 !important;
+  top: auto !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  gap: 8px;
+  padding: 8px 14px calc(12px + env(safe-area-inset-bottom)) !important;
+  border: 0 !important;
+  border-top: 1px solid rgba(255, 255, 255, .08) !important;
+  border-radius: 22px 22px 0 0 !important;
+  background: #121418 !important;
+  box-shadow: 0 -20px 60px rgba(0, 0, 0, .6) !important;
+  animation: oc-android-sheet-in 200ms var(--ease-emphasized) both !important;
+}
+.oc-workspace.oc-runtime--android .message-menu-grip { display: block; width: 38px; height: 4px; margin: 2px auto 4px; border-radius: 999px; background: rgba(255, 255, 255, .24); }
+.oc-workspace.oc-runtime--android .message-menu-reactions {
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: #0B0C10;
+  animation: oc-android-reactions-in 180ms var(--ease-emphasized) both;
+}
+.oc-workspace.oc-runtime--android .message-context-menu .message-menu-reaction { height: 44px; border-radius: 10px; font-size: 22px !important; }
+.oc-workspace.oc-runtime--android .message-menu-emoji-grid { max-height: 224px; grid-template-columns: repeat(6, minmax(0, 1fr)); padding: 6px; border-radius: 14px; background: #0B0C10; }
+.oc-workspace.oc-runtime--android .message-context-menu .message-menu-emoji-grid button { height: 42px; font-size: 22px !important; }
+.oc-workspace.oc-runtime--android .message-context-menu .message-menu-actions button { min-height: 46px; gap: 12px; padding: 10px 12px; border-radius: 10px; font-size: 14px !important; }
+.oc-workspace.oc-runtime--android .message-menu-cancel { display: flex !important; justify-content: center; color: var(--oc-muted) !important; }
+.oc-workspace.oc-runtime--android .message-menu-cancel svg { display: none; }
+
+/* -- Android transient notices and existing dialogs ------------------------ */
+.oc-workspace.oc-runtime--android .toast {
+  position: fixed !important;
+  z-index: 95;
+  right: 12px !important;
+  bottom: calc(74px + env(safe-area-inset-bottom)) !important;
+  left: 12px !important;
+  max-width: none !important;
+  padding: 11px 14px !important;
+  border: 1px solid rgba(255, 255, 255, .08) !important;
+  border-radius: 12px !important;
+  background: #1C1E25 !important;
+  box-shadow: 0 14px 38px rgba(0, 0, 0, .45) !important;
+  color: #F1F1F4 !important;
+  font-size: 12px;
+  transition: opacity 160ms ease, transform 200ms var(--ease-emphasized) !important;
+}
+.oc-workspace.oc-runtime--android .oc-titlebar { display: none !important; }
+
+/* -- Android: keep the existing modal system usable on a narrow screen ----- */
+@media (max-width: 620px) {
+  .oc-runtime--android .oc-dialog { max-height: calc(100dvh - 16px); border-radius: 20px; }
+  .oc-runtime--android .oc-dialog__header { padding: 16px 16px 12px 18px; }
+  .oc-runtime--android .oc-dialog__body { padding: 14px 18px 18px; }
+  .oc-runtime--android .oc-dialog__footer { padding: 12px 18px; }
+}
+
+/* ================================================================ REDUCED */
+
+@media (prefers-reduced-motion: reduce) {
+  .pc-notify-hand,
+  .oc-workspace.oc-runtime--android .message-context-menu,
+  .oc-workspace.oc-runtime--android .presence-popover,
+  .oc-workspace.oc-runtime--android .notifications-popover,
+  .oc-workspace.oc-runtime--android .message-menu-reactions { animation: none !important; }
+  .oc-workspace.oc-runtime--android > .icon-rail,
+  .oc-workspace.oc-runtime--android.android-drawer-open > .icon-rail { transition: none !important; }
+}

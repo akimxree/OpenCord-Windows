@@ -1,4 +1,4 @@
-pub mod auth;
+﻿pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
@@ -37,7 +37,9 @@ pub fn app(state: AppState) -> Router {
         .route("/users/{id}/banner", get(routes::auth::get_banner))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/password", post(routes::auth::change_password))
+        .route("/push/token", post(routes::push::register).delete(routes::push::unregister))
         .route("/messages/direct", get(routes::messages::direct_conversation))
+        .route("/messages/conversations/{id}", get(routes::messages::conversation_by_id))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))
         .route("/messages/{id}", axum::routing::put(routes::messages::edit).delete(routes::messages::delete))
         .route("/messages/{id}/reactions", get(routes::message_actions::list_reactions).post(routes::message_actions::add_reaction).delete(routes::message_actions::remove_reaction))
@@ -62,3 +64,4 @@ pub fn app(state: AppState) -> Router {
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
+

@@ -1,0 +1,205 @@
+/* Desktop chat: bring the Android conversation language to the wide layout.
+   Presentation only: message state, attachment actions and composer handlers are unchanged. */
+.oc-workspace.oc-runtime--desktop .conversation-stage .stage-scroll {
+  background:
+    radial-gradient(90% 60% at 100% 0%, rgba(255, 94, 0, .045), transparent 60%),
+    radial-gradient(80% 55% at 0% 100%, rgba(0, 210, 255, .025), transparent 65%),
+    #090A0D;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-stream {
+  width: min(100%, 1040px) !important;
+  max-width: 1040px !important;
+  margin: 0 auto !important;
+  padding: 8px 18px 18px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 12px !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-stream > .stream-message {
+  position: relative;
+  display: flex !important;
+  flex: 0 0 auto !important;
+  width: auto !important;
+  max-width: min(82%, 820px) !important;
+  align-self: flex-start !important;
+  align-items: flex-end !important;
+  gap: 9px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 0 !important;
+  background: transparent !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-stream > .stream-message.stream-message--mine {
+  width: auto !important;
+  max-width: min(82%, 820px) !important;
+  align-self: flex-end !important;
+  flex-direction: row-reverse !important;
+  justify-content: flex-start !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-avatar {
+  display: block !important;
+  width: 34px !important;
+  height: 34px !important;
+  flex: 0 0 34px !important;
+  margin: 0 0 2px !important;
+  outline: 1px solid rgba(255,255,255,.09) !important;
+  outline-offset: 2px;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine .stream-avatar { display: none !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message-body,
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine .stream-message-body {
+  display: flex !important;
+  flex: 0 1 auto !important;
+  width: auto !important;
+  min-width: 0;
+  max-width: min(100%, 760px) !important;
+  align-items: flex-start !important;
+  gap: 4px !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-author { display: none !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-bubble,
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine .stream-bubble,
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message:hover .stream-bubble,
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine:hover .stream-bubble {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 10px 14px !important;
+  border: 1px solid rgba(255,255,255,.055) !important;
+  border-radius: 18px 18px 18px 6px !important;
+  background: #17191F !important;
+  box-shadow: 0 1px 0 rgba(0,0,0,.18) !important;
+  color: #EDEFF4 !important;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  transform: none !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine .stream-bubble,
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine:hover .stream-bubble {
+  border-color: rgba(255,94,0,.25) !important;
+  border-radius: 18px 18px 6px 18px !important;
+  background: linear-gradient(135deg, rgba(255,94,0,.26), rgba(255,0,122,.20)), #18131A !important;
+  color: #FFF4F0 !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message:hover { background: transparent !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 4px 0;
+  color: #9295A0 !important;
+  font-size: 10px !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-meta svg { color: #FF9A70 !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .stream-message--mine .stream-meta { justify-content: flex-end; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-reactions { display: flex; flex-wrap: wrap; gap: 5px !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-reaction {
+  min-height: 30px;
+  padding: 3px 10px !important;
+  border: 1px solid rgba(255,255,255,.10) !important;
+  border-radius: 99px !important;
+  background: rgba(255,255,255,.035) !important;
+  color: #EDEFF4;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-reaction--mine {
+  border-color: rgba(255,94,0,.48) !important;
+  background: rgba(255,94,0,.13) !important;
+}
+/* Attachment cards retain their real preview/download controls, but adopt the mobile card treatment. */
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-list { width: min(100%, 650px); max-width: 650px; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-card {
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255,94,0,.22) !important;
+  border-radius: 20px !important;
+  background: linear-gradient(135deg, rgba(255,94,0,.10), rgba(255,0,122,.07)), #21151E !important;
+  color: #F0EAF0;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-image-preview,
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-video-preview {
+  max-height: 360px;
+  border-radius: 14px !important;
+  background: #090A0D;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-image-preview img { max-height: 360px; object-fit: contain; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-info strong { color: #F3EDF2; font-size: 13px; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-info small { color: #A49AA5; font-size: 11px; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .attachment-download { color: #FF9A70; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-hover-actions {
+  top: -12px;
+  right: 4px;
+  border: 1px solid rgba(255,255,255,.09);
+  border-radius: 12px;
+  background: #17191F;
+  box-shadow: 0 8px 24px rgba(0,0,0,.45);
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .message-hover-actions button { color: #B8BBC5; }
+/* Rounded mobile-style composer, still sized for a desktop window. */
+.oc-workspace.oc-runtime--desktop > .conversation-stage > .composer-zone {
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 10px 22px 14px !important;
+  background: #090A0D !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+.oc-workspace.oc-runtime--desktop > .conversation-stage > .composer-zone > * {
+  width: min(100%, 1040px) !important;
+  max-width: 1040px !important;
+  margin-left: auto !important;
+  margin-right: auto !important;
+  box-sizing: border-box;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-shell {
+  min-height: 60px !important;
+  gap: 5px !important;
+  padding: 5px 8px !important;
+  border: 1px solid rgba(255,255,255,.075) !important;
+  border-radius: 30px !important;
+  background: #17191F !important;
+  box-shadow: 0 5px 18px rgba(0,0,0,.22) !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-shell:focus-within {
+  border-color: rgba(255,94,0,.38) !important;
+  box-shadow: 0 5px 18px rgba(0,0,0,.22), 0 0 0 3px rgba(255,94,0,.07) !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-tools { gap: 1px; padding: 0; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-tool {
+  width: 42px !important;
+  height: 42px !important;
+  border-radius: 50% !important;
+  color: #A9ADBB !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-tool:hover { background: rgba(255,255,255,.07) !important; color: #FFF !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-shell textarea {
+  min-height: 42px !important;
+  max-height: 150px;
+  padding: 10px 6px !important;
+  color: #F2F4F8 !important;
+  font-size: 14px !important;
+  line-height: 1.45;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-shell textarea::placeholder { color: #858B99 !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-send {
+  display: grid !important;
+  place-items: center;
+  width: 46px !important;
+  min-width: 46px !important;
+  height: 46px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: linear-gradient(135deg, #FF6A2A, #E83C83) !important;
+  box-shadow: 0 4px 14px rgba(255,75,65,.2) !important;
+  color: #FFF !important;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-send span { display: none !important; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-send:disabled { opacity: .42; }
+.oc-workspace.oc-runtime--desktop .conversation-stage .composer-footnote { display: none !important; }
+@media (max-width: 900px) {
+  .oc-workspace.oc-runtime--desktop .conversation-stage .message-stream { padding-inline: 12px !important; }
+  .oc-workspace.oc-runtime--desktop .conversation-stage .message-stream > .stream-message { max-width: 92% !important; }
+  .oc-workspace.oc-runtime--desktop > .conversation-stage > .composer-zone { padding-inline: 12px !important; }
+}
