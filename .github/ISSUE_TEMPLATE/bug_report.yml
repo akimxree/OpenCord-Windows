@@ -1,0 +1,45 @@
+name: Bug report / Сообщить об ошибке
+description: Report a reproducible problem / Сообщить о воспроизводимой проблеме
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "**EN:** Remove secrets and personal data. **RU:** Удалите секреты и персональные данные."
+  - type: input
+    id: version
+    attributes:
+      label: App version / Версия приложения
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and device / ОС и устройство
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / Шаги воспроизведения
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result / Ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result / Фактический результат
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots / Логи и скриншоты
+    validations:
+      required: false
