@@ -137,24 +137,6 @@ async function run() {
       const peerBox = await peer.boundingBox();
       const ownBox = await own.boundingBox();
       assert.ok(Math.abs(peerBox.width - ownBox.width) < 2, 'both authors sit in full-width flat rows');
-      console.log('MESSAGE GEOMETRY', {
-        peer: peerBox,
-        own: ownBox,
-        peerStyle: await peer.evaluate(el => ({
-          display: getComputedStyle(el).display,
-          width: getComputedStyle(el).width,
-          alignSelf: getComputedStyle(el).alignSelf,
-          marginLeft: getComputedStyle(el).marginLeft,
-          flexDirection: getComputedStyle(el).flexDirection,
-        })),
-        ownStyle: await own.evaluate(el => ({
-          display: getComputedStyle(el).display,
-          width: getComputedStyle(el).width,
-          alignSelf: getComputedStyle(el).alignSelf,
-          marginLeft: getComputedStyle(el).marginLeft,
-          flexDirection: getComputedStyle(el).flexDirection,
-        })),
-      });
       assert.ok(peerBox.x < ownBox.x, 'peer message is positioned left of own message');
       assert.ok(ownBox.x > peerBox.x, 'own message is aligned to the right');
       assert.match(await own.locator('.stream-author').innerText(), /Alex/);

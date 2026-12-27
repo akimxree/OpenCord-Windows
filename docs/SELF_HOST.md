@@ -35,7 +35,7 @@ docker compose up -d --wait
      -d '{"username":"admin","displayName":"Admin","password":"<пароль>","bootstrapToken":"<токен>"}'
    ```
 
-   Клиент 0.4.3 не показывает выбор сервера на экране входа. Укажите адрес через
+   Клиент 0.4.4 не показывает выбор сервера на экране входа. Укажите адрес через
    переменную окружения `OPENCORD_API_BASE=http://localhost:8080` перед запуском
    клиента либо сохраните `{"url":"http://localhost:8080"}` в файле
    `server.json` каталога данных приложения (для Windows это
@@ -124,6 +124,18 @@ services:
     volumes:
       - ./data/fcm/service-account.json:/run/fcm/service-account.json:ro
 ```
+
+Где взять данные для FCM: в Firebase Console откройте проект Android-приложения →
+Project settings → Service accounts → Generate new private key. Полученный JSON
+положите только на сервер как `data/fcm/service-account.json` и смонтируйте по
+примеру выше. Это серверный ключ, его нельзя класть в APK или коммитить. Файл
+`google-services.json` нужен только при локальной сборке Android-клиента и содержит
+публичные идентификаторы приложения, а не серверный секрет. После изменения
+переменной перезапустите backend; если ключа нет, сервер пишет предупреждение
+`FCM push skipped: GOOGLE_APPLICATION_CREDENTIALS is not configured`. Для проверки
+доставки отправьте сообщение с другого аккаунта при закрытом или свёрнутом Android-
+клиенте. Пользователь может отключить уведомления в системных настройках Android
+или в настройках уведомлений OpenCord.
 
 ## Резервное копирование и восстановление
 

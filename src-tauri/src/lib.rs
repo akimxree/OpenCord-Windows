@@ -723,6 +723,13 @@ async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
     storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "decrypted-messages.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json", "cache-schema.json"]).await
 }
 
+/// Ensures the encrypted ratchet state and plaintext vault are durable before
+/// the UI hands control to the installer or exits for an update.
+#[tauri::command]
+async fn local_cache_flush(app: tauri::AppHandle) -> Result<(), String> {
+    flush_e2ee_sessions(&app).await
+}
+
 #[tauri::command]
 async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) -> Result<(), String> {
     storage::save_json(&app, "outbox.json", &entries).await
@@ -1345,8 +1352,10 @@ fn launch_update_installer(app: tauri::AppHandle, path: String) -> Result<(), St
 }
 
 #[tauri::command]
-fn quit_for_update(app: tauri::AppHandle) {
+async fn quit_for_update(app: tauri::AppHandle) -> Result<(), String> {
+    flush_e2ee_sessions(&app).await?;
     app.exit(0);
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2132,15 +2141,19 @@ async fn save_e2ee_sessions(app: &tauri::AppHandle, sessions: &[E2eeSessionRecor
 }
 
 async fn flush_e2ee_sessions(app: &tauri::AppHandle) -> Result<(), String> {
-    let _ = flush_decrypted_plaintext(app).await;
-    if !E2EE_SESSIONS_DIRTY.swap(false, Ordering::SeqCst) { return Ok(()); }
-    let sessions = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock().ok()
-        .and_then(|cache| cache.clone()).unwrap_or_default();
-    if let Err(error) = storage::save_json(app, "e2ee-sessions.json", &sessions).await {
-        E2EE_SESSIONS_DIRTY.store(true, Ordering::SeqCst);
-        return Err(error);
+    // Flush both vaults even if one write fails; each dirty flag is restored
+    // on failure so a later command or update hook can retry the write.
+    let plaintext_result = flush_decrypted_plaintext(app).await;
+    let mut sessions_result = Ok(());
+    if E2EE_SESSIONS_DIRTY.swap(false, Ordering::SeqCst) {
+        let sessions = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock().ok()
+            .and_then(|cache| cache.clone()).unwrap_or_default();
+        if let Err(error) = storage::save_json(app, "e2ee-sessions.json", &sessions).await {
+            E2EE_SESSIONS_DIRTY.store(true, Ordering::SeqCst);
+            sessions_result = Err(error);
+        }
     }
-    Ok(())
+    plaintext_result.and(sessions_result)
 }
 
 async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerPrekeyBundleDto, String> {
@@ -2831,6 +2844,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
         // A history-cache hit still belongs into the vault: the single
         // history cache is overwritten when another chat is opened.
         remember_decrypted_plaintext(app, conversation_id, message).await;
+        flush_e2ee_sessions(app).await?;
         return Ok(());
     }
 
@@ -2843,6 +2857,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
             }
             sanitize_message_for_ui(message);
             remember_decrypted_plaintext(app, conversation_id, message).await;
+            flush_e2ee_sessions(app).await?;
             Ok(())
         }
         Err(error) => {
@@ -4028,7 +4043,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -60,6 +60,50 @@ const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
 
+// Screen sharing is optimised for legible text and UI.  Unlike a camera,
+// a static desktop legitimately produces very few frames, so frame rate must
+// never be used as the sole reason to downscale it.
+const SCREEN_SHARE_DEFAULT_LABEL = '1080p · 30 FPS';
+const SCREEN_SHARE_CAPTURE = { width: 2560, height: 1440, fps: 30 } as const;
+const SCREEN_SHARE_TIERS = [
+  { maxLongSide: 2560, fps: 30, bitrate: 12_000_000 },
+  { maxLongSide: 1920, fps: 30, bitrate: 8_000_000 },
+  { maxLongSide: 1600, fps: 30, bitrate: 5_500_000 },
+  { maxLongSide: 1280, fps: 30, bitrate: 3_500_000 },
+] as const;
+
+function screenShareTier(level: number, sourceWidth: number, sourceHeight: number) {
+  const tier = SCREEN_SHARE_TIERS[Math.max(0, Math.min(SCREEN_SHARE_TIERS.length - 1, level))];
+  const longSide = Math.max(1, sourceWidth, sourceHeight);
+  const scaleResolutionDownBy = Math.max(1, longSide / tier.maxLongSide);
+  const width = Math.max(1, Math.round(sourceWidth / scaleResolutionDownBy));
+  const height = Math.max(1, Math.round(sourceHeight / scaleResolutionDownBy));
+  const resolution = height >= 2160 ? '4K' : height >= 1440 ? '1440p' : height >= 1080 ? '1080p' : height >= 900 ? '900p' : height >= 720 ? '720p' : height >= 540 ? '540p' : `${height}p`;
+  return { ...tier, scaleResolutionDownBy, width, height, label: `${resolution} · ${tier.fps} FPS` };
+}
+
+// On the answering side, transceivers created before the remote offer are not
+// always the ones Chrome associates with the negotiated m-lines. Rebind the
+// reserved video/system-audio senders after applying remote SDP, otherwise a
+// later replaceTrack() updates a detached sender and produces no RTP.
+function bindNegotiatedMediaSenders(
+  connection: RTCPeerConnection,
+  cameraSenderRef: { current: RTCRtpSender | null },
+  screenAudioSenderRef: { current: RTCRtpSender | null },
+  makeTwoWay: boolean,
+) {
+  const negotiated = connection.getTransceivers().filter((transceiver) => transceiver.mid !== null);
+  if (makeTwoWay) {
+    negotiated.forEach((transceiver) => {
+      if (transceiver.direction === 'recvonly') transceiver.direction = 'sendrecv';
+    });
+  }
+  const video = negotiated.find((transceiver) => transceiver.receiver.track.kind === 'video');
+  if (video) cameraSenderRef.current = video.sender;
+  const audio = negotiated.filter((transceiver) => transceiver.receiver.track.kind === 'audio');
+  if (audio.length > 1) screenAudioSenderRef.current = audio[audio.length - 1].sender;
+}
+
 type IceConfigResponse = { iceServers?: RTCIceServer[]; expiresAt?: number; turnConfigured?: boolean };
 async function loadIceServers(): Promise<RTCIceServer[]> {
   try {
@@ -83,7 +127,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [screenAudioVolume, setScreenAudioVolume] = useState(0.8);
   const [screenAudioAvailable, setScreenAudioAvailable] = useState(false);
   const [screenAudioWarning, setScreenAudioWarning] = useState('');
-  const [screenQualityLabel, setScreenQualityLabel] = useState('1080p · 60 FPS');
+  const [screenQualityLabel, setScreenQualityLabel] = useState(SCREEN_SHARE_DEFAULT_LABEL);
+  const [pingMs, setPingMs] = useState<number | null>(null);
   const [devices, setDevices] = useState<DeviceChoices>({ audioInputs: [], audioOutputs: [], videoInputs: [] });
   const [initialSettings] = useState(loadCallSettings);
   const [audioInputId, setAudioInputId] = useState(initialSettings.audioInputId);
@@ -186,7 +231,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setScreenSharing(false);
     setScreenAudioAvailable(false);
     setScreenAudioWarning('');
-    setScreenQualityLabel('1080p · 60 FPS');
+    setScreenQualityLabel(SCREEN_SHARE_DEFAULT_LABEL);
+    setPingMs(null);
     screenQualityLevelRef.current = 0;
     screenBadSamplesRef.current = 0;
     screenGoodSamplesRef.current = 0;
@@ -565,7 +611,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenGoodSamplesRef.current = 0;
     setScreenAudioAvailable(false);
     setScreenAudioWarning('');
-    setScreenQualityLabel('1080p · 60 FPS');
+    setScreenQualityLabel(SCREEN_SHARE_DEFAULT_LABEL);
     setScreenSharing(false);
     if (callRef.current.callId && peerId) {
       // Soft presence signal: lets the remote controller auto-stop when the
@@ -607,9 +653,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     try {
       const displayOptions: ExtendedDisplayMediaOptions = {
         video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 60, max: 60 },
+          width: { ideal: SCREEN_SHARE_CAPTURE.width, max: SCREEN_SHARE_CAPTURE.width },
+          height: { ideal: SCREEN_SHARE_CAPTURE.height, max: SCREEN_SHARE_CAPTURE.height },
+          frameRate: { ideal: SCREEN_SHARE_CAPTURE.fps, max: SCREEN_SHARE_CAPTURE.fps },
         },
         audio: screenAudioEnabled
           ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false } as MediaTrackConstraints
@@ -630,21 +676,29 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     }
     try {
       if (preparedAudioContext) screenAudioContextRef.current = preparedAudioContext;
-      displayTrack.contentHint = 'motion';
+      // Detail mode keeps small text and window borders sharp.  Motion mode
+      // favours smooth camera-like movement and makes desktop text blurry.
+      displayTrack.contentHint = 'detail';
+      const sourceSettings = displayTrack.getSettings();
+      const sourceWidth = sourceSettings.width && sourceSettings.width > 0 ? sourceSettings.width : 1920;
+      const sourceHeight = sourceSettings.height && sourceSettings.height > 0 ? sourceSettings.height : 1080;
+      const initialTier = screenShareTier(0, sourceWidth, sourceHeight);
       const senderParameters = videoSender.getParameters();
       screenSenderParametersRef.current = structuredClone(senderParameters);
       const encodings = senderParameters.encodings?.length ? senderParameters.encodings : [{}];
       senderParameters.encodings = encodings.map((encoding) => ({
         ...encoding,
-        maxBitrate: 8_000_000,
-        maxFramerate: 60,
-        scaleResolutionDownBy: 1,
+        maxBitrate: initialTier.bitrate,
+        maxFramerate: initialTier.fps,
+        scaleResolutionDownBy: initialTier.scaleResolutionDownBy,
       }));
-      // Prefer preserving motion smoothness; the browser can still adapt bitrate to congestion.
-      (senderParameters as RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' }).degradationPreference = 'maintain-framerate';
+      // Keep the native resolution of text and UI; WebRTC still adapts actual
+      // sending bitrate to the available network capacity.
+      (senderParameters as RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' }).degradationPreference = 'maintain-resolution';
       await videoSender.setParameters(senderParameters);
       await videoSender.replaceTrack(displayTrack);
       screenStreamRef.current = displayStream;
+      setScreenQualityLabel(initialTier.label);
       const displayAudioTrack = displayStream.getAudioTracks()[0];
       if (screenAudioEnabled && displayAudioTrack && screenAudioSenderRef.current && screenAudioContextRef.current) {
         const audioContext = screenAudioContextRef.current;
@@ -725,21 +779,15 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           if (!outbound) return;
           const previous = screenStatsPreviousRef.current;
           const bytesSent = outbound.bytesSent ?? 0;
-          const qualityTiers = [
-            { width: 1920, height: 1080, fps: 60, scale: 1, bitrate: 8_000_000, label: '1080p · 60 FPS' },
-            { width: 1920, height: 1080, fps: 45, scale: 1, bitrate: 6_000_000, label: '1080p · 45 FPS' },
-            { width: 1920, height: 1080, fps: 30, scale: 1, bitrate: 5_000_000, label: '1080p · 30 FPS' },
-            { width: 1280, height: 720, fps: 30, scale: 1.5, bitrate: 3_500_000, label: '720p · 30 FPS' },
-            { width: 960, height: 540, fps: 24, scale: 2, bitrate: 2_200_000, label: '540p · 24 FPS' },
-          ];
-          const currentTier = qualityTiers[screenQualityLevelRef.current] ?? qualityTiers[0];
-          const observedFps = outbound.framesPerSecond ?? 0;
-          const cpuLimited = outbound.qualityLimitationReason === 'cpu'
-            || (outbound.framesPerSecond != null && observedFps < currentTier.fps * 0.72);
-          if (cpuLimited) {
+          // Never infer poor quality from a low frame rate: a static screen
+          // may send almost no frames while remaining perfectly sharp.
+          // Only an explicit encoder/bandwidth limitation justifies a change.
+          const limitation = outbound.qualityLimitationReason;
+          const limited = limitation === 'cpu' || limitation === 'bandwidth';
+          if (limited) {
             screenBadSamplesRef.current += 1;
             screenGoodSamplesRef.current = 0;
-          } else if (outbound.qualityLimitationReason === 'none' || (observedFps >= currentTier.fps * 0.88)) {
+          } else if (limitation === 'none' || limitation == null) {
             screenGoodSamplesRef.current += 1;
             screenBadSamplesRef.current = 0;
           } else {
@@ -747,21 +795,21 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
             screenGoodSamplesRef.current = 0;
           }
           let nextLevel = screenQualityLevelRef.current;
-          if (screenBadSamplesRef.current >= 2 && nextLevel < qualityTiers.length - 1) nextLevel += 1;
-          else if (screenGoodSamplesRef.current >= 7 && nextLevel > 0) nextLevel -= 1;
+          if (screenBadSamplesRef.current >= 3 && nextLevel < SCREEN_SHARE_TIERS.length - 1) nextLevel += 1;
+          else if (screenGoodSamplesRef.current >= 8 && nextLevel > 0) nextLevel -= 1;
           if (nextLevel !== screenQualityLevelRef.current && !screenAdaptationBusyRef.current) {
             screenAdaptationBusyRef.current = true;
             screenQualityLevelRef.current = nextLevel;
             screenBadSamplesRef.current = 0;
             screenGoodSamplesRef.current = 0;
-            const tier = qualityTiers[nextLevel];
+            const tier = screenShareTier(nextLevel, sourceWidth, sourceHeight);
             setScreenQualityLabel(tier.label);
             const sender = pc.getSenders().find((item) => item.track?.kind === 'video');
             if (sender) {
               try {
                 const parameters = sender.getParameters();
                 parameters.encodings = (parameters.encodings?.length ? parameters.encodings : [{}]).map((encoding) => ({
-                  ...encoding, maxBitrate: tier.bitrate, maxFramerate: tier.fps, scaleResolutionDownBy: tier.scale,
+                  ...encoding, maxBitrate: tier.bitrate, maxFramerate: tier.fps, scaleResolutionDownBy: tier.scaleResolutionDownBy,
                 }));
                 await sender.setParameters(parameters);
                 const activeTrack = screenStreamRef.current?.getVideoTracks()[0];
@@ -892,6 +940,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
               if (!sdp.sdp || !sdp.type) throw new Error('Получено некорректное SDP-предложение.');
               await connection.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
+              // Keep reserved m-lines two-way and bind the sender references to
+              // the transceivers Chrome actually associated with this offer.
+              bindNegotiatedMediaSenders(connection, cameraVideoSenderRef, screenAudioSenderRef, true);
               await flushRemoteCandidates(connection);
               const answer = await connection.createAnswer();
               await connection.setLocalDescription(answer);
@@ -904,6 +955,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               const sdp = payload.payload as { type?: RTCSdpType; sdp?: string };
               if (!sdp.sdp || !sdp.type) throw new Error('Получен некорректный SDP-ответ.');
               await pc.setRemoteDescription(new RTCSessionDescription({ type: sdp.type, sdp: sdp.sdp }));
+              bindNegotiatedMediaSenders(pc, cameraVideoSenderRef, screenAudioSenderRef, false);
               await flushRemoteCandidates(pc);
               break;
             }
@@ -1069,12 +1121,48 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     return () => window.clearTimeout(timer);
   }, [call.status, closeMedia, peerId, sendSignal]);
 
+  // Live round-trip latency of the selected ICE candidate pair.  The value
+  // comes from WebRTC's own STUN connectivity checks, so it is available for
+  // both encrypted peer-to-peer and relayed calls without extra traffic.
+  useEffect(() => {
+    if (call.status !== 'connected') {
+      if (mountedRef.current) setPingMs(null);
+      return;
+    }
+    const pc = peerConnectionRef.current;
+    if (!pc || typeof pc.getStats !== 'function') return;
+    let cancelled = false;
+    const sample = async () => {
+      try {
+        const report = await pc.getStats();
+        let roundTripSeconds: number | null = null;
+        let fallbackSeconds: number | null = null;
+        report.forEach((raw) => {
+          const stat = raw as RTCStats & { currentRoundTripTime?: number; roundTripTime?: number; nominated?: boolean; selectedCandidatePairId?: string };
+          if (stat.type === 'candidate-pair' && stat.nominated === true && typeof stat.currentRoundTripTime === 'number') {
+            roundTripSeconds = stat.currentRoundTripTime;
+          }
+          if ((stat.type === 'remote-inbound-rtp' || stat.type === 'remote-outbound-rtp') && typeof stat.roundTripTime === 'number') {
+            fallbackSeconds = stat.roundTripTime;
+          }
+        });
+        const seconds = roundTripSeconds ?? fallbackSeconds;
+        if (!cancelled && mountedRef.current) setPingMs(seconds == null ? null : Math.max(0, Math.round(seconds * 1000)));
+      } catch {
+        if (!cancelled && mountedRef.current) setPingMs(null);
+      }
+    };
+    void sample();
+    const timer = window.setInterval(() => void sample(), 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [call.status]);
+
   return {
     call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
-    remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume,
+    remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume, pingMs,
     devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,
     callSoundsEnabled, callSoundsVolume, setCallSoundsEnabled, setCallSoundsVolume,
     refreshDevices, selectAudioInput, selectAudioOutput, selectCamera, changeRemoteVolume, updateAudioProcessing, changeVideoQuality,

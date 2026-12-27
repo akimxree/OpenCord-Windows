@@ -227,6 +227,14 @@ async function run() {
       assert.equal(await page.locator('.presence-popover').count(), 0, 'old popover removed');
       // Presence switches now live only in the left rail, outside the account window.
       assert.equal(await page.locator('.icon-rail .rail-status').count(), 3);
+      const railStatusVisuals = await page.locator('.icon-rail .rail-status').evaluateAll((buttons) => buttons.map((button) => {
+        const icon = button.querySelector(':scope > .oc-status');
+        if (!icon) return null;
+        const rect = icon.getBoundingClientRect();
+        return { display: getComputedStyle(icon).display, width: rect.width, height: rect.height };
+      }));
+      assert.equal(railStatusVisuals.length, 3);
+      assert.ok(railStatusVisuals.every((item) => item && item.display !== 'none' && item.width > 0 && item.height > 0), JSON.stringify(railStatusVisuals));
       const busyRail = page.locator('.icon-rail .rail-status[aria-label="Do not disturb"]');
       assert.equal(await busyRail.getAttribute('aria-pressed'), 'false');
       await busyRail.click();
@@ -362,6 +370,13 @@ async function run() {
       await page.locator('.android-appbar-button').first().tap();
       await page.waitForTimeout(320);
       assert.equal(await page.locator('#oc-primary-rail .rail-status').count(), 3, 'presence controls live in the Android drawer (same left rail)');
+      const drawerStatusVisuals = await page.locator('#oc-primary-rail .rail-status').evaluateAll((buttons) => buttons.map((button) => {
+        const icon = button.querySelector(':scope > .oc-status');
+        if (!icon) return null;
+        const rect = icon.getBoundingClientRect();
+        return { display: getComputedStyle(icon).display, width: rect.width, height: rect.height };
+      }));
+      assert.ok(drawerStatusVisuals.every((item) => item && item.display !== 'none' && item.width > 0 && item.height > 0), JSON.stringify(drawerStatusVisuals));
       await page.locator('#oc-primary-rail .rail-status[aria-label="Invisible"]').tap();
       await page.waitForTimeout(250);
       assert.equal(await page.evaluate(() => localStorage.getItem('opencord-presence')), 'offline');

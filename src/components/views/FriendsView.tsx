@@ -36,7 +36,7 @@ function friendStatus(status: string): FriendStatus {
 function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl?: string; children: ReactNode }) {
   const status = friendStatus(user.status);
   return <div className="friend-card">
-    <Avatar src={avatarUrl} name={user.displayName} size="md" status={status} />
+    <Avatar src={avatarUrl} name={user.displayName} size="md" status={status} showStatus={false} />
     <div className="friend-card-info">
       <strong>{user.displayName}</strong><DevBadge username={user.username} />
       <small className="friend-card-presence"><StatusIndicator status={status} label={t(FRIEND_STATUS_LABEL_KEYS[status])} />@{user.username}</small>

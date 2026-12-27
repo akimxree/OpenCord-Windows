@@ -90,6 +90,23 @@
   white-space: nowrap;
 }
 .video-call-secure svg { color: #46dcc0; }
+.video-call-ping {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 0 10px;
+  border: 1px solid rgba(61, 220, 151, .18);
+  border-radius: 999px;
+  background: rgba(61, 220, 151, .06);
+  color: #a8ebcd;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.video-call-ping svg { color: #46dcc0; }
+.video-call-ping.is-high { border-color: rgba(255, 152, 72, .28); background: rgba(255, 152, 72, .08); color: #ffc28f; }
+.video-call-ping.is-high svg { color: #ff9848; }
 .call-mode-badge { border-color: rgba(255, 114, 48, .22); color: #ffba8f; }
 
 /* Remote assistance lives inside the call layout and never floats over unrelated UI. */

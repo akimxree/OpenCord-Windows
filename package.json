@@ -1,7 +1,7 @@
 {
   "name": "opencord",
   "private": true,
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "OpenCord for Windows — privacy-first, end-to-end encrypted messaging, calls and communities built with Tauri, Rust and React.",
   "license": "MIT",
   "repository": {
@@ -12,7 +12,17 @@
   "bugs": {
     "url": "https://github.com/akimxree/OpenCord-Windows/issues"
   },
-  "keywords": ["opencord", "messaging", "e2ee", "privacy", "tauri", "rust", "react", "webrtc", "windows"],
+  "keywords": [
+    "opencord",
+    "messaging",
+    "e2ee",
+    "privacy",
+    "tauri",
+    "rust",
+    "react",
+    "webrtc",
+    "windows"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -108,11 +108,27 @@ try {
   check('preview shows the last message of another chat', (await cards.filter({ hasText: 'Alice' }).innerText()).includes('Отправила файлы'));
   check('chat without messages shows the empty preview', (await cards.filter({ hasText: 'Bob' }).innerText()).includes('Сообщений пока нет'));
   check('list counter follows the list size', (await page.locator('.conversation-list-label').innerText()).includes('03'));
+  const cardStatusShapes = await cards.evaluateAll((nodes) => nodes.map((card) => ({
+    avatarBadge: card.querySelectorAll('.conversation-card-avatar .oc-avatar__status').length,
+    inline: card.querySelectorAll('.conversation-card-status .oc-status').length,
+  })));
+  check('conversation cards render one status icon, beside the status label',
+    cardStatusShapes.every((item) => item.avatarBadge === 0 && item.inline === 1), JSON.stringify(cardStatusShapes));
   check('desktop exposes exactly one profile entry', (await page.locator('.rail-profile').count()) === 0 && (await page.locator('.footer-user').count()) === 1);
 
   // 2. Clicking another conversation opens it (and does not replace the list).
   await cards.filter({ hasText: 'Alice' }).click();
   await page.locator('.stage-name').filter({ hasText: 'Alice' }).waitFor({ timeout: 10000 });
+  const headerStatusShapes = await page.evaluate(() => ({
+    avatarBadge: document.querySelectorAll('.stage-header .stage-avatar .oc-avatar__status').length,
+    inline: document.querySelectorAll('.stage-presence .oc-status').length,
+    contextAvatar: document.querySelectorAll('.context-profile .oc-avatar__status').length,
+    contextInline: document.querySelectorAll('.context-profile > p .oc-status').length,
+  }));
+  check('chat header and profile show one status icon each',
+    headerStatusShapes.avatarBadge === 0 && headerStatusShapes.inline === 1
+    && headerStatusShapes.contextAvatar === 0 && headerStatusShapes.contextInline === 1,
+    JSON.stringify(headerStatusShapes));
   const directCalls = await page.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'messages_direct').map((call) => call.args && call.args.userId));
   check('clicking a conversation loads it by user id', directCalls.includes('u-alice'), JSON.stringify(directCalls));
   check('the list still holds every conversation after switching', (await cards.count()) === 3);
@@ -150,6 +166,8 @@ try {
   await page.waitForTimeout(400);
   check('friends list shows avatars for every friend', (await page.locator('.friends-panel .friend-card .oc-avatar img').count()) === 3, 'count=' + (await page.locator('.friends-panel .friend-card .oc-avatar img').count()));
   check('friend card shows the offline icon beside the name', (await page.locator('.friend-card').filter({ hasText: 'Alice' }).locator('.friend-card-presence .oc-status--offline').count()) === 1);
+  check('friend avatars do not repeat the status already shown beside the name',
+    (await page.locator('.friends-panel .friend-card .oc-avatar__status').count()) === 0);
 
   // Do Not Disturb must have the Discord-style red minus icon everywhere, not
   // only a text label. The inbox and Friends list receive the same event.

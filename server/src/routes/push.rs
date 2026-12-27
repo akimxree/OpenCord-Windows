@@ -63,7 +63,13 @@ pub async fn notify_new_message(state:&AppState, recipient:Uuid, conversation:Uu
     let busy = sqlx::query_scalar::<_, String>("SELECT status_preference FROM users WHERE id=$1")
         .bind(recipient).fetch_optional(&state.db).await.ok().flatten().as_deref() == Some("busy");
     if !push_allowed(active, busy, true) { return; }
-    let path = match std::env::var("GOOGLE_APPLICATION_CREDENTIALS") { Ok(p)=>p, Err(_)=>return };
+    let path = match std::env::var("GOOGLE_APPLICATION_CREDENTIALS") {
+        Ok(path) if !path.trim().is_empty() => path,
+        _ => {
+            tracing::warn!("FCM push skipped: GOOGLE_APPLICATION_CREDENTIALS is not configured");
+            return;
+        }
+    };
     let raw = match tokio::fs::read_to_string(path).await { Ok(v)=>v, Err(e)=>{tracing::warn!(error=%e,"FCM credentials unavailable");return;} };
     let sa:ServiceAccount = match serde_json::from_str(&raw) { Ok(v)=>v, Err(e)=>{tracing::error!(error=%e,"invalid FCM service account");return;} };
     let rows = match sqlx::query("SELECT id,token FROM push_tokens WHERE user_id=$1 AND platform='android' AND notify_messages=TRUE").bind(recipient).fetch_all(&state.db).await { Ok(v)=>v, Err(e)=>{tracing::warn!(error=%e,"push token query failed");return;} };

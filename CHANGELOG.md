@@ -1,5 +1,25 @@
 # Changelog / История изменений
 
+## [0.4.4] - 2026-12-27
+
+### Русский
+- Звонки и демонстрация: исправлена привязка WebRTC-отправителей после входящего offer, повышены разрешение и битрейт демонстрации, добавлен пинг, убраны реакции и стикеры звонка. Кнопка запроса удалённого доступа появляется только при активной демонстрации; `Delete` завершает удалённый сеанс, пока окно OpenCord активно.
+- Android-звонок: кнопки демонстрации экрана и удалённого доступа скрыты. Android по-прежнему может смотреть демонстрацию с Windows-компьютера. Удалённое управление самим Android-устройством не поддерживается.
+- Расшифровка: локальное хранилище ключей и расшифрованных сообщений атомарно сохраняется перед обновлением клиента; повреждённая основная копия не перезаписывается и восстанавливается из резервной.
+- Push-уведомления Android: регистрация FCM-токена привязана к аккаунту и повторяется после выхода/входа и смены токена, разрешение запрашивается после авторизации, канал уведомлений создаётся заранее. Сервер пишет предупреждение в журнал, если `GOOGLE_APPLICATION_CREDENTIALS` не задан.
+- Android-интерфейс: адаптивный значок уменьшен до безопасной зоны лаунчера, логотип в боковом меню стал круглым, шапка первого чата больше не смещается после входа, дублирующие иконки статуса убраны. На Windows также остаётся ровно одна статусная иконка в каждом контексте.
+- Проверка: 152 Chromium UI-проверки в Windows-репозитории, 154 в Android-репозитории, по 50 Rust lib-тестов клиента, typecheck, production-сборки и компиляция Android Kotlin.
+
+### English
+- Calls and screen sharing: fixed WebRTC sender rebinding after an incoming offer, raised capture resolution and bitrate, added live ping and removed call reactions and stickers. The remote-access request appears only while a screen share is active; `Delete` ends a remote session while the OpenCord window is focused.
+- Android calls: screen-share and remote-access buttons are hidden. Android can still view a share from a Windows computer. Remote control of an Android device remains unsupported.
+- Decryption: the local key/plaintext vault is flushed atomically before an update; a damaged primary file is preserved and recovered from backup instead of being overwritten.
+- Android push: FCM registration is tied to the account, repeats after sign-out/sign-in and token rotation, asks for notification permission after authentication and creates the Android notification channel early. The server logs a warning when `GOOGLE_APPLICATION_CREDENTIALS` is missing.
+- Android UI: the adaptive launcher icon fits the safe zone, the drawer logo is circular, the first chat header stays anchored after sign-in and duplicate status icons are removed. Windows also keeps exactly one status icon in each context.
+- Verification: 152 Chromium UI checks in the Windows repository, 154 in the Android repository, 50 client Rust lib tests per repository, typecheck, production builds and Android Kotlin compilation.
+
+---
+
 ## [0.4.3] - 2026-12-27
 
 ### Русский

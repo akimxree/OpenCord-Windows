@@ -76,7 +76,17 @@ function mockTauri({ self, peer }) {
 }
 
 function stubDisplayMedia() {
-  navigator.mediaDevices.getDisplayMedia = async () => {
+  window.__displayCalls = [];
+  window.__screenSenderParameters = [];
+  const originalSetParameters = RTCRtpSender.prototype.setParameters;
+  RTCRtpSender.prototype.setParameters = function(parameters) {
+    if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 3_500_000 && encoding.maxFramerate === 30)) {
+      window.__screenSenderParameters.push(structuredClone(parameters));
+    }
+    return originalSetParameters.call(this, parameters);
+  };
+  navigator.mediaDevices.getDisplayMedia = async (constraints) => {
+    window.__displayCalls.push(structuredClone(constraints));
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 360;
     const context = canvas.getContext('2d');
@@ -87,7 +97,9 @@ function stubDisplayMedia() {
       context.fillStyle = '#38bdf8'; context.fillRect((tick * 13) % 590, 110, 50, 50);
       context.fillStyle = '#f5f7fa'; context.font = '24px sans-serif'; context.fillText('OpenCord screen ' + tick, 24, 40);
     }, 50);
-    return canvas.captureStream(20);
+    const stream = canvas.captureStream(20);
+    window.__displayStream = stream;
+    return stream;
   };
 }
 
@@ -138,6 +150,15 @@ try {
   await a.locator('.video-call-panel--connected').waitFor({ timeout: 25000 });
   await b.locator('.video-call-panel--connected').waitFor({ timeout: 25000 });
   check('WebRTC call connects on both peers', true);
+  check('remote-control request is hidden before a screen share exists',
+    (await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).count()) === 0
+    && (await b.locator('.call-remote-strip').count()) === 0);
+  check('sticker reactions are absent from the call',
+    (await b.locator('.sticker-palette, .sticker-overlay').count()) === 0);
+  await b.locator('.call-control--options').click();
+  check('sticker option is removed from call settings',
+    (await b.locator('.call-options-popover').getByText('Принимать стикеры', { exact: false }).count()) === 0);
+  await b.locator('.call-control--options').click();
 
   await a.locator('.call-control[title="Демонстрация экрана"]').click();
   await b.locator('.video-call-expand').waitFor({ timeout: 25000 });
@@ -146,6 +167,31 @@ try {
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
   }, null, { timeout: 25000 });
   check('remote sees decoded screen-share frames', true);
+  check('request button appears only after the screen share is active',
+    await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).isVisible());
+  await b.waitForFunction(() => {
+    const badge = document.querySelector('[data-testid="call-ping"]');
+    return badge && /Пинг: \d+ мс/.test(badge.textContent || '');
+  }, null, { timeout: 12000 });
+  check('live ping statistic is shown in the call header', true);
+  const quality = await a.evaluate(() => {
+    const constraints = window.__displayCalls.at(-1);
+    const parameters = window.__screenSenderParameters[0];
+    return {
+      width: constraints?.video?.width?.ideal,
+      height: constraints?.video?.height?.ideal,
+      frameRate: constraints?.video?.frameRate?.ideal,
+      contentHint: window.__displayStream?.getVideoTracks()[0]?.contentHint,
+      degradationPreference: parameters?.degradationPreference,
+      maxBitrate: parameters?.encodings?.[0]?.maxBitrate,
+      maxFramerate: parameters?.encodings?.[0]?.maxFramerate,
+    };
+  });
+  check('screen share requests high-detail 30 FPS capture without motion downscaling',
+    quality.width >= 2560 && quality.height >= 1440 && quality.frameRate === 30
+    && quality.contentHint === 'detail' && quality.degradationPreference === 'maintain-resolution'
+    && quality.maxBitrate >= 8_000_000 && quality.maxFramerate === 30,
+    JSON.stringify(quality));
 
   await b.locator('.video-call-expand').click();
   await b.locator('body.oc-call-expanded').waitFor({ timeout: 5000 });
@@ -164,42 +210,50 @@ try {
   await b.waitForFunction(() => !document.body.classList.contains('oc-call-expanded'));
   check('Escape restores the normal call layout', (await b.locator('.video-call-panel--expanded').count()) === 0);
 
-  await a.locator('.call-control[title="Остановить демонстрацию"]').click();
-  await b.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
-
-  await a.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).click();
-  await b.locator('.remote-consent').waitFor({ timeout: 15000 });
-  const checked = await b.locator('.remote-consent input[type=checkbox]').evaluateAll((nodes) => nodes.map((node) => node.checked));
-  const allowDisabled = await b.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).isDisabled();
+  await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).click();
+  await a.locator('.remote-consent').waitFor({ timeout: 15000 });
+  const checked = await a.locator('.remote-consent input[type=checkbox]').evaluateAll((nodes) => nodes.map((node) => node.checked));
+  const allowDisabled = await a.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).isDisabled();
   check('consent opens with all requested permissions selected', checked.length === 4 && checked.every(Boolean), JSON.stringify(checked));
   check('Allow is enabled immediately', allowDisabled === false);
-  await b.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).click();
-  await a.locator('.remote-input-surface').waitFor({ timeout: 15000 });
+  await a.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).click();
+  await b.locator('.remote-input-surface').waitFor({ timeout: 15000 });
   check('controller enters the remote-input surface after consent', true);
 
-  const surface = a.locator('.remote-input-surface');
+  const surface = b.locator('.remote-input-surface');
   const box = await surface.boundingBox();
   assert.ok(box && box.width > 100 && box.height > 100, JSON.stringify({
     box,
     count: await surface.count(),
-    panelClass: await a.locator('.video-call-panel').getAttribute('class').catch(() => null),
-    text: (await a.locator('body').innerText()).slice(-500),
-    remoteCalls: await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('remote'))),
+    panelClass: await b.locator('.video-call-panel').getAttribute('class').catch(() => null),
+    text: (await b.locator('body').innerText()).slice(-500),
+    remoteCalls: await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('remote'))),
   }));
-  await a.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.3);
-  await a.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6);
-  await a.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.6);
-  await b.waitForFunction(() => {
+  await b.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.3);
+  await b.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6);
+  await b.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.6);
+  await a.waitForFunction(() => {
     const inputs = window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute');
     return inputs.length >= 3 && inputs.some((call) => call.args.action.kind === 'mouseButton');
   }, null, { timeout: 15000 });
-  const inputs = await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute').map((call) => ({ seq: call.args.seq, kind: call.args.action.kind })));
+  const inputs = await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute').map((call) => ({ seq: call.args.seq, kind: call.args.action.kind })));
   const seqs = inputs.map((item) => item.seq);
   check('remote input reaches the owner in strict sequence', seqs.every((value, index) => index === 0 || value === seqs[index - 1] + 1), JSON.stringify(inputs));
   check('both pointer movement and click are delivered', inputs.some((item) => item.kind === 'mouseMove') && inputs.some((item) => item.kind === 'mouseButton'), JSON.stringify(inputs));
 
-  await a.locator('.remote-control-btn').filter({ hasText: 'Остановить' }).click();
-  await b.waitForFunction(() => !document.querySelector('.remote-consent'));
+  const deleteEventsBefore = await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute' && call.args.action.kind === 'key' && call.args.action.vk === 0x2E).length);
+  await b.keyboard.press('Delete');
+  await b.locator('.remote-input-surface').waitFor({ state: 'detached', timeout: 15000 });
+  await a.locator('.remote-control-btn').filter({ hasText: 'Остановить' }).waitFor({ state: 'detached', timeout: 15000 });
+  const deleteEventsAfter = await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'remote_input_execute' && call.args.action.kind === 'key' && call.args.action.vk === 0x2E).length);
+  check('Delete stops the remote session without sending VK_DELETE to the host',
+    deleteEventsAfter === deleteEventsBefore && (await b.locator('.remote-input-surface').count()) === 0,
+    JSON.stringify({ deleteEventsBefore, deleteEventsAfter, surfaceCount: await b.locator('.remote-input-surface').count() }));
+
+  await a.locator('.call-control[title="Остановить демонстрацию"]').click();
+  await a.locator('.call-control[title="Демонстрация экрана"]').waitFor({ timeout: 15000 });
+  check('remote-control request disappears again after screen share ends',
+    (await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).count()) === 0);
   await a.locator('.call-control--hangup').click();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);

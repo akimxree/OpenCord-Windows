@@ -58,8 +58,6 @@ function conversationPreviewText(message: ApiMessage | null | undefined): string
   return content.length > 120 ? content.slice(0, 120) + '…' : content;
 }
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
-const STICKER_CATALOG = ['👍', '❤️', '😂', '🎉', '🔥', '👀', '😮', '🥳'];
-type StickerOverlayItem = { id: string; emoji: string; x: number; y: number; size: number };
 type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
@@ -249,7 +247,14 @@ export default function App() {
     finally { setUpdateDownloading(false); }
   };
   const launchUpdate = async () => {
-    try { await invoke('launch_update_installer', { path: updateDownloadPath }); window.alert(t('updates.installerStarted')); await invoke('quit_for_update'); }
+    try {
+      // The E2EE ratchet and plaintext vault use single-use message keys, so
+      // they must be on disk before the installer can terminate this process.
+      await invoke('local_cache_flush');
+      await invoke('launch_update_installer', { path: updateDownloadPath });
+      window.alert(t('updates.installerStarted'));
+      await invoke('quit_for_update');
+    }
     catch (error) { setUpdateDownloadError(localizeError(String(error))); }
   };
   const showSafetyNumber = async () => {
@@ -418,7 +423,7 @@ export default function App() {
   const loadFriendsRef = useRef<() => Promise<void>>(async () => {});
   const conversationsRef = useRef<ConversationSummary[] | null>(null);
   const loadConversationsRef = useRef<() => Promise<void>>(async () => {});
-  const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
+  const [remoteScreenSharing, setRemoteScreenSharing] = useState(false);
   const [remotePhase, setRemotePhase] = useState<RemotePhase>('idle');
   const [remoteGranted, setRemoteGranted] = useState<RemotePermissions | null>(null);
   const [remoteIncoming, setRemoteIncoming] = useState<{ fromUserId: string; permissions: RemotePermissions } | null>(null);
@@ -429,11 +434,9 @@ export default function App() {
   const remoteInputEpochRef = useRef(0);
   const remotePhaseRef = useRef<RemotePhase>('idle');
   remotePhaseRef.current = remotePhase;
+  const remoteStopRef = useRef<() => Promise<void>>(async () => {});
   const remoteNoticeAtRef = useRef(0);
   const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<boolean>) | null>(null);
-  const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
-  const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
-  const stickerRateRef = useRef<number[]>([]);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, PresenceSnapshot>>({});
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
@@ -488,12 +491,18 @@ export default function App() {
     if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
   }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
   useEffect(() => { wsConnectedRef.current = wsConnected; if (wsConnected) flushOutboxRef.current(); }, [wsConnected]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemoteScreenSharing(false); setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
   useEffect(() => {
-    incomingStickersAllowedRef.current = incomingStickersAllowed;
-    try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
-  }, [incomingStickersAllowed]);
-  useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
-  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
+    if (voiceCall.call.status !== 'connected' || (remotePhase === 'idle' && !remoteIncoming)) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.repeat || (event.code !== 'Delete' && event.key !== 'Delete')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void remoteStopRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [voiceCall.call.status, remotePhase, remoteIncoming]);
   useEffect(() => {
     if (!authUser) return;
     let active = true;
@@ -507,7 +516,9 @@ export default function App() {
         // auto-stops when the shared screen disappears (call ends are handled
         // by the call status effect and by the owner's remote_stop signal).
         const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
+        setRemoteScreenSharing(sharing);
         if (!sharing && (remotePhaseRef.current === 'active-controller' || remotePhaseRef.current === 'requesting')) {
+          void sendRemoteSignalRef.current?.('remote_stop', {});
           if (payload.callId) void invoke('remote_input_call_ended', { callId: payload.callId }).catch(() => {});
           remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
@@ -571,17 +582,7 @@ export default function App() {
         })();
         return;
       }
-      if (payload.signalType !== 'sticker') return;
-      if (!incomingStickersAllowedRef.current) return;
-      const data = payload.payload;
-      const emoji = typeof data.emoji === 'string' && STICKER_CATALOG.includes(data.emoji) ? data.emoji : null;
-      if (!emoji) return;
-      const x = Math.min(0.92, Math.max(0.08, typeof data.x === 'number' ? data.x : 0.5));
-      const y = Math.min(0.92, Math.max(0.08, typeof data.y === 'number' ? data.y : 0.4));
-      const size = Math.min(80, Math.max(24, typeof data.size === 'number' ? data.size : 48));
-      const id = crypto.randomUUID();
-      setActiveStickers((current) => [...current.slice(-7), { id, emoji, x, y, size }]);
-      window.setTimeout(() => setActiveStickers((current) => current.filter((item) => item.id !== id)), 4000);
+      return;
     }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch(() => {});
     return () => { active = false; unlisten?.(); };
   }, [authUser?.id, conversationId]);
@@ -1182,8 +1183,9 @@ export default function App() {
     }
   };
   sendRemoteSignalRef.current = sendRemoteSignal;
+  const remoteScreenActive = remoteScreenSharing && voiceCall.remoteHasVideo;
   const requestRemoteControl = async () => {
-    if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
+    if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId || !remoteScreenActive) return;
     const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
     try {
       remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
@@ -1216,6 +1218,7 @@ export default function App() {
     remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
   };
+  remoteStopRef.current = stopRemoteControl;
   const drainRemoteInputQueue = async (epoch: number): Promise<void> => {
     if (remoteInputBusyRef.current) return;
     remoteInputBusyRef.current = true;
@@ -1382,16 +1385,6 @@ export default function App() {
     setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '', lastSeenAt: peer.lastSeenAt ?? null });
     try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); setPeerProfile(profile); setPeer((current) => current && current.id === profile.id ? { ...current, status: profile.status, lastSeenAt: profile.lastSeenAt ?? null } : current); }
     catch (error) { setPeerProfileError(localizeError(String(error))); }
-  };
-  const sendSticker = (emoji: string) => {
-    if (voiceCall.call.status !== 'connected' || !peer?.id || !conversationId || !voiceCall.call.callId) return;
-    const now = Date.now();
-    stickerRateRef.current = stickerRateRef.current.filter((time) => now - time < 10_000);
-    if (stickerRateRef.current.length >= 5) { announce(t('stickers.rateLimited')); return; }
-    stickerRateRef.current.push(now);
-    const payload = { emoji, x: 0.25 + Math.random() * 0.5, y: 0.2 + Math.random() * 0.45, size: 48, durationMs: 4000, nonce: crypto.randomUUID() };
-    void invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType: 'sticker', payload })
-      .catch((error) => announce(String(error)));
   };
   const send = async () => {
     if (sending || sendingClipboardImage || uploading) return;
@@ -1862,7 +1855,7 @@ export default function App() {
             { id: 'online', label: t('presence.online'), hint: t('presence.available') },
             { id: 'busy', label: t('presence.busy'), hint: t('presence.muteNotifications') },
             { id: 'offline', label: t('presence.invisible'), hint: t('presence.showOffline') },
-          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><StatusIndicator status={presenceTone(item.id === 'busy' ? 'dnd' : item.id)} label={item.label} /><span>{item.label}</span></button>)}
+          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><StatusIndicator status={presenceTone(item.id === 'busy' ? 'dnd' : item.id)} label={item.label} /><span className="rail-status-label">{item.label}</span></button>)}
         </div>
         <span className="rail-divider" aria-hidden="true" />
         {isAndroidRuntime && <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>}
@@ -1894,7 +1887,7 @@ export default function App() {
             if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
           };
           return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}>
-            <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} /></div>
+            <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={false} /></div>
             <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
         })}
@@ -1919,14 +1912,13 @@ export default function App() {
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel avatarUrl={peerAvatarUrl} isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => void uploadAttachment()} onRemoteInput={sendRemoteInput} />
+          <CallPanel avatarUrl={peerAvatarUrl} isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => void uploadAttachment()} onRemoteInput={sendRemoteInput} />
         </div>
-        {voiceCall.call.status === 'connected' && <div className="sticker-palette" role="group" aria-label={t('stickers.palette')}>{STICKER_CATALOG.map((emoji) => <button type="button" key={emoji} className="sticker-palette-btn" aria-label={t('stickers.send', { emoji })} onClick={() => sendSticker(emoji)}>{emoji}</button>)}</div>}
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
           <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
@@ -1963,7 +1955,7 @@ export default function App() {
       {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
       <div className="context-scroll">
       <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
-      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
+      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} showStatus={false} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
       <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>

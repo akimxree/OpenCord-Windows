@@ -36,13 +36,17 @@ interface RemoteAssistStripProps {
   granted: RemotePermissions | null;
   incoming: RemoteIncoming;
   uploading: boolean;
+  canRequest: boolean;
   onRequest: () => void;
   onStop: () => void;
   onSendFile: () => void;
 }
 
-export function RemoteAssistStrip({ phase, granted, incoming, uploading, onRequest, onStop, onSendFile }: RemoteAssistStripProps) {
+export function RemoteAssistStrip({ phase, granted, incoming, uploading, canRequest, onRequest, onStop, onSendFile }: RemoteAssistStripProps) {
   if (incoming) return null;
+  // A control request only makes sense while the owner is already sharing a
+  // screen.  Keep the strip completely hidden during ordinary calls/camera.
+  if (phase === 'idle' && !canRequest) return null;
   const active = phase === 'active-controller' || phase === 'active-owner';
   const title = phase === 'requesting'
     ? t('remote.requesting')
