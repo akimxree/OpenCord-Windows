@@ -7,7 +7,7 @@
 - Android-звонок: кнопки демонстрации экрана и удалённого доступа скрыты. Android по-прежнему может смотреть демонстрацию с Windows-компьютера. Удалённое управление самим Android-устройством не поддерживается.
 - Расшифровка: локальное хранилище ключей и расшифрованных сообщений атомарно сохраняется перед обновлением клиента; повреждённая основная копия не перезаписывается и восстанавливается из резервной.
 - Push-уведомления Android: регистрация FCM-токена привязана к аккаунту и повторяется после выхода/входа и смены токена, разрешение запрашивается после авторизации, канал уведомлений создаётся заранее. Сервер пишет предупреждение в журнал, если `GOOGLE_APPLICATION_CREDENTIALS` не задан.
-- Android-интерфейс: адаптивный значок уменьшен до безопасной зоны лаунчера, логотип в боковом меню стал круглым, шапка первого чата больше не смещается после входа, дублирующие иконки статуса убраны. На Windows также остаётся ровно одна статусная иконка в каждом контексте.
+- Android-интерфейс: адаптивный значок уменьшен до безопасной зоны лаунчера, логотип в боковом меню стал круглым, дублирующие иконки статуса убраны. Смещение visual viewport и корневого workspace сбрасывается до отрисовки после входа и смены экрана/представления, поэтому шапка первого чата и «Сообщества» остаётся на месте. На Windows также остаётся ровно одна статусная иконка в каждом контексте.
 - Проверка: 152 Chromium UI-проверки в Windows-репозитории, 154 в Android-репозитории, по 50 Rust lib-тестов клиента, typecheck, production-сборки и компиляция Android Kotlin.
 
 ### English
@@ -15,7 +15,7 @@
 - Android calls: screen-share and remote-access buttons are hidden. Android can still view a share from a Windows computer. Remote control of an Android device remains unsupported.
 - Decryption: the local key/plaintext vault is flushed atomically before an update; a damaged primary file is preserved and recovered from backup instead of being overwritten.
 - Android push: FCM registration is tied to the account, repeats after sign-out/sign-in and token rotation, asks for notification permission after authentication and creates the Android notification channel early. The server logs a warning when `GOOGLE_APPLICATION_CREDENTIALS` is missing.
-- Android UI: the adaptive launcher icon fits the safe zone, the drawer logo is circular, the first chat header stays anchored after sign-in and duplicate status icons are removed. Windows also keeps exactly one status icon in each context.
+- Android UI: the adaptive launcher icon fits the safe zone, the drawer logo is circular, and duplicate status icons are removed. The visual viewport and root workspace scroll are reset before paint after sign-in and screen/view changes, keeping the first chat and Community header anchored. Windows also keeps exactly one status icon in each context.
 - Verification: 152 Chromium UI checks in the Windows repository, 154 in the Android repository, 50 client Rust lib tests per repository, typecheck, production builds and Android Kotlin compilation.
 
 ---
