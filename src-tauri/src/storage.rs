@@ -15,14 +15,31 @@ static CACHE_KEY: OnceLock<Vec<u8>> = OnceLock::new();
 static CACHE_KEY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static CACHE_WRITE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
+fn decode_cache_key(value: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(value.as_bytes()).ok()?;
+    (bytes.len() == 32).then_some(bytes)
+}
+
+fn create_cache_key(entry: &Entry) -> Result<Vec<u8>, String> {
+    let mut fresh = [0u8; 32];
+    SystemRandom::new().fill(&mut fresh)
+        .map_err(|_| "Не удалось создать ключ локального кэша.".to_string())?;
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(fresh);
+    entry.set_password(&encoded)
+        .map_err(|error| format!("Не удалось сохранить ключ локального кэша: {error}"))?;
+    Ok(fresh.to_vec())
+}
+
 /// 256-bit key for the local cache, stored in the platform credential store
 /// (Windows Credential Manager or the Android keyring-core store).
 ///
 /// This key protects the E2EE ratchet state as well as disposable previews.
-/// Rotating it after a transient credential-store error would permanently
-/// strand single-use message keys, so a fresh key is created only when the
-/// platform explicitly reports that no entry exists. All key-store and
-/// format errors are returned to the caller without overwriting the entry.
+/// A transient access error must never rotate it because that would strand
+/// single-use message keys. A structurally malformed entry, however, cannot
+/// be decrypted after an Android restore without its non-backed-up Keystore
+/// key. Replace only that unrecoverable entry so sign-in is not blocked.
 fn cache_key() -> Result<Vec<u8>, String> {
     if let Some(key) = CACHE_KEY.get() { return Ok(key.clone()); }
     let _guard = CACHE_KEY_LOCK.get_or_init(|| Mutex::new(())).lock()
@@ -32,24 +49,19 @@ fn cache_key() -> Result<Vec<u8>, String> {
     let entry = Entry::new("com.opencord.desktop", CACHE_KEYRING_USER)
         .map_err(|error| format!("Не удалось открыть хранилище ключа локального кэша: {error}"))?;
     let key = match entry.get_password() {
-        Ok(value) => {
-            use base64::Engine;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(value.as_bytes())
-                .map_err(|_| "Сохранённый ключ локального кэша повреждён.".to_string())?;
-            if bytes.len() != 32 {
-                return Err("Сохранённый ключ локального кэша имеет неверную длину.".to_string());
+        Ok(value) => match decode_cache_key(&value) {
+            Some(bytes) => bytes,
+            None => {
+                eprintln!("[OpenCord][secure-storage] Replacing an invalid local-cache key");
+                let _ = entry.delete_credential();
+                create_cache_key(&entry)?
             }
-            bytes
-        }
-        Err(KeyringError::NoEntry) => {
-            let mut fresh = [0u8; 32];
-            SystemRandom::new().fill(&mut fresh)
-                .map_err(|_| "Не удалось создать ключ локального кэша.".to_string())?;
-            use base64::Engine;
-            let encoded = base64::engine::general_purpose::STANDARD.encode(fresh);
-            entry.set_password(&encoded)
-                .map_err(|error| format!("Не удалось сохранить ключ локального кэша: {error}"))?;
-            fresh.to_vec()
+        },
+        Err(KeyringError::NoEntry) => create_cache_key(&entry)?,
+        Err(error) if crate::is_malformed_credential(&error) => {
+            eprintln!("[OpenCord][secure-storage] Replacing an unreadable local-cache key");
+            let _ = entry.delete_credential();
+            create_cache_key(&entry)?
         }
         Err(error) => return Err(format!("Не удалось прочитать ключ локального кэша: {error}")),
     };
@@ -189,7 +201,7 @@ pub async fn clear_cache(app: &tauri::AppHandle, files: &[&str]) -> Result<(), S
 
 #[cfg(test)]
 mod tests {
-    use super::decode_cached_json;
+    use super::{decode_cache_key, decode_cached_json};
 
     #[derive(Debug, PartialEq, serde::Deserialize)]
     struct Sample { value: u32 }
@@ -204,5 +216,13 @@ mod tests {
     fn truncated_json_is_rejected_without_panicking() {
         let parsed: Option<Sample> = decode_cached_json(br#"{"value":"#);
         assert!(parsed.is_none());
+    }
+
+    #[test]
+    fn malformed_cache_key_is_rejected() {
+        use base64::Engine;
+        assert!(decode_cache_key("not-base64!").is_none());
+        assert!(decode_cache_key(&base64::engine::general_purpose::STANDARD.encode([0u8; 31])).is_none());
+        assert_eq!(decode_cache_key(&base64::engine::general_purpose::STANDARD.encode([7u8; 32])), Some(vec![7u8; 32]));
     }
 }

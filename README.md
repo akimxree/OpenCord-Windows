@@ -62,8 +62,8 @@ See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the full threat model, 
 
 Download the current build from [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest):
 
-- **OpenCord_0.4.4_x64-setup.exe** — recommended installer
-- **OpenCord_0.4.4_x64_en-US.msi** — MSI package for managed installation
+- **OpenCord_0.4.5_x64-setup.exe** — recommended installer
+- **OpenCord_0.4.5_x64_en-US.msi** — MSI package for managed installation
 - **SHA256SUMS** — checksums for published artifacts
 - **manifest.json** — Ed25519-signed update manifest used by the built-in updater
 
@@ -148,7 +148,7 @@ public/                  Static icons and web assets
 | [Release engineering](docs/RELEASING.md) | Versioning, signing, update manifests, GitHub releases and verification |
 | [FAQ](docs/FAQ.md) | Common product, privacy and operational questions |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Guild configuration, self-host and P2P design record |
-| [Release checklist 0.4.4](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
+| [Release checklist 0.4.5](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
 | [Security policy](SECURITY.md) | Responsible vulnerability reporting |
 | [Contributing](CONTRIBUTING.md) | Feedback and contribution policy |
 | [Support](SUPPORT.md) | Where to ask for help |
@@ -156,7 +156,7 @@ public/                  Static icons and web assets
 
 ### Current status
 
-- **Current application version:** 0.4.4
+- **Current application version:** 0.4.5
 - **Current server version:** 0.4.1
 - **License:** MIT
 - **Other client:** [OpenCord for Android](https://github.com/akimxree/OpenCord-Android)
@@ -218,8 +218,8 @@ OpenCord is released under the [MIT License](LICENSE).
 
 Скачайте актуальную сборку в разделе [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest):
 
-- **OpenCord_0.4.4_x64-setup.exe** — рекомендуемый установщик
-- **OpenCord_0.4.4_x64_en-US.msi** — MSI-пакет для централизованной установки
+- **OpenCord_0.4.5_x64-setup.exe** — рекомендуемый установщик
+- **OpenCord_0.4.5_x64_en-US.msi** — MSI-пакет для централизованной установки
 - **SHA256SUMS** — контрольные суммы опубликованных файлов
 - **manifest.json** — подписанный Ed25519-манифест обновлений
 
@@ -304,7 +304,7 @@ public/                  статические иконки и веб-ресу�
 | [Релизный процесс](docs/RELEASING.md) | Версии, подпись, манифесты обновлений, GitHub Releases и проверка артефактов |
 | [FAQ](docs/FAQ.md) | Частые вопросы о продукте, приватности и эксплуатации |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Проектное решение по гильдиям, self-host и P2P |
-| [Чек-лист релиза 0.4.4](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
+| [Чек-лист релиза 0.4.5](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
 | [Политика безопасности](SECURITY.md) | Приватное сообщение об уязвимостях |
 | [Участие в проекте](CONTRIBUTING.md) | Порядок обратной связи и предложений |
 | [Поддержка](SUPPORT.md) | Куда обращаться за помощью |
@@ -312,7 +312,7 @@ public/                  статические иконки и веб-ресу�
 
 ### Текущий статус
 
-- **Версия приложения:** 0.4.4
+- **Версия приложения:** 0.4.5
 - **Версия сервера:** 0.4.1
 - **Лицензия:** MIT
 - **Другая платформа:** [OpenCord для Android](https://github.com/akimxree/OpenCord-Android)

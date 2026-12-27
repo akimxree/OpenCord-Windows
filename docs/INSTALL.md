@@ -27,7 +27,7 @@ The two installer files contain the same application. Choose one format only.
 Open PowerShell in the download directory and compare the hash with the matching line in `SHA256SUMS`:
 
 ```powershell
-Get-FileHash .\OpenCord_0.4.4_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\OpenCord_0.4.5_x64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS
 ```
 

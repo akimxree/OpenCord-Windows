@@ -1,7 +1,7 @@
 {
   "name": "opencord",
   "private": true,
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "OpenCord for Windows — privacy-first, end-to-end encrypted messaging, calls and communities built with Tauri, Rust and React.",
   "license": "MIT",
   "repository": {

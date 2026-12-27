@@ -147,8 +147,28 @@ try {
   });
   check('incoming call reaches the peer', true);
   await b.locator('.call-control--incoming-accept').click();
-  await a.locator('.video-call-panel--connected').waitFor({ timeout: 25000 });
-  await b.locator('.video-call-panel--connected').waitFor({ timeout: 25000 });
+  const connectionDiagnostics = async () => ({
+    relayed: relayed.filter((item) => ['invite', 'accept', 'offer', 'answer', 'ice', 'end'].includes(item.signalType)).map((item) => ({ type: item.signalType, from: item.fromUserId, to: item.targetUserId, callId: item.callId })),
+    a: await a.evaluate(() => ({
+      text: document.body.innerText.slice(-500),
+      events: window.__eventNames?.() ?? [],
+      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
+    })),
+    b: await b.evaluate(() => ({
+      text: document.body.innerText.slice(-500),
+      events: window.__eventNames?.() ?? [],
+      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
+    })),
+    errors,
+  });
+  const waitConnected = (page, label) => page.locator('.video-call-panel--connected').waitFor({ timeout: 25000 }).catch(async (error) => {
+    console.error(label + ' connect diagnostics', JSON.stringify(await connectionDiagnostics()));
+    throw error;
+  });
+  await waitConnected(a, 'a');
+  await waitConnected(b, 'b');
   check('WebRTC call connects on both peers', true);
   check('remote-control request is hidden before a screen share exists',
     (await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).count()) === 0
@@ -252,8 +272,15 @@ try {
 
   await a.locator('.call-control[title="Остановить демонстрацию"]').click();
   await a.locator('.call-control[title="Демонстрация экрана"]').waitFor({ timeout: 15000 });
+  await b.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
   check('remote-control request disappears again after screen share ends',
     (await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).count()) === 0);
+  await b.locator('.call-control[title="Включить камеру"]').click();
+  await a.locator('.video-call-expand').waitFor({ timeout: 15000 });
+  check('a remote camera becomes visible after an earlier screen share stopped', true);
+  await b.locator('.call-control[title="Выключить камеру"]').click();
+  await a.locator('.video-call-expand').waitFor({ state: 'detached', timeout: 15000 });
+  check('turning the remote camera off removes the stale video control', true);
   await a.locator('.call-control--hangup').click();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);

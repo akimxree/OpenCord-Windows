@@ -21,7 +21,7 @@ The private half cannot be derived from this value. If it is lost, an installed 
 
 ## 1. Choose the version
 
-Use semantic versioning. A new updater release needs a version greater than every installed version. A rebuild of 0.4.2 with a different binary does not notify an installed 0.4.2 client, so publish a patch version such as 0.4.4 instead.
+Use semantic versioning. A new updater release needs a version greater than every installed version. A rebuild of 0.4.2 with a different binary does not notify an installed 0.4.2 client, so publish a patch version such as 0.4.5 instead.
 
 Update every client version source:
 
@@ -67,8 +67,8 @@ npm run tauri build
 The Tauri CLI creates the release executable, MSI and NSIS installer below `src-tauri/target/release/bundle/`. Rename copied release assets consistently, for example:
 
 ```text
-OpenCord_0.4.4_x64-setup.exe
-OpenCord_0.4.4_x64_en-US.msi
+OpenCord_0.4.5_x64-setup.exe
+OpenCord_0.4.5_x64_en-US.msi
 ```
 
 Test the installer on a clean Windows user profile or disposable VM. Confirm first launch, sign-in, one encrypted direct message, a voice call, update availability and uninstall. The update check should offer the version published in GitHub Releases.
@@ -90,13 +90,13 @@ For a PFX on the protected build machine:
   /tr http://timestamp.digicert.com `
   /f C:\secure\opencord-codesign.pfx `
   /p $env:OPENCORD_CODESIGN_PASSWORD `
-  .\OpenCord_0.4.4_x64-setup.exe
+  .\OpenCord_0.4.5_x64-setup.exe
 
 & signtool.exe sign /fd SHA256 /td SHA256 `
   /tr http://timestamp.digicert.com `
   /f C:\secure\opencord-codesign.pfx `
   /p $env:OPENCORD_CODESIGN_PASSWORD `
-  .\OpenCord_0.4.4_x64_en-US.msi
+  .\OpenCord_0.4.5_x64_en-US.msi
 ```
 
 For a certificate in the Windows store, use `/sha1 <thumbprint>` instead of `/f` and `/p`.
@@ -104,8 +104,8 @@ For a certificate in the Windows store, use `/sha1 <thumbprint>` instead of `/f`
 Verify both files:
 
 ```powershell
-Get-AuthenticodeSignature .\OpenCord_0.4.4_x64-setup.exe | Format-List
-Get-AuthenticodeSignature .\OpenCord_0.4.4_x64_en-US.msi | Format-List
+Get-AuthenticodeSignature .\OpenCord_0.4.5_x64-setup.exe | Format-List
+Get-AuthenticodeSignature .\OpenCord_0.4.5_x64_en-US.msi | Format-List
 ```
 
 Status must be `Valid`, the signer must be the expected publisher and the timestamp must be present. Rebuild the unsigned artifacts if anything is replaced after signing, then sign the final bytes again.
@@ -119,15 +119,15 @@ Use concise notes that list fixes, compatibility changes, verification informati
 Generate SHA-256 values for the final uploaded binaries:
 
 ```powershell
-Get-FileHash .\OpenCord_0.4.4_x64-setup.exe -Algorithm SHA256
-Get-FileHash .\OpenCord_0.4.4_x64_en-US.msi -Algorithm SHA256
+Get-FileHash .\OpenCord_0.4.5_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\OpenCord_0.4.5_x64_en-US.msi -Algorithm SHA256
 ```
 
 Create `SHA256SUMS` with lowercase hashes and filenames in the standard two-space format:
 
 ```text
-<64-hex-sha256>  OpenCord_0.4.4_x64-setup.exe
-<64-hex-sha256>  OpenCord_0.4.4_x64_en-US.msi
+<64-hex-sha256>  OpenCord_0.4.5_x64-setup.exe
+<64-hex-sha256>  OpenCord_0.4.5_x64_en-US.msi
 ```
 
 ## 5. Sign the update manifest
@@ -149,15 +149,15 @@ The script prints `publicKeyBase64`. Put that public value in `DEFAULT_UPDATE_PU
 Sign the manifest for the exact EXE asset URL, version, checksum, date and notes:
 
 ```powershell
-$hash = (Get-FileHash .\OpenCord_0.4.4_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+$hash = (Get-FileHash .\OpenCord_0.4.5_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
 $date = Get-Date -Format yyyy-MM-dd
-$url = 'https://github.com/akimxree/OpenCord-Windows/releases/download/v0.4.4/OpenCord_0.4.4_x64-setup.exe'
-$notes = 'OpenCord 0.4.4: reliability and security fixes.'
+$url = 'https://github.com/akimxree/OpenCord-Windows/releases/download/v0.4.5/OpenCord_0.4.5_x64-setup.exe'
+$notes = 'OpenCord 0.4.5: reliability and security fixes.'
 
 node scripts/sign_update_manifest.mjs `
   C:\secure\opencord-update-key.pem `
   .\manifest.json `
-  0.4.4 `
+  0.4.5 `
   $url `
   $hash `
   $notes `
@@ -173,9 +173,9 @@ The manifest `sha256` is the installer hash. Do not add the manifest's own hash 
 Commit the source and documentation on `stable`, push it and confirm GitHub Actions succeeds. Then move only the new version's tag:
 
 ```powershell
-git tag -a v0.4.4 -m "OpenCord for Windows v0.4.4"
+git tag -a v0.4.5 -m "OpenCord for Windows v0.4.5"
 git push origin stable
-git push origin v0.4.4
+git push origin v0.4.5
 ```
 
 If a release tag already exists and the source was corrected before publication, coordinate carefully; do not rewrite historical release tags. For an already-published release, add a new patch version.
@@ -183,19 +183,19 @@ If a release tag already exists and the source was corrected before publication,
 Publish the EXE, MSI, `SHA256SUMS` and signed `manifest.json` to the matching GitHub Release. With an existing draft:
 
 ```powershell
-gh release upload v0.4.4 .\OpenCord_0.4.4_x64-setup.exe `
-  .\OpenCord_0.4.4_x64_en-US.msi .\SHA256SUMS .\manifest.json --clobber
-gh release edit v0.4.4 --notes-file RELEASE_NOTES.md
+gh release upload v0.4.5 .\OpenCord_0.4.5_x64-setup.exe `
+  .\OpenCord_0.4.5_x64_en-US.msi .\SHA256SUMS .\manifest.json --clobber
+gh release edit v0.4.5 --notes-file RELEASE_NOTES.md
 ```
 
-For a new release, use `gh release create v0.4.4 --title "OpenCord for Windows 0.4.4" --notes-file RELEASE_NOTES.md` with the same asset paths.
+For a new release, use `gh release create v0.4.5 --title "OpenCord for Windows 0.4.5" --notes-file RELEASE_NOTES.md` with the same asset paths.
 
 ## 7. Verify the published result
 
 Download every asset again from the public release URL into an empty directory. Recompute its SHA-256 and compare it with `SHA256SUMS`, inspect `manifest.json` and confirm the installer version. Check that the assets are reachable without a signed-in GitHub session:
 
 ```powershell
-gh release view v0.4.4 --json tagName,assets,url,body
+gh release view v0.4.5 --json tagName,assets,url,body
 git ls-remote --tags origin
 ```
 

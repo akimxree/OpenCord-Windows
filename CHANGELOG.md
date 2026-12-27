@@ -1,5 +1,22 @@
 # Changelog / История изменений
 
+## [0.4.5] - 2026-12-27
+
+### Русский
+- Исправлен вход на Android после переустановки. Android Auto Backup мог восстановить зашифрованную запись, ключ от которой хранился только в Android Keystore и не восстанавливался. Клиент завершался с ошибкой «Не удалось прочитать ключ локального кэша: Secret data is malformed: DecryptionFailure». Теперь нечитаемый ключ локального кэша автоматически заменяется новым, нечитаемая сессия удаляется, и приложение открывает экран входа. Временные ошибки доступа к хранилищу по-прежнему не приводят к ротации ключа.
+- В Android отключён Auto Backup для данных приложения и добавлены правила `data_extraction_rules.xml`, исключающие файлы, базы данных и shared preferences из облачного резервного копирования и переноса на новое устройство. Это предотвращает повторение ошибки.
+- Звонки и демонстрация: исправлена остановка удалённой демонстрации и камеры. Явный сигнал остановки теперь приоритетнее состояния WebRTC-трека, поэтому устаревшая кнопка разворачивания видео больше не остаётся на экране. Новый видеопоток снова включает кнопку. При таймауте соединения выводится подробная диагностика WebRTC и сигнализации.
+- Проверка: Windows — 154 Chromium UI-проверки, Android — 156 Chromium UI-проверок, по 52 Rust lib-теста клиента на платформу, typecheck, production-сборки и проверка подписи APK; versionCode 4005.
+
+### English
+- Fixed Android sign-in after reinstall. Android Auto Backup could restore an encrypted entry whose key existed only in Android Keystore and was not restored. The app stopped with “Не удалось прочитать ключ локального кэша: Secret data is malformed: DecryptionFailure”. An unreadable local-cache key is now replaced automatically, an unreadable session is removed, and the app shows the sign-in screen. Transient storage access errors still never rotate the key.
+- Android Auto Backup is disabled for app data, and `data_extraction_rules.xml` excludes files, databases and shared preferences from cloud backup and device transfer. This prevents the failure from recurring.
+- Calls and screen sharing: fixed stopping a remote screen share and camera. An explicit stop signal now takes priority over the WebRTC track state, so a stale expand-video control no longer remains on screen. A new video stream restores the control. Connection timeouts now include detailed WebRTC and signalling diagnostics.
+- Verification: 154 Chromium UI checks on Windows, 156 on Android, 52 client Rust lib tests per platform, typecheck, production builds and APK signature verification; versionCode 4005.
+
+---
+
+## [0.4.4] - 2026-12-27
 ## [0.4.4] - 2026-12-27
 
 ### Русский

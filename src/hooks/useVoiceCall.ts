@@ -163,6 +163,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const screenGoodSamplesRef = useRef(0);
   const screenAdaptationBusyRef = useRef(false);
   const remoteCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  // A sender that stops its stream can leave the negotiated receiver track
+  // live and unmuted in Chromium. Keep an explicit stop authoritative until
+  // the next real frame (or a newer state signal) proves video is active.
+  const remoteVideoStopGuardRef = useRef<number | null>(null);
   const callRef = useRef(call);
   const cameraEnabledRef = useRef(cameraEnabled);
   cameraEnabledRef.current = cameraEnabled;
@@ -219,6 +223,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
     remoteCandidatesRef.current = [];
+    remoteVideoStopGuardRef.current = null;
     setRemoteStream(null);
     setRemoteScreenAudioStream(null);
     setRemoteScreenAudioActive(false);
@@ -392,6 +397,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const callId = crypto.randomUUID();
     remoteCandidatesRef.current = [];
     reconnectAttemptsRef.current = 0;
+    remoteVideoStopGuardRef.current = null;
     setCameraEnabled(false);
     setRemoteHasVideo(false);
     setCameraError('');
@@ -544,6 +550,15 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (callRef.current.status === 'idle') return;
     const current = localStreamRef.current;
     if (!current) return;
+    const publishVideoState = (camera: boolean) => {
+      const callId = callRef.current.callId;
+      if (callId && peerId) {
+        void sendSignal(peerId, callId, 'screen_state', {
+          sharing: Boolean(screenStreamRef.current),
+          camera,
+        }).catch(() => undefined);
+      }
+    };
     if (cameraEnabled) {
       // Stop the capture track to release the camera device; the negotiated
       // transceiver stays alive so the camera can be enabled again later.
@@ -554,6 +569,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       setLocalStream(new MediaStream(current.getTracks()));
       setCameraEnabled(false);
       setCameraError('');
+      publishVideoState(false);
       return;
     }
     let acquiredTrack: MediaStreamTrack | null = null;
@@ -571,6 +587,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraEnabled(true);
       setCameraError('');
+      publishVideoState(true);
       await refreshDevices();
     } catch (error) {
       // A missing/busy camera must not drop the audio connection.
@@ -582,7 +599,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraError(error instanceof Error ? error.message : String(error));
     }
-  }, [cameraEnabled, refreshDevices, videoConstraints]);
+  }, [cameraEnabled, peerId, refreshDevices, sendSignal, videoConstraints]);
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;
@@ -912,7 +929,13 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (payload.signalType === 'screen_state') {
         const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
         const camera = (payload.payload as { camera?: unknown } | null)?.camera === true;
-        setRemoteHasVideo(sharing || camera);
+        if (sharing || camera) {
+          remoteVideoStopGuardRef.current = null;
+          setRemoteHasVideo(true);
+        } else {
+          remoteVideoStopGuardRef.current = performance.now();
+          setRemoteHasVideo(false);
+        }
         return;
       }
       void (async () => {
@@ -1018,9 +1041,24 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const video = remoteVideoRef.current;
     let frameCallback: number | null = null;
     const hasActiveTrack = () => tracks.some((track) => track.readyState === 'live' && !track.muted);
-    const updateFromTrack = () => setRemoteHasVideo(hasActiveTrack());
+    const updateFromTrack = () => {
+      if (remoteVideoStopGuardRef.current !== null) {
+        setRemoteHasVideo(false);
+        return;
+      }
+      setRemoteHasVideo(hasActiveTrack());
+    };
     const updateFromFrames = () => {
+      if (remoteVideoStopGuardRef.current !== null) return;
       if (tracks.some((track) => track.readyState === 'live')) setRemoteHasVideo(true);
+    };
+    const updateFromPresentedFrame = () => {
+      const stoppedAt = remoteVideoStopGuardRef.current;
+      // Ignore a frame already queued by the browser when the stop signal
+      // arrives. A new camera stream keeps presenting frames after the guard.
+      if (stoppedAt !== null && performance.now() - stoppedAt < 750) return;
+      if (stoppedAt !== null) remoteVideoStopGuardRef.current = null;
+      updateFromFrames();
     };
     updateFromTrack();
     // A sender that replaces its video track with null does not end the
@@ -1055,7 +1093,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const watchFrames = () => {
       if (!frameVideo?.requestVideoFrameCallback || tracks.every((track) => track.readyState !== 'live')) return;
       frameCallback = frameVideo.requestVideoFrameCallback(() => {
-        updateFromFrames();
+        updateFromPresentedFrame();
         frameCallback = null;
         watchFrames();
       });
