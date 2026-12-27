@@ -152,7 +152,7 @@ Deployment operations, HTTPS, registration modes, backup and restore are documen
 - Configuration is validated before a database transaction is applied. Revisions are stored for audit and rollback preparation.
 - Guild message transport is disabled while group E2EE is not implemented. The reserved table is not used for plaintext storage.
 - P2P rooms use a signed invitation, manual offer/answer exchange, WebRTC DataChannels and room-key AES-GCM encryption. The host relays among guests in a star topology. There is no OpenCord API dependency for room traffic.
-- P2P supports encrypted text and files up to the documented limits. Voice and video are not part of P2P rooms.
+- P2P supports encrypted text, files up to the documented limits, microphone-only voice and screen sharing. Voice and screen media use WebRTC DTLS-SRTP with public STUN only; camera video and a TURN relay are not part of P2P rooms.
 
 ## Update architecture
 

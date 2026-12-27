@@ -54,7 +54,7 @@ The screenshots above are generated from the OpenCord interface by the automated
 - Decrypted message text is cached in an encrypted local vault so reopening the same conversation does not consume a one-time ratchet key twice.
 - Each message is encrypted locally before it is sent. The backend does not receive plaintext direct messages or decrypted attachment contents.
 - **Visible to the server:** usernames, display names, public profile fields, conversation graph, timestamps, message sizes, attachment names and sizes, delivery metadata, reactions and call signalling metadata.
-- **Not yet exposed:** group/guild message transport is disabled until a group E2EE protocol is implemented. P2P rooms use a shared room key and manual offer/answer exchange, so they are intended for small trusted groups and do not provide voice/video yet.
+- **Not yet exposed:** group/guild message transport is disabled until a group E2EE protocol is implemented. P2P rooms use a shared room key and manual offer/answer exchange, so they are intended for small trusted groups. They support encrypted text, small files, microphone voice and screen sharing, but not camera video. P2P media uses public STUN only and has no configured TURN relay.
 
 See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the full threat model, cryptographic design and operational limits.
 
@@ -162,7 +162,7 @@ public/                  Static icons and web assets
 - **Other client:** [OpenCord for Android](https://github.com/akimxree/OpenCord-Android)
 - **Default public server:** https://akimx.duckdns.org
 
-Known limitations are tracked transparently in the changelog, security model and release checklist. The Windows installer does not yet carry an Authenticode signature. Guild messages are disabled until group E2EE is available. P2P rooms provide encrypted text and small files only.
+Known limitations are tracked transparently in the changelog, security model and release checklist. The Windows installer does not yet carry an Authenticode signature. Guild messages are disabled until group E2EE is available. P2P rooms provide encrypted text, small files, microphone voice and screen sharing, without camera video or a TURN relay.
 
 ### Contributing, support and security
 
@@ -210,7 +210,7 @@ OpenCord is released under the [MIT License](LICENSE).
 - Расшифрованный текст сохраняется в локальном шифрованном хранилище, чтобы повторное открытие диалога не расходовало одноразовый ключ ratchet ещё раз.
 - Каждое сообщение шифруется на устройстве до отправки. Сервер не получает открытый текст личных сообщений и содержимое вложений.
 - **Сервер видит:** имена пользователей и отображаемые имена, публичные поля профиля, граф переписок, время, размеры сообщений, имена и размеры вложений, метаданные доставки, реакции и метаданные сигналинга звонков.
-- **Пока недоступно:** передача сообщений гильдий отключена до внедрения группового E2EE. P2P-комнаты используют общий ключ комнаты и ручной обмен offer/answer, рассчитаны на небольшие доверенные группы и пока не поддерживают голос и видео.
+- **Пока недоступно:** передача сообщений гильдий отключена до внедрения группового E2EE. P2P-комнаты используют общий ключ комнаты и ручной обмен offer/answer и рассчитаны на небольшие доверенные группы. Поддерживаются зашифрованный текст, небольшие файлы, голос с микрофона и демонстрация экрана; камера как видео и TURN-ретранслятор пока не поддерживаются. P2P-медиа использует только публичный STUN.
 
 Полная модель угроз и ограничения описаны в [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
 
@@ -318,7 +318,7 @@ public/                  статические иконки и веб-ресу�
 - **Другая платформа:** [OpenCord для Android](https://github.com/akimxree/OpenCord-Android)
 - **Публичный сервер по умолчанию:** https://akimx.duckdns.org
 
-Известные ограничения прозрачно перечислены в changelog, модели безопасности и чек-листе релиза. Windows-установщик пока не имеет подписи Authenticode. Сообщения гильдий отключены до появления группового E2EE. P2P-комнаты поддерживают только текст и небольшие файлы.
+Известные ограничения прозрачно перечислены в changelog, модели безопасности и чек-листе релиза. Windows-установщик пока не имеет подписи Authenticode. Сообщения гильдий отключены до появления группового E2EE. P2P-комнаты поддерживают текст, небольшие файлы, голос с микрофона и демонстрацию экрана, но не камеру и не TURN-ретрансляцию.
 
 ### Обратная связь и безопасность
 

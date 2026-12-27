@@ -40,7 +40,7 @@ WebRTC media uses DTLS-SRTP. The OpenCord backend carries signalling metadata, a
 
 ### Are P2P rooms as private as direct messages?
 
-No. P2P rooms use a shared room secret and manual offer/answer exchange. The host relays traffic and can see membership, while the room design has no forward secrecy or metadata anonymity. Use P2P rooms for small trusted groups, protect invitation codes, and do not expect voice or video support.
+They use a different security model. P2P rooms use a shared room secret and manual offer/answer exchange. The host relays text/file traffic and can see membership, while the room design has no forward secrecy or metadata anonymity. Microphone-only voice and screen sharing use WebRTC DTLS-SRTP with public STUN, without a TURN relay or camera-video mode. Use P2P rooms for small trusted groups and protect invitation codes.
 
 ### Why did OpenCord say that a message could not be decrypted?
 

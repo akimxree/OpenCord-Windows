@@ -117,7 +117,7 @@ The server cannot read direct-message plaintext or decrypted attachment bytes wh
 - Messages and file chunks use AES-GCM derived from the room secret. Envelopes carry an Ed25519 signature from the sender.
 - The shared room secret is known to every participant and does not provide pairwise identity binding, forward secrecy or resistance to a malicious host who drops envelopes.
 - The invitation secret must be transferred over a trusted channel. Anyone who obtains the invitation before its expiry can attempt to join within the host's admission rules.
-- No voice or video is available in P2P rooms. File size and message length limits are enforced.
+- Microphone-only voice and screen sharing use WebRTC DTLS-SRTP on peer connections with public STUN. No TURN relay or camera-video mode is configured for P2P rooms. Media signalling travels through encrypted room envelopes, while the real-time media uses WebRTC transport keys rather than the shared AES-GCM room key. File size and message length limits are enforced.
 
 ## Supply chain and release integrity
 
