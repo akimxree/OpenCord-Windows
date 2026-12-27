@@ -1,5 +1,23 @@
 # Changelog / История изменений
 
+## [0.4.3] - 2026-12-27
+
+### Русский
+- Звонки: видеозвонок и демонстрация экрана получили единую тёмную панель управления. Добавлены отдельный просмотр демонстрации во весь экран, настройки звука и качества, доступное состояние при недоступном захвате экрана и адаптивный док на Android.
+- Удалённая помощь: запрос, выданные разрешения и состояние сеанса собраны в одну встроенную панель. Диалог согласия показывает четыре разрешения с понятными описаниями; доступ по умолчанию не выдаётся, действует только в рамках звонка и сразу отзывается кнопкой «Остановить». Ввод мыши и клавиатуры пересчитывается по реальному прямоугольнику видео и не смещается из-за полей кадра.
+- Android: панель звонка, согласие, настройки и полноэкранная демонстрация адаптированы под 390 px. Палитра стикеров больше не перекрывает кнопки удалённой помощи. Android-клиент может просматривать экран и управлять Windows-компьютером; удалённое управление самим Android-устройством пока не поддерживается.
+- Интерфейс: на ПК остаётся одна кнопка открытия профиля; иконка приложения Windows и Android пересобрана из единого фирменного логотипа OpenCord.
+- Проверка: Chromium UI — 141 проверка в Windows-репозитории и 143 в Android-репозитории, включая 13 и 15 проверок полного пути звонка, демонстрации, согласия и удалённого ввода; typecheck и production-сборка обоих клиентов.
+
+### English
+- Calls: video calls and screen sharing now use one dark control surface. Added an expanded share viewer, media and quality settings, a clear unavailable state, and an adaptive Android dock.
+- Remote assistance: request, granted permissions and session state are grouped in one in-call strip. The consent dialog explains all four permissions; access starts with nothing granted, lasts only for the call and is revoked immediately by Stop. Mouse and keyboard input is mapped to the real video content rectangle, removing offsets caused by letterboxing.
+- Android: the call panel, consent, settings and expanded viewer fit a 390 px viewport. The sticker palette no longer covers remote-assistance controls. Android can view a screen and control a Windows computer; remote input into the Android device itself is not supported yet.
+- Interface: desktop exposes a single profile entry; Windows and Android application icons are generated from the same OpenCord brand mark.
+- Verification: 141 Chromium UI checks in the Windows repository and 143 in the Android repository, including 13 and 15 full call/share/consent/input checks respectively; typecheck and production builds for both clients.
+
+---
+
 ## [0.4.2] - 2026-12-27
 
 ### Русский

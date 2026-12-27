@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document describes the security properties of OpenCord 0.4.2 by platform and server 0.4.1, including trust boundaries, cryptographic mechanisms, operator visibility and known limitations. It is an engineering description, not an independent audit or a guarantee against every threat.
+This document describes the security properties of OpenCord 0.4.3 by platform and server 0.4.1, including trust boundaries, cryptographic mechanisms, operator visibility and known limitations. It is an engineering description, not an independent audit or a guarantee against every threat.
 
 ## Security goals
 
@@ -60,7 +60,7 @@ GitHub Releases and the manifest are in the distribution path. The updater verif
 
 ### Local plaintext vault
 
-A message key is intended to be single-use. The earlier implementation was able to consume a key while loading the inbox preview and then fail again when opening the chat. Version 0.4.2 stores successful decryptions in an encrypted local message vault, keyed by message id. The vault uses local encrypted storage and is cleared on sign-out and local-cache clearing.
+A message key is intended to be single-use. The earlier implementation was able to consume a key while loading the inbox preview and then fail again when opening the chat. Version 0.4.3 stores successful decryptions in an encrypted local message vault, keyed by message id. The vault uses local encrypted storage and is cleared on sign-out and local-cache clearing.
 
 The vault improves reliability across conversation switches, restarts and inbox previews. Messages whose ratchet material was already spent by an older client before the fix may remain unavailable.
 
@@ -94,6 +94,7 @@ The server cannot read direct-message plaintext or decrypted attachment bytes wh
 - WebRTC handles media encryption with DTLS-SRTP. Signalling metadata passes through the OpenCord backend.
 - STUN helps peers discover public addresses. TURN relays encrypted media when direct connectivity is unavailable. Self-hosters should provide Coturn for reliable internet calls.
 - Remote control is consent-based. A controller cannot send input until a remote grant is accepted and audited.
+- Input injection is currently implemented only on Windows hosts. Other clients, including Android, refuse an incoming control request. An Android client can still act as the controller of a Windows host.
 - Screen capture remains visible through operating-system indicators. A user should not share sensitive content with an untrusted peer.
 
 ## Attachments
