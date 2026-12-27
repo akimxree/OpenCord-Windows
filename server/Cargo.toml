@@ -13,7 +13,7 @@ argon2 = "0.5"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
-jsonwebtoken = "9"
+jsonwebtoken = "10.3"
 hmac = "0.12"
 sha1 = "0.10"
 futures-util = "0.3"
