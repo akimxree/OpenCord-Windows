@@ -78,6 +78,15 @@ function mockTauri({ self, peer }) {
 function stubDisplayMedia() {
   window.__displayCalls = [];
   window.__screenSenderParameters = [];
+  window.__peerConnections = [];
+  const NativePeerConnection = window.RTCPeerConnection;
+  window.RTCPeerConnection = new Proxy(NativePeerConnection, {
+    construct(target, args) {
+      const connection = Reflect.construct(target, args, target);
+      window.__peerConnections.push(connection);
+      return connection;
+    },
+  });
   const originalSetParameters = RTCRtpSender.prototype.setParameters;
   RTCRtpSender.prototype.setParameters = function(parameters) {
     if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 3_500_000 && encoding.maxFramerate === 30)) {
@@ -103,7 +112,7 @@ function stubDisplayMedia() {
   };
 }
 
-const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+const browser = await chromium.launch({ executablePath: CHROME_PATH, headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
 let passed = 0;
 const check = (name, condition, detail = '') => { assert.ok(condition, name + ' ' + detail); passed += 1; console.log('PASS ' + name); };
 
@@ -152,13 +161,13 @@ try {
     a: await a.evaluate(() => ({
       text: document.body.innerText.slice(-500),
       events: window.__eventNames?.() ?? [],
-      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      connections: (window.__peerConnections ?? []).map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
       calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
     })),
     b: await b.evaluate(() => ({
       text: document.body.innerText.slice(-500),
       events: window.__eventNames?.() ?? [],
-      connections: window.__peerConnections.map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
+      connections: (window.__peerConnections ?? []).map((connection) => ({ state: connection.connectionState, ice: connection.iceConnectionState, signaling: connection.signalingState })),
       calls: window.__mockCalls.filter((call) => call.cmd.includes('call')).map((call) => ({ cmd: call.cmd, type: call.args.signalType })),
     })),
     errors,

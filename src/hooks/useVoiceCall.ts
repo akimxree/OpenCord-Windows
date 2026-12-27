@@ -949,7 +949,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               const offer = await connection.createOffer();
               await connection.setLocalDescription(offer);
               await sendSignal(payload.fromUserId, payload.callId, 'offer', { type: offer.type, sdp: offer.sdp });
-              setStatus('connecting');
+              if (connection.connectionState !== 'connected') setStatus('connecting');
               break;
             }
             case 'reject':
@@ -970,7 +970,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               const answer = await connection.createAnswer();
               await connection.setLocalDescription(answer);
               await sendSignal(payload.fromUserId, payload.callId, 'answer', { type: answer.type, sdp: answer.sdp });
-              setStatus('connecting');
+              // Connection can become ready while the answer signal is in flight.
+              // Do not overwrite the connected state with a stale connecting one.
+              if (connection.connectionState !== 'connected') setStatus('connecting');
               break;
             }
             case 'answer': {

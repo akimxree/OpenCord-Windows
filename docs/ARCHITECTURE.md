@@ -1,6 +1,6 @@
 # OpenCord Architecture
 
-This document describes the current OpenCord 0.4.5 client and OpenCord 0.4.1 server architecture. It is intended for maintainers, self-hosters and reviewers who need to understand where data lives, which process owns each responsibility and how the pieces communicate.
+This document describes the current OpenCord 0.4.6 client and OpenCord 0.4.1 server architecture. It is intended for maintainers, self-hosters and reviewers who need to understand where data lives, which process owns each responsibility and how the pieces communicate.
 
 ## System overview
 

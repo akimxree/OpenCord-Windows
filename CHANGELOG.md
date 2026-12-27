@@ -1,5 +1,22 @@
 # Changelog / История изменений
 
+## [0.4.6] - 2026-12-27
+
+### Русский
+- Звонки: исправлена гонка статуса после принятия вызова. Если WebRTC успевал перейти в `connected` до завершения отправки `answer`, запоздавший `setStatus('connecting')` перезаписывал состояние, и экран навсегда оставался в «Соединяем…» при работающем звуке. Теперь уже установленное соединение не перезаписывается устаревшим статусом. Исправление внесено в Windows- и Android-клиент.
+- UI-тесты звонка: Chromium запускается с прямыми локальными ICE-кандидатами без mDNS, диагностика безопасно обрабатывает отсутствие `RTCPeerConnection`, а Windows-сценарий теперь собирает состояние соединений. Это устранило редкие ложные таймауты CI.
+- Релиз включает исправления 0.4.5: восстановление входа Android после переустановки (замена нечитаемого ключа локального кэша и сессии, отключение Android Auto Backup) и снятие устаревшей кнопки разворачивания после остановки удалённой демонстрации или камеры.
+- Проверка: 154 Chromium UI-проверки на Windows, 156 на Android, 52 Rust lib-теста клиента на платформу, typecheck, production-сборки и проверка подписи APK; versionCode 4006.
+
+### English
+- Calls: fixed a status race after accepting a call. If WebRTC reached `connected` before the `answer` signal finished sending, the delayed `setStatus('connecting')` overwrote the state and left the screen on “Connecting…” forever even though audio worked. An already connected session is no longer overwritten by a stale status. Fixed in both the Windows and Android clients.
+- Call UI tests: Chromium now uses direct local ICE candidates without mDNS, diagnostics handle a missing `RTCPeerConnection` safely, and the Windows scenario records connection state. This removes rare false CI timeouts.
+- This release includes the 0.4.5 fixes: Android sign-in recovery after reinstall (replace an unreadable local-cache key and session, disable Android Auto Backup) and removal of the stale expand-video button after a remote screen share or camera stops.
+- Verification: 154 Chromium UI checks on Windows, 156 on Android, 52 client Rust lib tests per platform, typecheck, production builds and APK signature verification; versionCode 4006.
+
+---
+
+## [0.4.5] - 2026-12-27
 ## [0.4.5] - 2026-12-27
 
 ### Русский
