@@ -434,6 +434,24 @@ pub fn safety_number(
     groups.join(" ")
 }
 
+/// Links two devices with a standalone X25519 DH key used only for the
+/// linked-device history-transfer bundle. The info label domain-separates it
+/// from X3DH and message ratchet keys.
+pub fn history_transfer_key(private: &[u8; 32], public: &[u8; 32]) -> Result<[u8; 32], String> {
+    struct TransferKeyType;
+    impl KeyType for TransferKeyType {
+        fn len(&self) -> usize { 32 }
+    }
+    let shared = dh(private, public);
+    let salt = Salt::new(HKDF_SHA256, &[0u8; 32]);
+    let prk = salt.extract(&shared);
+    let okm = prk.expand(&[b"opencord-history-transfer-v1"], TransferKeyType)
+        .map_err(|_| "HKDF expand failed".to_string())?;
+    let mut key = [0u8; 32];
+    okm.fill(&mut key).map_err(|_| "HKDF fill failed".to_string())?;
+    Ok(key)
+}
+
 /// Encrypts a message with ChaCha20-Poly1305. Caller must supply a unique
 /// nonce (e.g. random 96-bit value) for each key; `aad` is authenticated but
 /// not encrypted (conversation id, sender device, message id, etc.).
@@ -857,5 +875,29 @@ mod tests {
         assert_ne!(key_b, key_c);
         assert_eq!(bob_b.receive(&header_b, pn_b, seq_b).unwrap(), key_b);
         assert_eq!(bob_c.receive(&header_c, pn_c, seq_c).unwrap(), key_c);
+    }
+
+    #[test]
+    fn history_transfer_key_is_symmetric_and_domain_separated() {
+        let a_priv = random_32().unwrap();
+        let b_priv = random_32().unwrap();
+        let a_pub = x25519_public(&a_priv);
+        let b_pub = x25519_public(&b_priv);
+        let k_ab = history_transfer_key(&a_priv, &b_pub).unwrap();
+        let k_ba = history_transfer_key(&b_priv, &a_pub).unwrap();
+        assert_eq!(k_ab, k_ba, "both devices derive the same transfer key");
+        let c_priv = random_32().unwrap();
+        let k_ac = history_transfer_key(&a_priv, &x25519_public(&c_priv)).unwrap();
+        assert_ne!(k_ab, k_ac, "a different device derives a different key");
+
+        let nonce = [7u8; 12];
+        let aad = b"opencord-history-transfer-aad-v1|transfer|code|src|dst";
+        let ct = encrypt_message(&k_ab, &nonce, aad, b"{\"messages\":44}").unwrap();
+        assert_eq!(decrypt_message(&k_ba, &nonce, aad, &ct).unwrap(), b"{\"messages\":44}");
+        assert!(decrypt_message(&k_ba, &nonce, b"other-aad", &ct).is_err(), "AAD is authenticated");
+        assert!(decrypt_message(&k_ac, &nonce, aad, &ct).is_err(), "wrong device cannot decrypt");
+        let mut tampered = ct.clone();
+        tampered[0] ^= 0xFF;
+        assert!(decrypt_message(&k_ba, &nonce, aad, &tampered).is_err(), "tampered ciphertext is rejected");
     }
 }

@@ -120,7 +120,17 @@ pub async fn ice_config(
 
     let turn_urls: Vec<String> = env::var("TURN_URLS").unwrap_or_default()
         .split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-    let secret = env::var("TURN_SHARED_SECRET").unwrap_or_default();
+    let mut secret = env::var("TURN_SHARED_SECRET").unwrap_or_default();
+    if secret.is_empty() {
+        // Self-host compose keeps the shared secret in a 0600 file.
+        if let Ok(path) = env::var("TURN_SHARED_SECRET_FILE") {
+            if !path.trim().is_empty() {
+                if let Ok(text) = std::fs::read_to_string(path.trim()) {
+                    secret = text.trim().to_string();
+                }
+            }
+        }
+    }
     if turn_urls.is_empty() || secret.is_empty() {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         return Ok(Json(IceConfigResponse { ice_servers, expires_at: now, turn_configured: false }));

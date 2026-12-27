@@ -1,0 +1,248 @@
+// OpenCord — P2P community checks (no OpenCord backend).
+// Covers: account-scoped entry, tabbed side panel (members / connection / roles),
+// invite/offer/answer, chat, files, voice, screen sharing, roles and administration.
+// Run against the Vite dev server: node tests/ui-p2p.mjs
+import { chromium } from 'playwright-core';
+import assert from 'node:assert/strict';
+
+const PAGE_URL = process.env.OPENCORD_URL || 'http://127.0.0.1:1420/';
+const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const origin = new URL(PAGE_URL).origin;
+
+function mockTauri(user) {
+  const callbacks = new Map();
+  let nextId = 1;
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
+    transformCallback(cb) { const id = nextId++; callbacks.set(id, cb); return id; },
+    unregisterCallback(id) { callbacks.delete(id); },
+    convertFileSrc(p) { return p; },
+    invoke: async (cmd) => {
+      switch (cmd) {
+        case 'auth_restore': return user;
+        case 'server_config_get': return { current: 'https://chat.example.test', stored: null, defaultUrl: 'https://chat.example.test', source: 'default' };
+        case 'friends_overview': return { friends: [], incoming: [], outgoing: [], blocked: [] };
+        case 'presence_list': return [];
+        case 'local_history_load': return null;
+        case 'local_outbox_load': return [];
+        case 'messages_direct': throw new Error('Сервер отклонил запрос');
+        case 'check_updates': return { available: false, currentVersion: '0.0.0-test' };
+        default: return null;
+      }
+    },
+  };
+}
+
+function stubDisplayMedia() {
+  const media = navigator.mediaDevices;
+  if (!media) return;
+  media.getDisplayMedia = async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 160; canvas.height = 90;
+    const ctx = canvas.getContext('2d');
+    let tick = 0;
+    setInterval(() => { tick += 1; ctx.fillStyle = '#101828'; ctx.fillRect(0, 0, 160, 90); ctx.fillStyle = '#60a5fa'; ctx.fillRect((tick * 7) % 130, 20, 24, 24); }, 100);
+    return canvas.captureStream(10);
+  };
+}
+
+async function openAccount(browser, requests, label, user) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, permissions: ['microphone', 'camera'] });
+  const page = await context.newPage();
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin) && !url.startsWith('data:') && !url.startsWith('blob:')) requests.push(label + ' ' + url);
+  });
+  const pageErrors = [];
+  page.on('pageerror', (error) => { pageErrors.push(error.message); });
+  await page.addInitScript(mockTauri, user);
+  await page.addInitScript(stubDisplayMedia);
+  await page.goto(PAGE_URL, { waitUntil: 'domcontentloaded' });
+  const communityButton = page.getByRole('button', { name: 'Сообщества' });
+  await communityButton.waitFor({ timeout: 20000 });
+  await communityButton.click();
+  await page.getByTestId('p2p-overlay').waitFor({ timeout: 10000 });
+  return page;
+}
+
+async function expandMember(row) {
+  if (await row.getByTestId('p2p-member-mute').count() === 0) await row.locator('.p2p-member-row').click();
+  await row.getByTestId('p2p-member-mute').first().waitFor({ timeout: 5000 });
+}
+
+const browser = await chromium.launch({
+  executablePath: CHROME_PATH,
+  headless: true,
+  args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+});
+const requests = [];
+let passed = 0;
+const check = (name, condition, details = '') => {
+  assert.ok(condition, name + ' ' + details);
+  passed += 1;
+  console.log('PASS ' + name);
+};
+
+try {
+  const host = await openAccount(browser, requests, 'host', { id: '11111111-1111-1111-1111-111111111111', username: 'anya', displayName: 'Аня', status: 'online' });
+  const guest = await openAccount(browser, requests, 'guest', { id: '22222222-2222-2222-2222-222222222222', username: 'boris', displayName: 'Борис', status: 'online' });
+
+  // 0. The community lives inside the signed-in account (not on the login screen).
+  check('community opens from the account rail', await host.getByTestId('p2p-overlay').isVisible());
+  check('account name is taken from the profile', (await host.locator('.p2p-account').innerText()).includes('Аня (@anya)'));
+
+  // 1. Host creates a signed invite.
+  await host.locator('.p2p-home input').first().fill('Тест-сообщество');
+  await host.getByTestId('p2p-create').click();
+  await host.getByTestId('p2p-tab-members').waitFor({ timeout: 10000 });
+  check('room opens on the members tab with the owner role', (await host.locator('.p2p-member').filter({ hasText: 'Аня' }).innerText()).toLowerCase().includes('владелец'));
+  check('side panel shows one tab at a time (members only)', (await host.locator('.p2p-participants').count()) === 1 && (await host.locator('.p2p-connect').count()) === 0 && (await host.locator('.p2p-roles').count()) === 0);
+  await host.locator('.p2p-invite').click();
+  await host.getByTestId('p2p-invite-code').waitFor({ timeout: 10000 });
+  check('"Пригласить участника" switches to the connection tab', (await host.locator('.p2p-connect').count()) === 1 && (await host.locator('.p2p-participants').count()) === 0);
+  const invite = await host.getByTestId('p2p-invite-code').inputValue();
+  check('invite has ocp2p1 prefix', invite.startsWith('ocp2p1:') && invite.length > 120);
+
+  // 2. Tampered invite is rejected with a clear error.
+  await guest.locator('.p2p-home textarea').fill(invite.slice(0, -4) + 'AAAA');
+  await guest.getByTestId('p2p-join').click();
+  await guest.locator('.auth-error').first().waitFor({ timeout: 10000 });
+  const tamperError = await guest.locator('.auth-error').first().innerText();
+  check('tampered invite is rejected', /подпис|поврежд|недейств/i.test(tamperError), tamperError);
+
+  // 3. Guest joins: WebCrypto Ed25519 identity + signed offer code.
+  await guest.locator('.p2p-home textarea').fill(invite);
+  await guest.getByTestId('p2p-join').click();
+  await guest.getByTestId('p2p-tab-connect').click();
+  await guest.getByTestId('p2p-offer-code').waitFor({ timeout: 10000 });
+  const offer = await guest.getByTestId('p2p-offer-code').inputValue();
+  check('offer code is signed and encoded', offer.startsWith('ocp2p1:') && offer.length > 200);
+
+  // 4. Host accepts offer and returns the answer code.
+  await host.locator('.p2p-connect textarea:not(.p2p-code)').fill(offer);
+  await host.getByTestId('p2p-accept-offer').click();
+  await host.getByTestId('p2p-answer-code').waitFor({ timeout: 15000 });
+  const answer = await host.getByTestId('p2p-answer-code').inputValue();
+  check('answer code is returned', answer.startsWith('ocp2p1:') && answer.length > 200);
+
+  // 5. Guest completes the WebRTC connection.
+  await guest.locator('.p2p-connect textarea:not(.p2p-code)').fill(answer);
+  await guest.getByTestId('p2p-complete-join').click();
+  await guest.locator('.p2p-status', { hasText: 'Соединение установлено' }).waitFor({ timeout: 20000 });
+  await host.getByTestId('p2p-tab-members').click();
+  await host.getByTestId('p2p-participant').filter({ hasText: 'Борис' }).waitFor({ timeout: 20000 });
+  check('data channel established, roster delivered', true);
+  check('participants panel shows profile usernames', (await host.getByTestId('p2p-participant').filter({ hasText: 'Борис' }).innerText()).includes('@boris'));
+  check('host has the owner role', (await host.getByTestId('p2p-participant').filter({ hasText: 'Аня' }).innerText()).toLowerCase().includes('владелец'));
+
+  // 6. Guest -> host message is decrypted, verified and shown.
+  await guest.locator('.p2p-compose input:not([type=file])').fill('Привет из сообщества');
+  await guest.locator('.p2p-compose button[type=submit]').click();
+  await host.getByTestId('p2p-message').filter({ hasText: 'Привет из сообщества' }).waitFor({ timeout: 15000 });
+  check('guest message delivered to host', true);
+
+  // 7. Host -> guest message.
+  await host.locator('.p2p-compose input:not([type=file])').fill('Ответ владельца');
+  await host.locator('.p2p-compose button[type=submit]').click();
+  await guest.getByTestId('p2p-message').filter({ hasText: 'Ответ владельца' }).waitFor({ timeout: 15000 });
+  check('host message delivered to guest', true);
+
+  // 7b. File transfer over DataChannel (small file, chunked).
+  await guest.locator('.p2p-file-label input').setInputFiles({ name: 'po-note.txt', mimeType: 'text/plain', buffer: Buffer.from('P2P file payload 0.4.1') });
+  await host.locator('.p2p-file a', { hasText: 'po-note.txt' }).waitFor({ timeout: 20000 });
+  check('file delivered to host', true);
+
+  // 8. Voice channel: both join, remote audio streams arrive.
+  await host.getByTestId('p2p-voice-toggle').click();
+  await host.getByTestId('p2p-voice-state').filter({ hasText: 'Голос подключён' }).waitFor({ timeout: 15000 });
+  await guest.getByTestId('p2p-voice-toggle').click();
+  await guest.getByTestId('p2p-voice-state').filter({ hasText: 'Голос подключён' }).waitFor({ timeout: 15000 });
+  await host.getByTestId('p2p-remote-audio').first().waitFor({ state: 'attached', timeout: 30000 });
+  await guest.getByTestId('p2p-remote-audio').first().waitFor({ state: 'attached', timeout: 30000 });
+  check('voice channel delivers remote audio (host)', (await host.getByTestId('p2p-remote-audio').count()) >= 1);
+  check('voice channel delivers remote audio (guest)', (await guest.getByTestId('p2p-remote-audio').count()) >= 1);
+  await host.getByTestId('p2p-voice-count').filter({ hasText: 'в голосе: 2' }).waitFor({ timeout: 20000 });
+  const audioLive = await host.getByTestId('p2p-remote-audio').first().evaluate((el) => !!el.srcObject && el.srcObject.getAudioTracks().some((track) => track.readyState === 'live'));
+  check('remote audio track is live', audioLive);
+  check('voice tiles are shown while connected', (await host.locator('.p2p-voice-tile').count()) === 2);
+
+  // 9. Screen sharing: guest shares, host sees a live remote video.
+  await guest.getByTestId('p2p-screen-toggle').click();
+  await guest.getByTestId('p2p-local-screen').waitFor({ timeout: 15000 });
+  await host.getByTestId('p2p-remote-video').first().waitFor({ timeout: 30000 });
+  const videoLive = await host.getByTestId('p2p-remote-video').first().evaluate((el) => !!el.srcObject && el.srcObject.getVideoTracks().some((track) => track.readyState === 'live'));
+  check('remote screen video track is live', videoLive);
+  const hostSeesScreenLabel = await host.getByTestId('p2p-stream-card').filter({ hasText: 'Борис — экран' }).count();
+  check('screen share is attributed to the guest in the participants view', hostSeesScreenLabel >= 1);
+  await guest.getByTestId('p2p-screen-toggle').click();
+  await host.getByTestId('p2p-remote-video').first().waitFor({ state: 'detached', timeout: 20000 });
+  check('stopping screen share removes the remote video', true);
+  await host.getByTestId('p2p-voice-toggle').click();
+  await guest.getByTestId('p2p-voice-toggle').click();
+  await host.getByTestId('p2p-voice-state').filter({ hasText: 'Не подключён' }).waitFor({ timeout: 15000 });
+  check('leaving voice channel clears the state', true);
+
+  // 10. Roles: the owner creates a role and assigns it to the guest.
+  await host.getByTestId('p2p-tab-roles').click();
+  await host.locator('.p2p-role-list').filter({ hasText: 'Владелец' }).waitFor({ timeout: 10000 });
+  check('roles tab replaces the members list', (await host.locator('.p2p-roles').count()) === 1 && (await host.locator('.p2p-participants').count()) === 0);
+  await host.getByTestId('p2p-role-name').fill('Староста');
+  await host.getByTestId('p2p-perm-manageRoles').check();
+  await host.getByTestId('p2p-perm-mute').check();
+  await host.getByTestId('p2p-role-create').click();
+  await host.locator('.p2p-role-list').filter({ hasText: 'Староста' }).waitFor({ timeout: 10000 });
+  check('owner can create a role with permissions', true);
+
+  await host.getByTestId('p2p-tab-members').click();
+  const guestRow = host.getByTestId('p2p-participant').filter({ hasText: 'Борис' });
+  await guestRow.locator('.p2p-member-row').click();
+  await guestRow.locator('label.p2p-role-option', { hasText: 'Староста' }).locator('input').check();
+  await guest.getByTestId('p2p-tab-members').click();
+  await guest.getByTestId('p2p-role-chip').filter({ hasText: 'Староста' }).waitFor({ timeout: 15000 });
+  check('role assignment is delivered in the signed roster', true);
+
+  // 11. Delegated administration: the guest (now with manageRoles/mute) creates a role.
+  await guest.getByTestId('p2p-tab-roles').click();
+  await guest.getByTestId('p2p-role-name').fill('Тестовая роль');
+  await guest.getByTestId('p2p-role-create').click();
+  await host.getByTestId('p2p-tab-roles').click();
+  await host.locator('.p2p-role-list').filter({ hasText: 'Тестовая роль' }).waitFor({ timeout: 15000 });
+  check('delegated admin can create a role through the owner', true);
+
+  // 12. Moderation: owner mutes the guest, then lifts the mute.
+  await host.getByTestId('p2p-tab-members').click();
+  await expandMember(guestRow);
+  await guestRow.getByTestId('p2p-member-mute').click();
+  await guest.getByTestId('p2p-tab-members').click();
+  await guest.locator('.p2p-member').filter({ hasText: 'Борис' }).filter({ hasText: 'заглушён' }).waitFor({ timeout: 15000 });
+  check('muted member is flagged in the roster', await guest.locator('.p2p-compose input:not([type=file])').isDisabled());
+  const muteBtn = guestRow.getByTestId('p2p-member-mute');
+  await muteBtn.click();
+  await guest.locator('.p2p-compose input:not([type=file]):not([disabled])').waitFor({ timeout: 15000 });
+  check('unmute restores chat for the member', true);
+
+  // 13. Kick: owner removes the guest; the guest returns to the home screen.
+  await guestRow.getByTestId('p2p-member-kick').click();
+  await guest.locator('.p2p-home').waitFor({ timeout: 15000 });
+  const kickedError = await guest.locator('.auth-error').first().innerText();
+  check('kicked member sees a clear notice', /исключ/i.test(kickedError), kickedError);
+  await host.getByTestId('p2p-participant').filter({ hasText: 'Борис' }).waitFor({ state: 'detached', timeout: 15000 });
+  check('owner roster no longer lists the kicked member', true);
+
+  // 14. No OpenCord API/WS traffic: only the local Vite origin was contacted.
+  const external = requests.filter((entry) => !entry.includes(origin));
+  check('no OpenCord backend requests', external.length === 0, JSON.stringify(external));
+  const apiTraffic = requests.filter((entry) => entry.includes('akimx.duckdns.org') || entry.includes('/api/') || entry.includes('/ws'));
+  check('no API or WebSocket calls', apiTraffic.length === 0, JSON.stringify(apiTraffic));
+
+  // 15. Participant limit options 2..10 are still validated in the create form.
+  await host.getByRole('button', { name: 'Покинуть сообщество' }).click();
+  await host.locator('.p2p-home select').waitFor({ timeout: 10000 });
+  const options = await host.locator('.p2p-home select option').evaluateAll((nodes) => nodes.map((node) => Number(node.value)));
+  check('participant limit options 2..10', options[0] === 2 && options[options.length - 1] === 10, JSON.stringify(options));
+
+  console.log('P2P checks passed: ' + passed);
+} finally {
+  await browser.close();
+}

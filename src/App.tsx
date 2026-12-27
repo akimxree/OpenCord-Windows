@@ -7,15 +7,17 @@ import {
   Image as ImageIcon, Info, MessageCircle,
   Paperclip, PanelLeft, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
   X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
-  Users,
+  Users, Smartphone, Radio,
 } from 'lucide-react';
 import { Avatar, Modal } from './components/ui';
+import { P2PView } from './features/p2p/P2PView';
+import { DevBadge } from './components/ui/DevBadge';
 import './App.css';
 import './styles/designer-overrides.css';
 import './styles/premium.css';
 import './styles/desktop-mobile-chat.css';
 import {
-  AuditModal, ConfirmDeleteModal, PasswordModal, PeerProfileModal, SafetyModal, UpdatesModal,
+  AuditModal, ConfirmDeleteModal, PasswordModal, PeerProfileModal, SafetyModal, UpdatesModal, HistoryTransferModal,
   type FriendUser, type FriendsOverview, type RemoteAuditEntry,
 } from './components/modals/AppModals';
 import { CallPanel } from './components/call/CallPanel';
@@ -34,12 +36,26 @@ import {
 import './features/sounds/uiSounds.css';
 import {
   CLIPBOARD_IMAGE_TYPES, MAX_CLIPBOARD_IMAGE_BYTES, formatBytes, formatMessageTime, formatMessageDate, messagePreviewText,
-  type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type DirectConversation,
+  type ApiMessage, type Attachment, type AttachmentUploadResult, type AuthUser, type ConversationSummary, type DirectConversation,
   type InboxNotification, type Message, type MessageActionEvent, type MessageCreatedEvent,
-  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type Receipt, type OutboxEntry,
+  type Peer, type PendingClipboardImage, type PresenceSnapshot, type PresenceUpdatedEvent, type Reaction, type OutboxEntry,
 } from './features/chat/types';
 import './components/call/CallPanel.css';
 
+type PresenceTone = 'online' | 'do-not-disturb' | 'playing' | 'offline';
+function presenceTone(status: string | undefined): PresenceTone { return status === 'dnd' ? 'do-not-disturb' : status === 'playing' ? 'playing' : status === 'online' ? 'online' : 'offline'; }
+function presenceLabel(tone: PresenceTone): string { return tone === 'do-not-disturb' ? t('peer.dnd') : tone === 'playing' ? t('peer.playing') : tone === 'online' ? t('peer.online') : t('peer.offline'); }
+function presencePipClass(tone: PresenceTone): string { return tone === 'online' ? 'presence-pip' : tone === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : tone === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline'; }
+function isUndecryptablePlaceholder(text: string): boolean {
+  return text === '🔐 Не удалось расшифровать сообщение' || text === '🔒 Не удалось расшифровать сообщение';
+}
+function conversationPreviewText(message: ApiMessage | null | undefined): string {
+  if (!message) return '';
+  if (message.deletedAt) return t('chat.deleted');
+  const content = message.content.trim();
+  if (content.startsWith('📎 ')) return t('inbox.attachSent');
+  return content.length > 120 ? content.slice(0, 120) + '…' : content;
+}
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
 const STICKER_CATALOG = ['👍', '❤️', '😂', '🎉', '🔥', '👀', '😮', '🥳'];
 type StickerOverlayItem = { id: string; emoji: string; x: number; y: number; size: number };
@@ -143,7 +159,10 @@ export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [peer, setPeer] = useState<Peer | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  // Inbox list: every direct conversation of the account (null until loaded).
+  const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [messagesLoading, setMessagesLoading] = useState(false);
+  const [needsFriend, setNeedsFriend] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(false);
   const [messagesError, setMessagesError] = useState('');
@@ -208,7 +227,8 @@ export default function App() {
   const [updateCheck, setUpdateCheck] = useState<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string } | null>(null);
   const [updateError, setUpdateError] = useState('');
   const [updateLoading, setUpdateLoading] = useState(false);
-  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications'>('chat');
+  const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications' | 'community'>('chat');
+  const [windowFocused, setWindowFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
   const [friendsQuery, setFriendsQuery] = useState('');
   const [friendsResults, setFriendsResults] = useState<FriendUser[]>([]);
@@ -216,6 +236,8 @@ export default function App() {
   const [friendsLoading, setFriendsLoading] = useState(false);
   const [updateDownloading, setUpdateDownloading] = useState(false);
   const [updateDownloadPath, setUpdateDownloadPath] = useState('');
+  const [historyTransferOpen, setHistoryTransferOpen] = useState(false);
+  const [conversationVersion, setConversationVersion] = useState(0);
   const [updateDownloadError, setUpdateDownloadError] = useState('');
   useEffect(() => {
     if (!authUser?.id) return;
@@ -277,6 +299,11 @@ export default function App() {
   const [showLastSeenDraft, setShowLastSeenDraft] = useState(true);
   const [ownAvatarUrl, setOwnAvatarUrl] = useState<string | null>(null);
   const [peerAvatarUrl, setPeerAvatarUrl] = useState<string | null>(null);
+  // Avatars for every peer shown in the inbox and the Friends view (the
+  // single peerAvatarUrl above only covered the open chat).
+  const [avatars, setAvatars] = useState<Record<string, string | null>>({});
+  const avatarsRef = useRef<Record<string, string | null>>({});
+  const avatarPendingRef = useRef<Set<string>>(new Set());
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [ownBannerUrl, setOwnBannerUrl] = useState<string | null>(null);
   const [peerBannerUrl, setPeerBannerUrl] = useState<string | null>(null);
@@ -286,6 +313,29 @@ export default function App() {
   useEffect(() => { setProfileDraft(authUser?.displayName ?? ''); setProfileBioDraft(authUser?.bio ?? ''); setShowBioDraft(authUser?.showBio ?? true); setShowAvatarDraft(authUser?.showAvatar ?? true); setShowBannerDraft(authUser?.showBanner ?? true); setShowLastSeenDraft(authUser?.showLastSeen ?? true); setProfileError(''); }, [authUser?.displayName, authUser?.bio, authUser?.showBio, authUser?.showAvatar, authUser?.showBanner, authUser?.showLastSeen]);
   useEffect(() => { if (!authUser?.id) { setOwnAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: authUser.id }).then((url) => { if (active) setOwnAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
   useEffect(() => { if (!peer?.id) { setPeerAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: peer.id }).then((url) => { if (active) setPeerAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
+  // Load avatars for every peer visible in the inbox and the Friends view
+  // once per session and keep them in a map, so switching chats no longer
+  // drops the picture of the peer that was just opened.
+  useEffect(() => {
+    const ids: string[] = [];
+    if (peer?.id) ids.push(peer.id);
+    for (const item of conversations ?? []) ids.push(item.peer.id);
+    if (friendsOverview) {
+      for (const list of [friendsOverview.friends, friendsOverview.incoming, friendsOverview.outgoing, friendsOverview.blocked]) {
+        for (const user of list) ids.push(user.id);
+      }
+    }
+    for (const user of friendsResults) ids.push(user.id);
+    for (const id of ids) {
+      if (!id || id in avatarsRef.current || avatarPendingRef.current.has(id)) continue;
+      avatarPendingRef.current.add(id);
+      void invoke<string | null>('profile_avatar_get', { userId: id }).then((url) => {
+        const value = url ?? null;
+        avatarsRef.current[id] = value;
+        setAvatars((current) => (current[id] === value ? current : { ...current, [id]: value }));
+      }).catch(() => { /* retried when the lists change again */ }).finally(() => { avatarPendingRef.current.delete(id); });
+    }
+  }, [conversations, friendsOverview, friendsResults, peer?.id]);
   useEffect(() => { if (!authUser?.id) { setOwnBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: authUser.id }).then((url) => { if (active) setOwnBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
   useEffect(() => { if (!peer?.id) { setPeerBannerUrl(null); return; } let active = true; void invoke<string | null>('profile_banner_get', { userId: peer.id }).then((url) => { if (active) setPeerBannerUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
   const notificationsOpen = activeView === 'notifications';
@@ -308,6 +358,7 @@ export default function App() {
   const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
   const featureViewOpen = activeView !== 'chat' && voiceCall.call.status === 'idle';
   const androidSurface = voiceCall.call.status !== 'idle' ? 'chat' : activeView !== 'chat' ? activeView : androidScreen;
+  const dialogIsActive = Boolean(conversationId && windowFocused && activeView === 'chat' && (!isAndroidRuntime || androidScreen === 'chat') && (voiceCall.call.status === 'idle' || callChatOpen));
   const inboxDrawerOpen = inboxSheetModal && inboxOpen;
   const detailsDrawerOpen = detailsModal && infoOpen && !callChatVisible && !featureViewOpen;
   // Modal sheet behavior only applies while the panel is an overlay; on wide
@@ -357,8 +408,14 @@ export default function App() {
     return () => observer.disconnect();
   }, [compactComposer, locale, conversationId, detailsModal, activeView]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+  const scrollContextRef = useRef('');
+  const scrollCountRef = useRef(0);
+  const callChatScrollRef = useRef<HTMLDivElement>(null);
   const messageIdsRef = useRef<Set<string>>(new Set());
   const readReportedRef = useRef<Set<string>>(new Set());
+  const conversationIdRef = useRef<string | null>(null);
+  useEffect(() => { conversationIdRef.current = conversationId; }, [conversationId]);
   const pendingSendRef = useRef<{ key: string; clientId: string } | null>(null);
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
   const outboxRef = useRef<OutboxEntry[]>([]);
@@ -370,6 +427,8 @@ export default function App() {
   const reconcileActionsRef = useRef<() => void>(() => {});
   const loadOlderHistoryRef = useRef<() => void>(() => {});
   const loadFriendsRef = useRef<() => Promise<void>>(async () => {});
+  const conversationsRef = useRef<ConversationSummary[] | null>(null);
+  const loadConversationsRef = useRef<() => Promise<void>>(async () => {});
   const [activeStickers, setActiveStickers] = useState<StickerOverlayItem[]>([]);
   const [remotePhase, setRemotePhase] = useState<RemotePhase>('idle');
   const [remoteGranted, setRemoteGranted] = useState<RemotePermissions | null>(null);
@@ -389,8 +448,11 @@ export default function App() {
   const uiSoundPreferencesRef = useRef(uiSoundPreferences);
   const callChatOpenRef = useRef(callChatOpen);
   const callStatusRef = useRef(voiceCall.call.status);
+  const activeViewRef = useRef(activeView);
+  const androidScreenRef = useRef(androidScreen);
 
   useEffect(() => { peerRef.current = peer; }, [peer]);
+  useEffect(() => { conversationsRef.current = conversations; }, [conversations]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => {
     setMessages((current) => current.map((item) => ({ ...item, time: formatMessageTime(item.createdAt) })));
@@ -571,6 +633,34 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [authUser?.id, outbox.length]);
   useEffect(() => { callChatOpenRef.current = callChatOpen; }, [callChatOpen]);
+  useEffect(() => { activeViewRef.current = activeView; }, [activeView]);
+  useEffect(() => { androidScreenRef.current = androidScreen; }, [androidScreen]);
+  useEffect(() => {
+    const syncFocus = () => setWindowFocused(document.visibilityState === 'visible' && document.hasFocus());
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', syncFocus);
+    document.addEventListener('visibilitychange', syncFocus);
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', syncFocus);
+      document.removeEventListener('visibilitychange', syncFocus);
+    };
+  }, []);
+  useEffect(() => {
+    if (!authUser) return;
+    if (!dialogIsActive || !conversationId) {
+      void invoke('presence_activity', { conversationId: null, active: false }).catch(() => {});
+      return;
+    }
+    const heartbeat = () => { void invoke('presence_activity', { conversationId, active: true }).catch(() => {}); };
+    heartbeat();
+    const timer = window.setInterval(heartbeat, 30_000);
+    return () => {
+      window.clearInterval(timer);
+      void invoke('presence_activity', { conversationId: null, active: false }).catch(() => {});
+    };
+  }, [authUser?.id, conversationId, dialogIsActive]);
+  useEffect(() => { if (callChatOpen && voiceCall.call.status !== 'idle') setCallChatUnread(0); }, [callChatOpen, voiceCall.call.status]);
   useEffect(() => {
     callStatusRef.current = voiceCall.call.status;
     if (voiceCall.call.status === 'idle') { setCallChatOpen(false); setCallChatUnread(0); }
@@ -629,6 +719,8 @@ export default function App() {
       setMessages([]);
       setPeer(null);
       setConversationId(null);
+      setConversations(null);
+      conversationsRef.current = null;
       messageIdsRef.current.clear();
       readReportedRef.current.clear();
       return;
@@ -636,43 +728,45 @@ export default function App() {
     let active = true;
     setMessagesLoading(true);
     setMessagesError('');
+    void loadConversationsRef.current();
     invoke<DirectConversation>('messages_direct')
       .then(async (conversation) => {
         if (!active) return;
         setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
         setConversationId(conversation.conversationId);
+        setNeedsFriend(false);
         const mapped = conversation.messages.map((item) => ({
           id: item.id,
           text: item.content,
           time: formatMessageTime(item.createdAt),
           mine: item.senderId === authUser.id,
-          createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+          createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: item.reactions ?? [], receipts: item.receipts ?? [],
         }));
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
         setHasMoreHistory(conversation.messages.length >= 50);
         void invoke('local_history_save', { cache: conversation }).catch(() => {});
         setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
-        void Promise.all(mapped.map(async (message) => {
-          try {
-            const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
-            const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
-            setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
-          } catch { /* Older servers may not expose message actions yet. */ }
-        }));
         const focused = document.visibilityState === 'visible' && document.hasFocus();
-        void Promise.all(mapped.filter((message) => !message.mine).map(async (message) => {
-          try {
-            await invoke('messages_mark_delivered', { messageId: message.id });
-            if (focused) { await invoke('messages_mark_read', { messageId: message.id }); readReportedRef.current.add(message.id); }
-          } catch { /* Receipt updates retry on focus or history refresh. */ }
-        }));
+        const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
+        if (incomingIds.length) {
+          void invoke('messages_mark_delivered_batch', { messageIds: incomingIds }).then(() => {
+            if (!focused) return undefined;
+            return invoke('messages_mark_read_batch', { messageIds: incomingIds }).then(() => { incomingIds.forEach((id) => readReportedRef.current.add(id)); });
+          }).catch(() => { /* Receipt updates retry on focus or history refresh. */ });
+        }
         setAttachmentsByMessage({});
         setAttachmentPreviews({});
         await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       })
       .catch(async (error) => {
         if (!active) return;
+        // Friends-only DM policy: no accepted friend means there is no conversation yet.
+        if (String(error).includes('Сервер отклонил запрос')) {
+          setMessages([]); setPeer(null); setConversationId(null); messageIdsRef.current.clear();
+          setMessagesError(''); setNeedsFriend(true); setAttachmentsByMessage({}); setAttachmentPreviews({});
+          return;
+        }
         // Server is unreachable: fall back to the last locally cached copy of
         // this conversation (attachments/receipts will refresh after reconnect).
         try {
@@ -685,7 +779,7 @@ export default function App() {
             id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
             mine: item.senderId === authUser.id, createdAt: item.createdAt,
             editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
-            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+            replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: item.reactions ?? [], receipts: item.receipts ?? [],
           }));
           messageIdsRef.current = new Set(mapped.map((item) => item.id));
           setMessages(mapped);
@@ -695,7 +789,7 @@ export default function App() {
       })
       .finally(() => { if (active) setMessagesLoading(false); });
     return () => { active = false; };
-  }, [authUser?.id]);
+  }, [authUser?.id, conversationVersion]);
 
   useEffect(() => {
     if (!authUser) {
@@ -713,8 +807,12 @@ export default function App() {
     let unlistenFriends: (() => void) | undefined;
 
     const refreshHistory = async () => {
+      // Read the live conversation id: this callback is registered once when
+      // the socket connects, when React state may still hold the initial null.
+      const historyConversationId = conversationIdRef.current;
+      if (!historyConversationId) return;
       try {
-        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId });
+        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId: historyConversationId });
         if (!active) return;
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
@@ -724,15 +822,17 @@ export default function App() {
           for (const item of history) {
             const previous = byId.get(item.id);
             const incomingIsUndecryptable =
-              item.content === '🔐 Не удалось расшифровать сообщение' ||
+              isUndecryptablePlaceholder(item.content) ||
               item.content.startsWith('OCE2E1:') ||
-              item.content.startsWith('OCMDE1:');
+              item.content.startsWith('OCMDE1:') ||
+              item.content.startsWith('OCMDE2:');
 
             const previousHasPlaintext = !!previous &&
               previous.text.length > 0 &&
-              previous.text !== '🔐 Не удалось расшифровать сообщение' &&
+              !isUndecryptablePlaceholder(previous.text) &&
               !previous.text.startsWith('OCE2E1:') &&
-              !previous.text.startsWith('OCMDE1:');
+              !previous.text.startsWith('OCMDE1:') &&
+              !previous.text.startsWith('OCMDE2:');
 
             const preservePlaintext = previousHasPlaintext &&
               incomingIsUndecryptable &&
@@ -750,8 +850,8 @@ export default function App() {
               replyToMessageId: item.replyToMessageId,
               replyToAuthor: item.replyToAuthor,
               replyToContent: item.replyToContent,
-              reactions: previous?.reactions ?? [],
-              receipts: previous?.receipts ?? [],
+              reactions: item.reactions ?? previous?.reactions ?? [],
+              receipts: item.receipts ?? previous?.receipts ?? [],
             });
           }
 
@@ -775,18 +875,11 @@ export default function App() {
         id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
         mine: item.senderId === authUser.id, createdAt: item.createdAt,
         editedAt: item.editedAt, deletedAt: item.deletedAt, replyToMessageId: item.replyToMessageId,
-        replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: [], receipts: [],
+        replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: item.reactions ?? [], receipts: item.receipts ?? [],
       }));
       mapped.forEach((item) => messageIdsRef.current.add(item.id));
       if (mapped.length) setMessages((current) => [...mapped, ...current].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
       setHasMoreHistory(older.length >= 50);
-      void Promise.all(mapped.map(async (message) => {
-        try {
-          const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
-          const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
-          setMessages((current) => current.map((item) => item.id === message.id ? { ...item, reactions, receipts } : item));
-        } catch { /* Older servers may not expose message actions yet. */ }
-      }));
     } catch (error) {
       setMessagesError(String(error));
     } finally {
@@ -800,7 +893,7 @@ export default function App() {
       try {
         const snapshot = await invoke<PresenceSnapshot[]>('presence_list');
         if (!active) return;
-        for (const item of snapshot) presenceSnapshotRef.current[item.userId] = item;
+        for (const item of snapshot) { presenceSnapshotRef.current[item.userId] = item; applyPresenceToLists(item.userId, item.status, item.lastSeenAt ?? null); }
         const currentPeer = peerRef.current;
         if (currentPeer) {
           const presenceItem = presenceSnapshotRef.current[currentPeer.id];
@@ -815,7 +908,16 @@ export default function App() {
       unlistenMessage = await listen<MessageCreatedEvent>('message-created', (event) => {
         const payload = event.payload;
         if (!active) return;
+        const belongsToCurrent = !payload.conversationId || payload.conversationId === conversationIdRef.current;
+        // Keep the inbox preview and ordering in sync for every conversation,
+        // including the ones that are not open right now.
+        if (payload.message?.id && payload.conversationId) {
+          const known = !!conversationsRef.current?.some((item) => item.conversationId === payload.conversationId);
+          if (known) setConversations((current) => current ? current.map((item) => item.conversationId === payload.conversationId ? { ...item, lastMessage: payload.message, updatedAt: payload.message.createdAt } : item) : current);
+          else if (payload.event === 'message.created') void loadConversationsRef.current();
+        }
         if (payload.event === 'message.updated' || payload.event === 'message.deleted') {
+          if (!belongsToCurrent) return;
           setMessages((current) => current.map((item) => item.id === payload.message.id ? { ...item, text: payload.message.content, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent } : item));
           if (payload.event === 'message.deleted') setAttachmentsByMessage((current) => { const next = { ...current }; delete next[payload.message.id]; return next; });
           return;
@@ -823,35 +925,46 @@ export default function App() {
         if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id)) return;
 
         messageIdsRef.current.add(payload.message.id);
-        if (payload.message.senderId !== authUser.id && callStatusRef.current !== 'idle' && !callChatOpenRef.current) {
+        const currentPeer = peerRef.current;
+        const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
+        const chatSurfaceActive = activeViewRef.current === 'chat' && (!isAndroidRuntime || androidScreenRef.current === 'chat');
+        const callForCurrent = belongsToCurrent && callStatusRef.current !== 'idle';
+        const callChatClosed = callForCurrent && !callChatOpenRef.current;
+        const activeDialog = belongsToCurrent && focusedNow && chatSurfaceActive && (!callForCurrent || callChatOpenRef.current);
+        const serverSuppressed = payload.notify === false;
+        const shouldNotify = payload.message.senderId !== authUser.id
+          && !serverSuppressed && !activeDialog && !callChatClosed
+          && notificationPrefsRef.current.notifyMessages
+          && notificationPrefsRef.current.presence !== 'busy';
+        if (belongsToCurrent && payload.message.senderId !== authUser.id && callChatClosed) {
           setCallChatUnread((count) => Math.min(999, count + 1));
         }
-        if (payload.message.senderId !== authUser.id && notificationPrefsRef.current.notifyMessages && notificationPrefsRef.current.presence !== 'busy') {
-          const currentPeer = peerRef.current;
-          const senderName = currentPeer?.displayName || currentPeer?.username || t('toast.newMessage');
+        if (shouldNotify) {
+          const senderName = belongsToCurrent ? (currentPeer?.displayName || currentPeer?.username || t('toast.newMessage')) : t('toast.newMessage');
           const preview = payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : payload.message.content;
           setNotifications((current) => [{
             id: payload.message.id,
-            conversationId: payload.conversationId,
+            conversationId: payload.conversationId || conversationIdRef.current || '',
             senderName,
             preview: preview.slice(0, 120),
             createdAt: payload.message.createdAt,
             read: false,
           }, ...current].slice(0, 30));
-          announce(t('inbox.newMessage', { name: currentPeer?.displayName || currentPeer?.username || t('toast.newMessage') }));
+          announce(t('inbox.newMessage', { name: senderName }));
         }
+        if (!belongsToCurrent) return;
         setMessages((current) => [...current, {
           id: payload.message.id,
           text: payload.message.content,
           time: formatMessageTime(payload.message.createdAt),
           mine: payload.message.senderId === authUser.id,
-          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: [], receipts: [],
+          createdAt: payload.message.createdAt, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId, replyToAuthor: payload.message.replyToAuthor, replyToContent: payload.message.replyToContent, reactions: payload.message.reactions ?? [], receipts: payload.message.receipts ?? [],
         }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
         if (payload.message.senderId !== authUser.id) {
-          playSound(document.visibilityState === 'visible' && document.hasFocus() ? 'messageIncoming' : 'notification');
-          void invoke('messages_mark_delivered', { messageId: payload.message.id }).then(() => {
-            if (document.visibilityState === 'visible' && document.hasFocus()) {
-              return invoke('messages_mark_read', { messageId: payload.message.id }).then(() => { readReportedRef.current.add(payload.message.id); });
+          if (!serverSuppressed && !activeDialog && !callChatClosed) playSound(focusedNow ? 'messageIncoming' : 'notification');
+          void invoke('messages_mark_delivered_batch', { messageIds: [payload.message.id] }).then(() => {
+            if (activeDialog) {
+              return invoke('messages_mark_read_batch', { messageIds: [payload.message.id] }).then(() => { readReportedRef.current.add(payload.message.id); });
             }
             return undefined;
           }).catch(() => {});
@@ -874,6 +987,10 @@ export default function App() {
           setMessages((current) => current.map((item) => item.id === action.messageId
             ? { ...item, receipts: [...item.receipts.filter((receipt) => receipt.recipientId !== action.recipientId), { recipientId: action.recipientId!, deliveredAt: action.deliveredAt, readAt: action.readAt }] }
             : item));
+          if (action.recipientId === authUser.id && action.readAt && action.conversationId) {
+            setNotifications((current) => current.filter((item) => item.conversationId !== action.conversationId));
+            (window as unknown as { OpenCordPush?: { clearConversationNotifications?: (id: string) => void } }).OpenCordPush?.clearConversationNotifications?.(action.conversationId);
+          }
         }
       });
 
@@ -881,6 +998,7 @@ export default function App() {
         const currentPeer = peerRef.current;
         if (!active) return;
         presenceSnapshotRef.current[event.payload.userId] = { userId: event.payload.userId, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null };
+        applyPresenceToLists(event.payload.userId, event.payload.status, event.payload.lastSeenAt ?? null);
         if (!currentPeer || event.payload.userId !== currentPeer.id) return;
         setPeer((current) => current ? { ...current, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null } : current);
       });
@@ -888,6 +1006,7 @@ export default function App() {
       unlistenFriends = await listen<{ kind: string; fromUserId: string }>('friends-changed', (event) => {
         if (!active) return;
         void loadFriendsRef.current();
+        void loadConversationsRef.current();
         if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) announce(t('friends.incomingToast'));
       });
 
@@ -895,7 +1014,7 @@ export default function App() {
         if (!active) return;
         const connected = event.payload === 'connected';
         setWsConnected(connected);
-        if (connected) { void refreshHistory(); void refreshPresence(); reconcileActionsRef.current(); }
+        if (connected) { void refreshHistory(); void refreshPresence(); void loadConversationsRef.current(); reconcileActionsRef.current(); }
       });
 
       if (active) {
@@ -921,8 +1040,16 @@ export default function App() {
   }, [authUser?.id]);
 
   useEffect(() => {
-    if (messages.length) scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
-  }, [messages.length, callChatOpen]);
+    if (messagesLoading || !messages.length || callChatOpen) return;
+    const contextKey = String(conversationId) + '|' + (peer?.id ?? '');
+    const contextChanged = scrollContextRef.current !== contextKey;
+    const grew = messages.length !== scrollCountRef.current;
+    scrollContextRef.current = contextKey;
+    scrollCountRef.current = messages.length;
+    if (!contextChanged && grew && !nearBottomRef.current) return;
+    const frame = window.requestAnimationFrame(() => { scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'auto' }); });
+    return () => window.cancelAnimationFrame(frame);
+  }, [messagesLoading, messages.length, conversationId, peer?.id, callChatOpen]);
 
   useEffect(() => {
     if (messagesError.includes('Сессия истекла')) setAuthUser(null);
@@ -934,11 +1061,10 @@ export default function App() {
     if (!authUser) return;
     const flushRead = () => {
       if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
-      for (const message of messages) {
-        if (message.mine || message.deletedAt || readReportedRef.current.has(message.id)) continue;
-        readReportedRef.current.add(message.id);
-        void invoke('messages_mark_read', { messageId: message.id }).catch(() => { readReportedRef.current.delete(message.id); });
-      }
+      const unreadIds = messages.filter((message) => !message.mine && !message.deletedAt && !readReportedRef.current.has(message.id)).map((message) => message.id);
+      if (!unreadIds.length) return;
+      unreadIds.forEach((id) => readReportedRef.current.add(id));
+      void invoke('messages_mark_read_batch', { messageIds: unreadIds }).catch(() => { unreadIds.forEach((id) => readReportedRef.current.delete(id)); });
     };
     window.addEventListener('focus', flushRead);
     document.addEventListener('visibilitychange', flushRead);
@@ -1021,7 +1147,7 @@ export default function App() {
           setMessages((current) => {
             const withoutPending = current.filter((item) => item.id !== entry.clientId);
             if (withoutPending.some((item) => item.id === sent.id)) return withoutPending;
-            return [...withoutPending, { id: sent.id, text: sent.content, time: formatMessageTime(sent.createdAt), mine: true, createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor, replyToContent: sent.replyToContent, reactions: [], receipts: [] }].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+            return [...withoutPending, { id: sent.id, text: sent.content, time: formatMessageTime(sent.createdAt), mine: true, createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor ?? entry.replyToAuthor ?? null, replyToContent: sent.replyToContent ?? entry.replyToContent ?? null, reactions: sent.reactions ?? [], receipts: sent.receipts ?? [] }].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
           });
           const remaining = outboxRef.current.filter((item) => item.clientId !== entry.clientId);
           outboxRef.current = remaining;
@@ -1035,14 +1161,7 @@ export default function App() {
   };
   flushOutboxRef.current = () => { void flushOutbox(); };
   const reconcileMessageActions = async () => {
-    const current = messagesRef.current.filter((message) => !message.pending && !message.deletedAt);
-    await Promise.all(current.map(async (message) => {
-      try {
-        const reactions = await invoke<Reaction[]>('messages_reactions', { messageId: message.id });
-        const receipts = message.mine ? await invoke<Receipt[]>('messages_receipts', { messageId: message.id }) : [];
-        setMessages((list) => list.map((item) => item.id === message.id ? { ...item, reactions, receipts: message.mine ? receipts : item.receipts } : item));
-      } catch { /* Older servers or transient errors: keep the current projection. */ }
-    }));
+    // Message actions (reactions/receipts) arrive embedded in messages_direct / messages_history.
   };
   reconcileActionsRef.current = () => { void reconcileMessageActions(); };
   const notifyRemoteThrottled = (key: 'remote.dropFeedback' | 'call.err.shareEnded' | 'call.err.remoteExpired' | 'call.err.remoteSignature' | 'call.err.signalRateLimited') => {
@@ -1157,6 +1276,27 @@ export default function App() {
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
+  // Presence events arrive for every user; patch the visible lists in place so
+  // the friends tab and the inbox never keep a stale status.
+  const applyPresenceToLists = (userId: string, status: string, lastSeenAt: string | null) => {
+    const patchFriend = (user: FriendUser): FriendUser => user.id === userId ? { ...user, status } : user;
+    setFriendsOverview((current) => current ? { ...current, friends: current.friends.map(patchFriend), incoming: current.incoming.map(patchFriend), outgoing: current.outgoing.map(patchFriend), blocked: current.blocked.map(patchFriend) } : current);
+    setFriendsResults((current) => current.map(patchFriend));
+    setConversations((current) => current ? current.map((item) => item.peer.id === userId ? { ...item, peer: { ...item.peer, status, lastSeenAt } } : item) : current);
+  };
+  const loadConversations = async () => {
+    try {
+      const list = await invoke<ConversationSummary[]>('conversations_list');
+      if (!Array.isArray(list)) return;
+      setConversations(list.map((item) => ({
+        ...item,
+        peer: { ...item.peer, status: presenceSnapshotRef.current[item.peer.id]?.status ?? item.peer.status, lastSeenAt: presenceSnapshotRef.current[item.peer.id]?.lastSeenAt ?? item.peer.lastSeenAt ?? null },
+      })));
+    } catch {
+      // Older backend or offline mode: keep the current conversation card as a fallback.
+    }
+  };
+  loadConversationsRef.current = loadConversations;
   const openFriends = async () => {
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
     setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
@@ -1169,8 +1309,45 @@ export default function App() {
     catch (error) { setFriendsError(localizeError(String(error))); }
     finally { setFriendsLoading(false); }
   };
+  const openFriendChat = async (userId: string) => {
+    setFriendsError('');
+    try {
+      const conversation = await invoke<DirectConversation>('messages_direct', { userId });
+      const mapped = conversation.messages.map((item) => ({
+        id: item.id, text: item.content, time: formatMessageTime(item.createdAt), mine: item.senderId === authUser!.id,
+        createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt,
+        replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
+        reactions: item.reactions ?? [], receipts: item.receipts ?? [],
+      }));
+      setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
+      setConversationId(conversation.conversationId);
+      messageIdsRef.current = new Set(mapped.map((item) => item.id));
+      readReportedRef.current.clear();
+      setMessages(mapped);
+      setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
+      setHasMoreHistory(conversation.messages.length >= 50);
+      setMessagesError('');
+      setNeedsFriend(false);
+      setActiveView('chat');
+      setAndroidScreen('chat');
+      setInboxOpen(false);
+      setAttachmentsByMessage({});
+      setAttachmentPreviews({});
+      void invoke('local_history_save', { cache: conversation }).catch(() => {});
+      const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
+      const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
+      if (incomingIds.length) {
+        void invoke('messages_mark_delivered_batch', { messageIds: incomingIds }).then(() => focusedNow
+          ? invoke('messages_mark_read_batch', { messageIds: incomingIds }).then(() => { incomingIds.forEach((id) => readReportedRef.current.add(id)); })
+          : undefined).catch(() => {});
+      }
+      await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
+      void loadConversationsRef.current();
+    } catch (error) { setFriendsError(localizeError(String(error))); }
+  };
   const friendAction = async (command: string, userId: string) => {
     setFriendsError('');
+    if (command === 'open_direct') { void openFriendChat(userId); return; }
     try { await invoke(command, { userId }); await loadFriends(); if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
@@ -1213,7 +1390,7 @@ export default function App() {
         text: sent.content,
         time: formatMessageTime(sent.createdAt),
         mine: true,
-        createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: replyTarget ? (replyTarget.mine ? authUser.displayName : peerName) : null, replyToContent: replyTarget ? messagePreview(replyTarget) : null, reactions: [], receipts: [],
+        createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor ?? (replyTarget ? (replyTarget.mine ? authUser.displayName : peerName) : null), replyToContent: sent.replyToContent ?? (replyTarget ? messagePreview(replyTarget) : null), reactions: sent.reactions ?? [], receipts: sent.receipts ?? [],
       }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
       setDraft('');
       setReplyTarget(null);
@@ -1491,14 +1668,43 @@ export default function App() {
   const peerStatusLabel = peerStatus === 'do-not-disturb' ? t('peer.dnd') : peerStatus === 'playing' ? t('peer.playing') : peerStatus === 'online' ? t('peer.online') : t('peer.offline');
   const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
   const peerLastSeenLabel = peerStatus === 'online' ? '' : peer?.lastSeenAt ? new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(peer.lastSeenAt)) : '';
-  const lastMessage = messages[messages.length - 1];
-  const filtered = peerName.toLowerCase().includes(query.toLowerCase());
+  // Inbox rows: server-side conversation summaries merged with the live
+  // messages of the open chat. When the list endpoint is unavailable the
+  // current conversation is still shown so the sidebar never goes blank.
+  const avatarFor = (userId?: string | null): string | undefined => {
+    if (!userId) return undefined;
+    const cached = avatars[userId];
+    if (cached) return cached;
+    if (peer && userId === peer.id && peerAvatarUrl) return peerAvatarUrl;
+    if (authUser && userId === authUser.id && ownAvatarUrl) return ownAvatarUrl;
+    return undefined;
+  };
+  const inboxList = (() => {
+    const activeLast: Message | undefined = messages[messages.length - 1];
+    const rows = (conversations ?? []).map((item) => {
+      const isActive = item.conversationId === conversationId;
+      const preview = isActive && activeLast ? (activeLast.deletedAt ? t('chat.deleted') : activeLast.text) : conversationPreviewText(item.lastMessage);
+      const stamp = isActive && activeLast ? activeLast.createdAt : (item.lastMessage?.createdAt ?? item.updatedAt ?? '');
+      return { key: item.conversationId, peerId: item.peer.id, peer: item.peer, preview, stamp, time: stamp ? formatMessageTime(stamp) : '', isActive };
+    });
+    if (peer && !rows.some((row) => row.peerId === peer.id)) {
+      rows.unshift({
+        key: conversationId ?? 'current', peerId: peer.id, peer,
+        preview: activeLast ? (activeLast.deletedAt ? t('chat.deleted') : activeLast.text) : '',
+        stamp: activeLast?.createdAt ?? '', time: activeLast?.time ?? '', isActive: true,
+      });
+    }
+    const needle = query.trim().toLowerCase();
+    return rows
+      .filter((row) => !needle || (row.peer.displayName || '').toLowerCase().includes(needle) || (row.peer.username || '').toLowerCase().includes(needle))
+      .sort((a, b) => b.stamp.localeCompare(a.stamp));
+  })();
 
   const renderChatComposer = () => <div className="composer-zone">
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
       <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
-      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} В· {clipboardImage.mimeType}</span></div>
+      <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>
       <div className="composer-clipboard-preview-actions">
         <button type="button" className="is-send" title={t('composer.sendImage')} aria-label={t('composer.sendImage')} disabled={!conversationId || sendingClipboardImage || uploading} onClick={() => void sendClipboardImage()}>{sendingClipboardImage ? <LoaderCircle size={15} className="attachment-spinner" /> : <Send size={15} />}</button>
         <button type="button" title={t('composer.removeImage')} aria-label={t('composer.removeImageTitle')} disabled={sendingClipboardImage} onClick={clearClipboardImage}><X size={15} /></button>
@@ -1540,7 +1746,7 @@ export default function App() {
             <div className="account-banner" style={ownBannerUrl ? { backgroundImage: `url(${ownBannerUrl})` } : undefined} />
             <div className="account-identity">
               <Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} size="xl" />
-              <div><strong>{authUser.displayName}</strong><small>@{authUser.username}</small></div>
+              <div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><small>@{authUser.username}</small></div>
               <div className="account-media-actions">
                 <button type="button" className="oc-btn" disabled={avatarUploading} onClick={() => void uploadAvatar()}>{avatarUploading ? t('common.loading') : t('profile.changeAvatar')}</button>
                 <button type="button" className="oc-btn" disabled={bannerUploading} onClick={() => void uploadBanner()}>{bannerUploading ? t('common.loading') : t('profile.changeBanner')}</button>
@@ -1578,6 +1784,11 @@ export default function App() {
                   <span><strong>{t('audit.title')}</strong><small>{t('account.auditHint')}</small></span>
                   <ChevronRight size={16} />
                 </button>
+                <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); setHistoryTransferOpen(true); }}>
+                  <span className="account-link-icon"><Smartphone size={17} /></span>
+                  <span><strong>{t('transfer.open')}</strong><small>{t('transfer.openHint')}</small></span>
+                  <ChevronRight size={16} />
+                </button>
                 <button type="button" className="account-link" onClick={() => { setPreferencesOpen(false); openNotifications(); }}>
                   <span className="account-link-icon"><Bell size={17} /></span>
                   <span><strong>{t('presence.notificationSettings')}</strong><small>{t('account.notificationsHint')}</small></span>
@@ -1607,6 +1818,7 @@ export default function App() {
     {auditOpen && <AuditModal entries={auditEntries} loading={auditLoading} error={auditError} currentUserId={authUser.id} onClose={() => setAuditOpen(false)} />}
     {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
     {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onClose={() => setUpdatesOpen(false)} />}
+      {historyTransferOpen && <HistoryTransferModal onClose={() => setHistoryTransferOpen(false)} onImported={() => setConversationVersion((value) => value + 1)} />}
     {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => void resetE2eeSession()} onClose={() => setSafetyOpen(false)} />}
     <nav ref={androidRailRef} tabIndex={-1} id="oc-primary-rail" className="icon-rail" aria-label={t('nav.main')} aria-hidden={isAndroidRuntime && !androidDrawerOpen ? true : undefined} inert={isAndroidRuntime && !androidDrawerOpen ? true : undefined} onClick={(event) => { if (isAndroidRuntime && (event.target as HTMLElement).closest('button')) setAndroidDrawerOpen(false); }}>
       <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
@@ -1616,6 +1828,7 @@ export default function App() {
       </div>
       <div className="rail-bottom">
         <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
+        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label="Сообщества" title="Сообщества" onClick={() => { setActiveView('community'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false); }}><Radio size={18} /></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
         <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
@@ -1627,7 +1840,7 @@ export default function App() {
           ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><i aria-hidden="true" /><span>{item.label}</span></button>)}
         </div>
         <span className="rail-divider" aria-hidden="true" />
-        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} В· ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
+        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
         <button type="button" className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
       </div>
     </nav>
@@ -1644,12 +1857,23 @@ export default function App() {
         <div className="pc-channel-title"><span aria-hidden="true">#</span><strong>{t('inbox.directMessages')}</strong></div>
       </div>}
       <label className="conversation-search"><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('inbox.search')} aria-label={t('inbox.search')} /></label>
-      <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>01</span></div>
-      {filtered ? <button className="conversation-card conversation-card--active" aria-current="page" onClick={() => { setActiveView('chat'); if (inboxSheetModal) setInboxOpen(false); if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); } }}>
-        <div className="conversation-card-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div>
-        <div className="conversation-card-main"><div className="conversation-card-title"><strong>{peerName}</strong><time>{lastMessage?.time || ""}</time></div><p>{lastMessage?.text || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={peerStatusPip} />{peerStatusLabel}</div></div>
-        
-      </button> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
+      <div className="conversation-list-label"><span>{t('inbox.recent')}</span><span>{String(inboxList.length).padStart(2, '0')}</span></div>
+      {inboxList.length ? <div className="conversation-list">
+        {inboxList.map((item) => {
+          const tone = presenceTone(item.peer.status);
+          const itemName = item.peer.displayName || item.peer.username || t('peer.connecting');
+          const openItem = () => {
+            if (!item.isActive) { void openFriendChat(item.peerId); return; }
+            setActiveView('chat');
+            if (inboxSheetModal) setInboxOpen(false);
+            if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
+          };
+          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}>
+            <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} /></div>
+            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={presencePipClass(tone)} />{presenceLabel(tone)}</div></div>
+          </button>;
+        })}
+      </div> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
       {showNotifyPrompt && <section className="pc-notify-prompt" aria-label={t('onboarding.notifyTitle')}>
         <div className="pc-notify-icon"><Bell size={17} /></div>
         <div className="pc-notify-copy"><strong>{t('onboarding.notifyTitle')}</strong><p>{t('onboarding.notifyBody')}</p></div>
@@ -1659,22 +1883,23 @@ export default function App() {
         </div>
         <Hand size={26} className="pc-notify-hand" aria-hidden="true" />
       </section>}
-      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
+      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
-      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'community' && <div className="oc-feature-host"><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
       {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">В·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">В·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
+          <CallPanel avatarUrl={peerAvatarUrl} isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} stickers={activeStickers} incomingStickersAllowed={incomingStickersAllowed} onIncomingStickersChange={setIncomingStickersAllowed} />
         </div>
         {voiceCall.call.status === 'connected' && <div className="remote-control-bar">
           {remotePhase === 'idle' && !remoteIncoming && <button type="button" className="remote-control-btn" onClick={() => void requestRemoteControl()}>{t('remote.request')}</button>}
@@ -1692,15 +1917,15 @@ export default function App() {
         {voiceCall.call.status === 'connected' && <div className="sticker-palette" role="group" aria-label={t('stickers.palette')}>{STICKER_CATALOG.map((emoji) => <button type="button" key={emoji} className="sticker-palette-btn" aria-label={t('stickers.send', { emoji })} onClick={() => sendSticker(emoji)}>{emoji}</button>)}</div>}
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={scrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div> : <>
-        <div className="stage-scroll" ref={scrollRef} aria-live="polite">
+        <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
-          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
-            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>В·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
@@ -1709,7 +1934,7 @@ export default function App() {
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
                 </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
-                <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} В· {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` В· ${t('chat.previewUnavailable')}` : ''}</small></span>
+                <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
             })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{message.text}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
@@ -1726,7 +1951,7 @@ export default function App() {
       {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
       <div className="context-scroll">
       <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
-      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName}</h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
+      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
       <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>

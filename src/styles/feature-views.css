@@ -536,3 +536,27 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
   .peer-profile-body { padding: 0 15px 16px; }
   .peer-facts { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* V-05: touch rules must follow the base switch rules. */
+@media (pointer: coarse) {
+  .notif-switch { width: 56px; height: 32px; min-width: 56px; min-height: 32px; padding: 3px; box-sizing: border-box; }
+  .notif-switch span { width: 24px; height: 24px; }
+  .notif-switch.is-on span { transform: translateX(24px); }
+}
+
+/* V-01: these rules must follow feature-views.css's base account grid. */
+.account-identity > div:nth-child(2),
+.footer-user > div {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+.account-identity > div:nth-child(2) > small,
+.footer-user > div > span { flex-basis: 100%; }
+.account-identity > div:nth-child(2) > strong { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 48px); }
+.account-identity .oc-dev-badge,
+.footer-user .oc-dev-badge { width: fit-content; margin-left: 0; justify-self: start; align-self: center; flex: 0 0 auto; white-space: nowrap; }

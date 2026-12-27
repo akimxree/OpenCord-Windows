@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowLeft, Ban, Check, LoaderCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { ArrowLeft, Ban, Check, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { Avatar } from '../ui';
+import { DevBadge } from '../ui/DevBadge';
 import { t, useLocale } from '../../localization';
 import type { FriendUser, FriendsOverview } from '../modals/AppModals';
 
@@ -14,6 +15,7 @@ export type FriendsViewProps = {
   onSearch: () => void;
   onAction: (command: string, userId: string) => void;
   onClose: () => void;
+  avatarFor?: (userId: string) => string | undefined;
 };
 
 type FriendsTab = 'all' | 'online' | 'requests' | 'blocked';
@@ -28,18 +30,18 @@ function friendStatus(status: string): FriendStatus {
   return 'offline';
 }
 
-function FriendCard({ user, children }: { user: FriendUser; children: ReactNode }) {
+function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl?: string; children: ReactNode }) {
   return <div className="friend-card">
-    <Avatar name={user.displayName} size="md" status={friendStatus(user.status)} />
+    <Avatar src={avatarUrl} name={user.displayName} size="md" status={friendStatus(user.status)} />
     <div className="friend-card-info">
-      <strong>{user.displayName}</strong>
+      <strong>{user.displayName}</strong><DevBadge username={user.username} />
       <small>@{user.username}</small>
     </div>
     <div className="friend-card-actions">{children}</div>
   </div>;
 }
 
-export function FriendsView({ overview, query, results, error, loading, onQuery, onSearch, onAction, onClose }: FriendsViewProps) {
+export function FriendsView({ overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
   useLocale();
   const [tab, setTab] = useState<FriendsTab>('all');
   const data = overview ?? EMPTY_OVERVIEW;
@@ -55,28 +57,29 @@ export function FriendsView({ overview, query, results, error, loading, onQuery,
 
   const incomingList = (list: FriendUser[]) => <div className="friends-list">{list.length === 0
     ? <p className="friends-empty"><span><Check size={18} /></span>{t('friends.empty')}</p>
-    : list.map((user) => <FriendCard key={user.id} user={user}>
+    : list.map((user) => <FriendCard key={user.id} user={user} avatarUrl={avatarFor?.(user.id)}>
       <button type="button" className="friend-action friend-action--primary" onClick={action('friends_accept', user.id)}><Check size={14} />{t('friends.accept')}</button>
       <button type="button" className="friend-action" onClick={action('friends_decline', user.id)}><X size={14} />{t('friends.decline')}</button>
     </FriendCard>)}</div>;
 
   const outgoingList = (list: FriendUser[]) => <div className="friends-list">{list.length === 0
     ? <p className="friends-empty"><span><Check size={18} /></span>{t('friends.empty')}</p>
-    : list.map((user) => <FriendCard key={user.id} user={user}>
+    : list.map((user) => <FriendCard key={user.id} user={user} avatarUrl={avatarFor?.(user.id)}>
       <button type="button" className="friend-action" onClick={action('friends_cancel', user.id)}><X size={14} />{t('friends.cancel')}</button>
       <button type="button" className="friend-action friend-action--danger" onClick={action('friends_block', user.id)}><Ban size={14} />{t('friends.block')}</button>
     </FriendCard>)}</div>;
 
   const friendsList = (list: FriendUser[]) => <div className="friends-list">{list.length === 0
     ? <p className="friends-empty"><span><Users size={18} /></span>{t('friends.empty')}</p>
-    : list.map((user) => <FriendCard key={user.id} user={user}>
+    : list.map((user) => <FriendCard key={user.id} user={user} avatarUrl={avatarFor?.(user.id)}>
+      <button type="button" className="friend-action friend-action--primary" onClick={action('open_direct', user.id)}><MessageCircle size={14} />{t('friends.message')}</button>
       <button type="button" className="friend-action" onClick={action('friends_remove', user.id)}><UserMinus size={14} />{t('friends.remove')}</button>
       <button type="button" className="friend-action friend-action--danger" onClick={action('friends_block', user.id)}><Ban size={14} />{t('friends.block')}</button>
     </FriendCard>)}</div>;
 
   const blockedList = (list: FriendUser[]) => <div className="friends-list">{list.length === 0
     ? <p className="friends-empty"><span><Ban size={18} /></span>{t('friends.empty')}</p>
-    : list.map((user) => <FriendCard key={user.id} user={user}>
+    : list.map((user) => <FriendCard key={user.id} user={user} avatarUrl={avatarFor?.(user.id)}>
       <button type="button" className="friend-action" onClick={action('friends_unblock', user.id)}><UserCheck size={14} />{t('friends.unblock')}</button>
     </FriendCard>)}</div>;
 
@@ -108,7 +111,7 @@ export function FriendsView({ overview, query, results, error, loading, onQuery,
 
     {results.length > 0 && <section className="friends-group friends-results">
       <div className="friends-group-heading"><h3>{t('friends.searchResults')}</h3><span className="friends-count">{results.length}</span></div>
-      <div className="friends-list">{results.map((user) => <FriendCard key={user.id} user={user}>
+      <div className="friends-list">{results.map((user) => <FriendCard key={user.id} user={user} avatarUrl={avatarFor?.(user.id)}>
         <button type="button" className="friend-action friend-action--primary" onClick={action('friends_request', user.id)}><UserPlus size={14} />{t('friends.add')}</button>
       </FriendCard>)}</div>
     </section>}

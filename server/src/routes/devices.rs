@@ -15,16 +15,25 @@ use super::messages::authenticated_user;
 
 pub const DEVICE_ID_HEADER: &str = "x-opencord-device-id";
 pub const DEVICE_NAME_HEADER: &str = "x-opencord-device-name";
+pub const DEVICE_PLATFORM_HEADER: &str = "x-opencord-device-platform";
 
 pub(crate) fn header_device_key(headers: &HeaderMap) -> Option<Uuid> {
     headers.get(DEVICE_ID_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| Uuid::parse_str(value.trim()).ok())
 }
 
 pub(crate) fn header_device_name(headers: &HeaderMap) -> String {
-    let raw = headers.get(DEVICE_NAME_HEADER).and_then(|value| value.to_str().ok()).unwrap_or("Windows PC");
+    let raw = headers.get(DEVICE_NAME_HEADER).and_then(|value| value.to_str().ok()).unwrap_or("Unknown device");
     let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).take(80).collect();
     let cleaned = cleaned.trim();
-    if cleaned.is_empty() { "Windows PC".to_string() } else { cleaned.to_string() }
+    if cleaned.is_empty() { "Unknown device".to_string() } else { cleaned.to_string() }
+}
+
+pub(crate) fn header_device_platform(headers: &HeaderMap) -> String {
+    match headers.get(DEVICE_PLATFORM_HEADER).and_then(|value| value.to_str().ok()).map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+        Some("android") => "android".to_string(),
+        Some("windows") => "windows".to_string(),
+        _ => "unknown".to_string(),
+    }
 }
 
 /// A device public key is a raw 32-byte Ed25519 public key, base64-encoded.
@@ -39,13 +48,14 @@ pub(crate) fn header_device_public_key(headers: &HeaderMap) -> Option<String> {
 pub(crate) async fn upsert_current_device(state: &AppState, user_id: Uuid, headers: &HeaderMap) -> Result<Option<Uuid>, sqlx::Error> {
     let Some(key) = header_device_key(headers) else { return Ok(None); };
     let name = header_device_name(headers);
+    let platform = header_device_platform(headers);
     let public_key = header_device_public_key(headers);
     sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO devices (id, user_id, device_key, name, public_key, public_key_updated_at) VALUES ($1,$2,$3,$4,$5,CASE WHEN $5 IS NULL THEN NULL ELSE now() END) \
-         ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, last_seen_at=now(), revoked_at=NULL, \
+        "INSERT INTO devices (id, user_id, device_key, name, platform, public_key, public_key_updated_at) VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 IS NULL THEN NULL ELSE now() END) \
+         ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, platform=EXCLUDED.platform, last_seen_at=now(), revoked_at=NULL, \
          public_key=COALESCE(EXCLUDED.public_key, devices.public_key), \
          public_key_updated_at=CASE WHEN EXCLUDED.public_key IS NOT NULL THEN now() ELSE devices.public_key_updated_at END RETURNING id"
-    ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).bind(public_key).fetch_one(&state.db).await.map(Some)
+    ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).bind(&platform).bind(public_key).fetch_one(&state.db).await.map(Some)
 }
 
 #[derive(Serialize)]
@@ -53,6 +63,7 @@ pub(crate) async fn upsert_current_device(state: &AppState, user_id: Uuid, heade
 pub struct DeviceDto {
     pub id: Uuid,
     pub name: String,
+    pub platform: String,
     pub created_at: DateTime<Utc>,
     pub last_seen_at: DateTime<Utc>,
     pub revoked_at: Option<DateTime<Utc>>,
@@ -64,13 +75,14 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<a
     let user_id = authenticated_user(&state, &headers).await?;
     let current_key = header_device_key(&headers);
     let rows = sqlx::query(
-        "SELECT id, device_key, name, created_at, last_seen_at, revoked_at, public_key FROM devices WHERE user_id=$1 ORDER BY last_seen_at DESC"
+        "SELECT id, device_key, name, platform, created_at, last_seen_at, revoked_at, public_key FROM devices WHERE user_id=$1 ORDER BY last_seen_at DESC"
     ).bind(user_id).fetch_all(&state.db).await.map_err(|e| { tracing::error!(error = %e, "device list failed"); AppError::Internal })?;
     let devices = rows.into_iter().map(|row| {
         let key: Uuid = row.try_get("device_key").map_err(|_| AppError::Internal)?;
         Ok(DeviceDto {
             id: row.try_get("id").map_err(|_| AppError::Internal)?,
             name: row.try_get("name").map_err(|_| AppError::Internal)?,
+            platform: row.try_get("platform").map_err(|_| AppError::Internal)?,
             created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
             last_seen_at: row.try_get("last_seen_at").map_err(|_| AppError::Internal)?,
             revoked_at: row.try_get("revoked_at").map_err(|_| AppError::Internal)?,
@@ -349,7 +361,11 @@ mod tests {
         assert_eq!(header_device_key(&headers), Some(key));
         headers.insert("x-opencord-device-id", HeaderValue::from_static("not-a-uuid"));
         assert!(header_device_key(&headers).is_none());
-        assert_eq!(header_device_name(&HeaderMap::new()), "Windows PC");
+        assert_eq!(header_device_name(&HeaderMap::new()), "Unknown device");
+        assert_eq!(super::header_device_platform(&HeaderMap::new()), "unknown");
+        let mut platform_headers = HeaderMap::new();
+        platform_headers.insert("x-opencord-device-platform", HeaderValue::from_static("android"));
+        assert_eq!(super::header_device_platform(&platform_headers), "android");
         headers.insert("x-opencord-device-name", HeaderValue::from_str(&format!("  Desk {}  ", "x".repeat(100))).unwrap());
         let name = header_device_name(&headers);
         assert!(name.chars().count() <= 80);

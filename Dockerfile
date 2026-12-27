@@ -8,10 +8,10 @@ RUN cargo build --release --locked --bin opencord-server
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /nonexistent --shell /usr/sbin/nologin opencord \
-    && mkdir -p /var/lib/opencord/storage \
+    && mkdir -p /var/lib/opencord/storage/git \
     && chown -R opencord:opencord /var/lib/opencord
 COPY --from=builder /app/server/target/release/opencord-server /usr/local/bin/opencord-server
 USER opencord:opencord

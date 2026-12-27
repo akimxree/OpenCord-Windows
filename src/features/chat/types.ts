@@ -11,6 +11,8 @@ export type ApiMessage = {
   replyToMessageId?: string | null;
   replyToAuthor?: string | null;
   replyToContent?: string | null;
+  reactions?: Reaction[];
+  receipts?: Receipt[];
 };
 export type Reaction = { userId: string; emoji: string; createdAt: string };
 export type Receipt = { recipientId: string; deliveredAt?: string | null; readAt?: string | null };
@@ -41,12 +43,14 @@ export type OutboxEntry = {
 export type AuthUser = { id: string; username: string; displayName: string; status: string; bio?: string; showBio?: boolean; showAvatar?: boolean; showBanner?: boolean; showLastSeen?: boolean };
 export type Peer = { id: string; username: string; displayName: string; status: string; lastSeenAt?: string | null };
 export type DirectConversation = { conversationId: string; peer: Peer; messages: ApiMessage[] };
-export type MessageCreatedEvent = { event: string; conversationId: string; message: ApiMessage };
+export type ConversationSummary = { conversationId: string; peer: Peer; lastMessage?: ApiMessage | null; updatedAt?: string };
+export type MessageCreatedEvent = { event: string; conversationId: string; message: ApiMessage; notify?: boolean; activeElsewhere?: boolean };
 export type PresenceUpdatedEvent = { event: 'presence.updated'; userId: string; status: string; lastSeenAt?: string | null };
 export type PresenceSnapshot = { userId: string; status: string; lastSeenAt?: string | null };
 export type MessageActionEvent = {
   event: string;
   messageId: string;
+  conversationId?: string;
   userId?: string;
   recipientId?: string;
   emoji?: string;

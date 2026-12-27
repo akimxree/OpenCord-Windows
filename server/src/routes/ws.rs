@@ -18,6 +18,8 @@ struct IncomingEvent<'a> {
     event: &'static str,
     conversation_id: Uuid,
     message: &'a crate::routes::messages::MessageDto,
+    notify: bool,
+    active_elsewhere: bool,
 }
 
 fn extract_token(headers: &HeaderMap) -> Option<String> {
@@ -168,10 +170,13 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             event = events.recv() => {
                 match event {
                     Ok(event) if event.recipient_id == user_id => {
+                        let active_elsewhere = state.has_active_dialog(user_id, event.conversation_id).await;
                         let payload = IncomingEvent {
                             event: event.event,
                             conversation_id: event.conversation_id,
                             message: &event.message,
+                            notify: event.notify && !active_elsewhere,
+                            active_elsewhere,
                         };
                         let Ok(json) = serde_json::to_string(&payload) else { continue; };
                         if socket.send(Message::Text(json.into())).await.is_err() { break; }

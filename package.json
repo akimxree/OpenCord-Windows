@@ -1,7 +1,18 @@
 {
   "name": "opencord",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.4.2",
+  "description": "OpenCord for Windows — privacy-first, end-to-end encrypted messaging, calls and communities built with Tauri, Rust and React.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/akimxree/OpenCord-Windows.git"
+  },
+  "homepage": "https://github.com/akimxree/OpenCord-Windows#readme",
+  "bugs": {
+    "url": "https://github.com/akimxree/OpenCord-Windows/issues"
+  },
+  "keywords": ["opencord", "messaging", "e2ee", "privacy", "tauri", "rust", "react", "webrtc", "windows"],
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,14 +20,16 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs",
+    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs",
     "test:ui:sheets": "node tests/ui-sheets.mjs",
     "test:ui:shells": "node tests/ui-v3.mjs",
     "test:ui:views": "node tests/ui-v4.mjs",
     "loadtest": "node scripts/loadtest.mjs",
     "icons": "python scripts/generate_icons.py",
     "update-keygen": "node scripts/generate_update_key.mjs",
-    "update-sign": "node scripts/sign_update_manifest.mjs"
+    "update-sign": "node scripts/sign_update_manifest.mjs",
+    "test:ui:visual": "node tests/ui-v6.mjs",
+    "test:ui:p2p": "node tests/ui-p2p.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

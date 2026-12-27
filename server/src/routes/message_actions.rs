@@ -6,6 +6,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{error::AppError, state::AppState};
@@ -25,6 +26,60 @@ pub struct ReceiptDto {
     pub recipient_id: Uuid,
     pub delivered_at: Option<DateTime<Utc>>,
     pub read_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Deserialize)]
+pub struct BatchReceiptRequest {
+    pub message_ids: Vec<Uuid>,
+}
+
+/// Loads reactions and receipts for a page of messages with two queries total.
+/// The message DTO embeds the results, so opening a conversation never needs a
+/// request per row.
+pub async fn actions_for_messages(
+    db: &sqlx::PgPool,
+    message_ids: &[Uuid],
+) -> Result<(HashMap<Uuid, Vec<ReactionDto>>, HashMap<Uuid, Vec<ReceiptDto>>), AppError> {
+    let mut reactions: HashMap<Uuid, Vec<ReactionDto>> = HashMap::new();
+    let mut receipts: HashMap<Uuid, Vec<ReceiptDto>> = HashMap::new();
+    if message_ids.is_empty() {
+        return Ok((reactions, receipts));
+    }
+
+    let reaction_rows = sqlx::query(
+        "SELECT message_id, user_id, emoji, created_at FROM message_reactions \
+         WHERE message_id = ANY($1) ORDER BY message_id, created_at, user_id, emoji"
+    )
+    .bind(message_ids)
+    .fetch_all(db)
+    .await
+    .map_err(|error| { tracing::error!(%error, "batch reaction query failed"); AppError::Internal })?;
+    for row in reaction_rows {
+        let message_id: Uuid = row.try_get("message_id").map_err(|_| AppError::Internal)?;
+        reactions.entry(message_id).or_default().push(ReactionDto {
+            user_id: row.try_get("user_id").map_err(|_| AppError::Internal)?,
+            emoji: row.try_get("emoji").map_err(|_| AppError::Internal)?,
+            created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
+        });
+    }
+
+    let receipt_rows = sqlx::query(
+        "SELECT message_id, recipient_id, delivered_at, read_at FROM message_receipts \
+         WHERE message_id = ANY($1) ORDER BY message_id, recipient_id"
+    )
+    .bind(message_ids)
+    .fetch_all(db)
+    .await
+    .map_err(|error| { tracing::error!(%error, "batch receipt query failed"); AppError::Internal })?;
+    for row in receipt_rows {
+        let message_id: Uuid = row.try_get("message_id").map_err(|_| AppError::Internal)?;
+        receipts.entry(message_id).or_default().push(ReceiptDto {
+            recipient_id: row.try_get("recipient_id").map_err(|_| AppError::Internal)?,
+            delivered_at: row.try_get("delivered_at").map_err(|_| AppError::Internal)?,
+            read_at: row.try_get("read_at").map_err(|_| AppError::Internal)?,
+        });
+    }
+    Ok((reactions, receipts))
 }
 
 #[derive(Deserialize)]
@@ -221,4 +276,76 @@ pub async fn mark_read(
     State(state): State<AppState>, Path(message_id): Path<Uuid>, headers: HeaderMap,
 ) -> Result<Json<ReceiptDto>, AppError> {
     mark_receipt(state, message_id, headers, true).await
+}
+
+async fn mark_receipt_batch(
+    state: AppState,
+    headers: HeaderMap,
+    mut message_ids: Vec<Uuid>,
+    read: bool,
+) -> Result<StatusCode, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    if message_ids.len() > 100 {
+        return Err(AppError::BadRequest);
+    }
+    message_ids.sort_unstable();
+    message_ids.dedup();
+    if message_ids.is_empty() {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+
+    // Membership is part of the write itself. Unknown ids, messages in a
+    // foreign conversation and the recipient's own messages are ignored.
+    let rows = sqlx::query(
+        "WITH eligible AS ( \
+             SELECT m.id, m.conversation_id \
+             FROM messages m \
+             JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 \
+             WHERE m.id = ANY($1) AND m.sender_id<>$2 AND m.deleted_at IS NULL \
+         ), inserted AS ( \
+             INSERT INTO message_receipts (message_id, recipient_id) \
+             SELECT id, $2 FROM eligible ON CONFLICT (message_id, recipient_id) DO NOTHING \
+         ) \
+         UPDATE message_receipts mr \
+         SET delivered_at=COALESCE(mr.delivered_at, now()), \
+             read_at=CASE WHEN $3 THEN COALESCE(mr.read_at, now()) ELSE mr.read_at END \
+         FROM eligible e \
+         WHERE mr.message_id=e.id AND mr.recipient_id=$2 \
+         RETURNING mr.message_id, e.conversation_id, mr.recipient_id, mr.delivered_at, mr.read_at"
+    )
+    .bind(&message_ids)
+    .bind(user_id)
+    .bind(read)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|error| { tracing::error!(%error, "batch receipt update failed"); AppError::Internal })?;
+
+    for row in rows {
+        let message_id: Uuid = row.try_get("message_id").map_err(|_| AppError::Internal)?;
+        let conversation_id: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
+        let delivered_at: Option<DateTime<Utc>> = row.try_get("delivered_at").map_err(|_| AppError::Internal)?;
+        let read_at: Option<DateTime<Utc>> = row.try_get("read_at").map_err(|_| AppError::Internal)?;
+        publish_event(&state, conversation_id, serde_json::json!({
+            "event":"message.receipt_updated", "conversationId":conversation_id,
+            "messageId":message_id, "recipientId":user_id,
+            "deliveredAt":delivered_at, "readAt":read_at
+        })).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn mark_delivered_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<BatchReceiptRequest>,
+) -> Result<StatusCode, AppError> {
+    mark_receipt_batch(state, headers, input.message_ids, false).await
+}
+
+pub async fn mark_read_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<BatchReceiptRequest>,
+) -> Result<StatusCode, AppError> {
+    mark_receipt_batch(state, headers, input.message_ids, true).await
 }

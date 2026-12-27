@@ -23,7 +23,10 @@ pub struct FriendsOverviewDto {
 }
 
 #[derive(Deserialize)]
-pub struct FriendRequest { pub user_id: Uuid }
+pub struct FriendRequest {
+    #[serde(alias = "userId")]
+    pub user_id: Uuid,
+}
 
 #[derive(Deserialize)]
 pub struct SearchQuery { pub q: String }
@@ -46,24 +49,24 @@ const OTHER_USER: &str = "CASE WHEN f.user_low=$1 THEN f.user_high ELSE f.user_l
 pub async fn overview(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<FriendsOverviewDto>, AppError> {
     let me = authenticated_user(&state, &headers).await?;
     let friends_sql = format!(
-        "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
+        "SELECT u.id, u.username, u.display_name, u.status AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
          WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='accepted' ORDER BY u.display_name"
     );
     let incoming_sql = format!(
-        "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
+        "SELECT u.id, u.username, u.display_name, u.status AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
          WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by<>$1 \
          ORDER BY f.updated_at DESC"
     );
     let outgoing_sql = format!(
-        "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
+        "SELECT u.id, u.username, u.display_name, u.status AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
          WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='pending' AND f.requested_by=$1 \
          ORDER BY f.updated_at DESC"
     );
     let blocked_sql = format!(
-        "SELECT u.id, u.username, u.display_name, u.status_preference AS status \
+        "SELECT u.id, u.username, u.display_name, u.status AS status \
          FROM friendships f JOIN users u ON u.id = {OTHER_USER} \
          WHERE (f.user_low=$1 OR f.user_high=$1) AND f.status='blocked' AND f.requested_by=$1 \
          ORDER BY u.display_name"
@@ -86,7 +89,7 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
     if term.chars().count() > 64 { return Err(AppError::BadRequest); }
     let pattern = format!("%{}%", term.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let rows = sqlx::query(
-        "SELECT id, username, display_name, status_preference AS status FROM users \
+        "SELECT id, username, display_name, status AS status FROM users \
          WHERE id<>$1 AND (username ILIKE $2 ESCAPE '\\' OR display_name ILIKE $2 ESCAPE '\\') \
          AND NOT EXISTS(SELECT 1 FROM friendships f \
            WHERE f.user_low = CASE WHEN $1 < users.id THEN $1 ELSE users.id END \

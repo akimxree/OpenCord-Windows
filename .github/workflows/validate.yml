@@ -14,4 +14,45 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run build
+      - name: Start Vite dev server for UI checks
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "npm.cmd" -ArgumentList "run","dev","--","--host","127.0.0.1","--port","1420" -PassThru
+          $p.Id | Out-File -FilePath vite.pid -Encoding ascii
+          for ($i = 0; $i -lt 60; $i++) {
+            try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:1420/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
+          }
+      - run: npm run test:ui
+      - name: Stop Vite dev server
+        if: always()
+        shell: pwsh
+        run: Get-Process node -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  rust-server:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: server
+      - run: cargo test --locked
+        working-directory: server
+  rust-client:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: cargo test --lib --locked
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"

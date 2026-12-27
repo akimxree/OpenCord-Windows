@@ -1,8 +1,25 @@
-//! Stage 8 update-manifest verification core. No network, download, or install
-//! is performed here: a signed manifest is verified against a public key and
-//! compared with the running version. The Tauri updater/download UI is future
-//! work; this module is unit-testable on its own.
+//! Signed update-manifest verification. The canonical channel is a GitHub Release
+//! asset (manifest.json) signed with the OpenCord Ed25519 key. No network or
+//! install happens here: this module verifies a manifest and compares versions.
 #![allow(dead_code)]
+
+/// Canonical update channel: signed manifest published as a GitHub Release asset.
+pub const DEFAULT_UPDATE_MANIFEST_URL: &str = "https://github.com/akimxree/OpenCord-Windows/releases/latest/download/manifest.json";
+/// Public Ed25519 key used to verify the manifest signature (not a secret).
+pub const DEFAULT_UPDATE_PUBLIC_KEY: &str = "H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY=";
+
+/// Environment variables are a development/override escape hatch only.
+pub fn resolve_manifest_url(override_value: Option<String>) -> String {
+    override_value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_UPDATE_MANIFEST_URL.to_string())
+}
+
+pub fn resolve_public_key(override_value: Option<String>) -> String {
+    override_value
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_UPDATE_PUBLIC_KEY.to_string())
+}
 
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};

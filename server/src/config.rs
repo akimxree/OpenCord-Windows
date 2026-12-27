@@ -31,8 +31,22 @@ impl Config {
                 format!("invalid OPENCORD_HOST/OPENCORD_PORT: {error}")
             })?;
 
-        let database_url = env::var("DATABASE_URL")
-            .map_err(|_| "DATABASE_URL is required".to_string())?;
+        let mut database_url = env::var("DATABASE_URL").unwrap_or_default();
+        if database_url.trim().is_empty() {
+            // Self-host compose writes the URL (with the generated password)
+            // to a 0600 file instead of passing it through the environment.
+            if let Ok(path) = env::var("DATABASE_URL_FILE") {
+                if !path.trim().is_empty() {
+                    database_url = std::fs::read_to_string(path.trim())
+                        .map_err(|error| format!("cannot read DATABASE_URL_FILE: {error}"))?
+                        .trim()
+                        .to_string();
+                }
+            }
+        }
+        if database_url.trim().is_empty() {
+            return Err("DATABASE_URL is required".to_string());
+        }
 
         if database_url.trim().is_empty() {
             return Err("DATABASE_URL must not be empty".into());

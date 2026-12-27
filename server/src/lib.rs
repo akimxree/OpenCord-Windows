@@ -1,12 +1,13 @@
-﻿pub mod auth;
+pub mod auth;
 pub mod config;
 pub mod db;
 pub mod error;
+pub mod guild_config;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;
 
-use axum::{routing::{get, post}, Router};
+use axum::{extract::DefaultBodyLimit, routing::{get, post}, Router};
 use tower_http::trace::TraceLayer;
 use state::AppState;
 
@@ -38,17 +39,22 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/password", post(routes::auth::change_password))
         .route("/push/token", post(routes::push::register).delete(routes::push::unregister))
-        .route("/messages/direct", get(routes::messages::direct_conversation))
+        .route("/push/preferences", post(routes::push::set_preferences))
+        .route("/messages/direct", get(routes::messages::direct_conversation).post(routes::messages::create_direct_conversation))
         .route("/messages/conversations/{id}", get(routes::messages::conversation_by_id))
+        .route("/messages/conversations", get(routes::messages::list_conversations))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))
         .route("/messages/{id}", axum::routing::put(routes::messages::edit).delete(routes::messages::delete))
         .route("/messages/{id}/reactions", get(routes::message_actions::list_reactions).post(routes::message_actions::add_reaction).delete(routes::message_actions::remove_reaction))
         .route("/messages/{id}/receipts", get(routes::message_actions::list_receipts))
         .route("/messages/{id}/delivered", post(routes::message_actions::mark_delivered))
         .route("/messages/{id}/read", post(routes::message_actions::mark_read))
+        .route("/messages/delivered", post(routes::message_actions::mark_delivered_batch))
+        .route("/messages/read", post(routes::message_actions::mark_read_batch))
         .route("/attachments", get(routes::attachments::list).post(routes::attachments::upload))
         .route("/attachments/{id}", get(routes::attachments::download))
         .route("/presence", get(routes::presence::list).put(routes::presence::update))
+        .route("/presence/activity", post(routes::activity::set))
         .route("/devices", get(routes::devices::list))
         .route("/devices/prekeys", post(routes::devices::publish_prekeys))
         .route("/devices/prekeys/status", get(routes::devices::prekey_status))
@@ -56,11 +62,35 @@ pub fn app(state: AppState) -> Router {
         .route("/devices/conversation/{id}/bundle", get(routes::devices::conversation_prekey_bundle))
         .route("/devices/conversation/{id}/identity", get(routes::devices::conversation_identity))
         .route("/devices/conversation/{id}/roster", get(routes::devices::conversation_roster))
+        .route("/devices/transfers", get(routes::history_transfer::list))
+        .route("/devices/transfers/start", post(routes::history_transfer::start))
+        .route("/devices/transfers/claim", post(routes::history_transfer::claim))
+        .route("/devices/transfers/{id}/bundle", get(routes::history_transfer::download_bundle).post(routes::history_transfer::upload_bundle).layer(DefaultBodyLimit::max(8 * 1024 * 1024)))
+        .route("/devices/transfers/{id}/complete", post(routes::history_transfer::complete))
+        .route("/devices/transfers/{id}", axum::routing::delete(routes::history_transfer::revoke))
         .route("/devices/{id}", axum::routing::delete(routes::devices::revoke))
         .route("/calls/signal", post(routes::calls::signal))
         .route("/calls/ice-config", get(routes::calls::ice_config))
         .route("/calls/remote-audit", get(routes::calls::remote_audit))
         .route("/ws", get(routes::ws::connect))
+        .route("/server/info", get(routes::selfhost::server_info))
+        .route("/admin/registration-invites", get(routes::selfhost::list_registration_invites).post(routes::selfhost::create_registration_invite))
+        .route("/guilds", get(routes::guilds::list_guilds).post(routes::guilds::create_guild))
+        .route("/guilds/invites/{code}/join", post(routes::guilds::join_invite))
+        .route("/guilds/{id}", get(routes::guilds::get_guild).patch(routes::guilds::update_guild))
+        .route("/guilds/{id}/channels", get(routes::guilds::list_channels))
+        .route("/guilds/{id}/members", get(routes::guilds::list_members))
+        .route("/guilds/{id}/members/{user_id}/roles", axum::routing::put(routes::guilds::set_member_roles))
+        .route("/guilds/{id}/invites", post(routes::guilds::create_invite))
+        .route("/guilds/{id}/audit", get(routes::guilds::list_audit))
+        .route("/guilds/{id}/fork", post(routes::guilds::fork_guild))
+        .route("/guilds/{id}/config/validate", post(routes::guilds::validate_config))
+        .route("/guilds/{id}/config/sync", post(routes::guilds::sync_config))
+        .route("/guilds/{id}/config/status", get(routes::guilds::config_status))
+        .route("/guilds/{id}/config/revisions", get(routes::guilds::list_revisions))
+        .route("/guilds/{id}/config/rollback", post(routes::guilds::rollback_config))
+        .route("/guilds/{id}/webhook", post(routes::guilds::webhook))
+        .route("/guilds/{id}/messages", get(routes::guilds::messages_disabled).post(routes::guilds::messages_disabled))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -1,0 +1,492 @@
+// P2P community session: WebRTC DataChannels, host-relayed star topology (the
+// host forwards signed envelopes between peers), manual signed offer/answer
+// signaling, host-signed roster with roles/administration and a sealed
+// signaling channel for voice and screen sharing. No OpenCord HTTP or
+// WebSocket API is used.
+import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
+import {
+  P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, seal, openSealed,
+  createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
+  signRoster, verifyRoster,
+  type Invite, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission,
+} from './protocol';
+
+export type AccountProfile = { id?: string; username?: string; displayName: string };
+
+export type SessionEvents = {
+  onStatus: (text: string) => void;
+  onMessage: (entry: ChatEntry) => void;
+  onRoster: (members: RosterMember[], roleDefs: RoleDef[]) => void;
+  onFile: (file: IncomingFile) => void;
+  onSignal: (inner: Record<string, unknown>) => void;
+  onKicked: (reason: string) => void;
+  onError: (text: string) => void;
+};
+
+type PeerLink = { pub: string; name: string; username?: string; accountId?: string; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
+type FileAssembly = { name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number };
+type VoiceFlags = { inVoice: boolean; sharing: boolean };
+
+function sanitizeFileName(raw: string): string {
+  const bs = String.fromCharCode(92);
+  const base = String(raw || "file").split(new RegExp("[" + bs + bs + "/]")).pop() || "file";
+  const pattern = new RegExp("[" + bs + "u0000-" + bs + "u001f" + bs + "u007f<>:\"|?*]", "g");
+  return base.replace(pattern, "_").slice(0, 120) || "file";
+}
+
+function waitIce(pc: RTCPeerConnection, timeoutMs = 4000): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); resolve(); };
+    const check = () => { if (pc.iceGatheringState === 'complete') done(); };
+    const timer = setTimeout(done, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', check);
+  });
+}
+
+export class P2PSession {
+  readonly role: 'host' | 'guest';
+  readonly identity: P2PIdentity;
+  readonly invite: Invite;
+  readonly myName: string;
+  private readonly account: AccountProfile;
+  private readonly roomKey: CryptoKey;
+  private readonly events: SessionEvents;
+  private readonly peers = new Map<string, PeerLink>();
+  private readonly pending = new Map<string, { pc: RTCPeerConnection; name: string }>();
+  private readonly seen = new Set<string>();
+  private readonly banned = new Set<string>();
+  private readonly memberRoles = new Map<string, string[]>();
+  private readonly mutedSet = new Set<string>();
+  private readonly voiceState = new Map<string, VoiceFlags>();
+  private hostLink: PeerLink | null = null;
+  private history: ChatEntry[] = [];
+  private files = new Map<string, FileAssembly>();
+  private rosterEpoch = 0;
+  private roleDefs: RoleDef[] = DEFAULT_ROLES.map((role) => ({ ...role, permissions: [...role.permissions] }));
+  private closed = false;
+  private kicked = false;
+
+  private constructor(role: 'host' | 'guest', identity: P2PIdentity, account: AccountProfile, myName: string, invite: Invite, roomKey: CryptoKey, events: SessionEvents) {
+    this.role = role;
+    this.identity = identity;
+    this.account = account;
+    this.myName = myName;
+    this.invite = invite;
+    this.roomKey = roomKey;
+    this.events = events;
+    if (role === 'host') {
+      this.memberRoles.set(identity.pub, ['owner']);
+      this.voiceState.set(identity.pub, { inVoice: false, sharing: false });
+    }
+  }
+
+  static async host(identity: P2PIdentity, account: AccountProfile, title: string, max: number, events: SessionEvents): Promise<{ session: P2PSession; inviteCode: string }> {
+    const myName = cleanName(account.displayName, 'Владелец');
+    const invite = await createInvite(identity, myName, title, max);
+    const roomKey = await roomKeyFromInvite(invite);
+    const session = new P2PSession('host', identity, account, myName, invite, roomKey, events);
+    await session.restoreHistory();
+    await session.publishRoster();
+    return { session, inviteCode: encodeInvite(invite) };
+  }
+
+  static async guest(identity: P2PIdentity, account: AccountProfile, inviteCode: string, events: SessionEvents): Promise<{ session: P2PSession; offerCode: string }> {
+    const invite = await decodeInvite(inviteCode, identity);
+    const roomKey = await roomKeyFromInvite(invite);
+    const myName = cleanName(account.displayName, 'Участник');
+    const session = new P2PSession('guest', identity, account, myName, invite, roomKey, events);
+    await session.restoreHistory();
+    const pc = session.newPc();
+    const dc = pc.createDataChannel('oc', { ordered: true });
+    const link: PeerLink = { pub: invite.hostPub, name: invite.hostName, pc, dc, channelOpen: false };
+    session.hostLink = link;
+    session.attach(dc, link);
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await waitIce(pc);
+    const offerCode = await createOfferCode(identity, invite, myName, pc.localDescription?.sdp ?? '', { username: account.username, id: account.id });
+    return { session, offerCode };
+  }
+
+  private newPc(): RTCPeerConnection {
+    return new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  }
+
+  private attach(dc: RTCDataChannel, link: PeerLink): void {
+    link.dc = dc;
+    dc.onopen = () => {
+      link.channelOpen = true;
+      if (this.role === 'host') {
+        this.pending.delete(link.pub);
+        this.peers.set(link.pub, link);
+        if (!this.memberRoles.has(link.pub)) this.memberRoles.set(link.pub, ['member']);
+        this.voiceState.set(link.pub, { inVoice: false, sharing: false });
+        void this.publishRoster();
+        this.events.onStatus('Участник ' + link.name + ' подключился.');
+      } else {
+        this.events.onStatus('Соединение установлено. Можно общаться.');
+      }
+    };
+    dc.onclose = () => {
+      link.channelOpen = false;
+      if (this.role === 'host') {
+        this.peers.delete(link.pub);
+        this.pending.delete(link.pub);
+        this.voiceState.delete(link.pub);
+        void this.publishRoster();
+        this.events.onStatus('Участник ' + link.name + ' отключился.');
+      } else if (!this.kicked) {
+        this.events.onStatus('Соединение с владельцем сообщества закрыто.');
+      }
+    };
+    dc.onerror = () => { if (this.role === 'guest' && !this.kicked) this.events.onError('Ошибка канала данных.'); };
+    dc.onmessage = (event) => { void this.onWire(link, String(event.data)); };
+    link.pc.onconnectionstatechange = () => {
+      if (link.pc.connectionState === 'failed') this.events.onError('WebRTC-соединение не установлено (проверьте сеть или брандмауэр).');
+    };
+  }
+
+  /** Host: accepts a signed offer code from a guest and returns the answer code to send back. */
+  async acceptOfferCode(code: string): Promise<string> {
+    const offer = await verifyOfferCode(this.identity, this.invite, code);
+    if (this.banned.has(offer.from)) throw new Error('Этот участник исключён из сообщества.');
+    const active = this.peers.get(offer.from);
+    const waiting = this.pending.get(offer.from);
+    if (active?.channelOpen || waiting) throw new Error('Этот участник уже подключён или ожидает ответа.');
+    if (this.peers.size + this.pending.size >= this.invite.max - 1) {
+      throw new Error('Достигнут лимит участников сообщества: ' + this.invite.max + '.');
+    }
+    const pc = this.newPc();
+    const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, pc, dc: null, channelOpen: false };
+    pc.ondatachannel = (event) => { this.attach(event.channel, link); };
+    await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    await waitIce(pc);
+    this.pending.set(offer.from, { pc, name: offer.name });
+    const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, pc.localDescription?.sdp ?? '', { username: this.account.username, id: this.account.id });
+    this.events.onStatus('Подготовлен ответ для ' + offer.name + '. Передайте ему код ответа.');
+    return answerCode;
+  }
+
+  /** Guest: applies the host's signed answer code and completes the connection. */
+  async completeJoin(answerCode: string): Promise<void> {
+    const answer = await verifyAnswerCode(this.identity, this.invite, answerCode);
+    if (!this.hostLink) throw new Error('Сначала создайте код подключения.');
+    this.hostLink.username = answer.username;
+    this.hostLink.accountId = answer.accountId;
+    await this.hostLink.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    this.events.onStatus('Ответ принят. Устанавливаем соединение…');
+  }
+
+  private rosterMember(pub: string, name: string, fallbackRole: string, username?: string, accountId?: string): RosterMember {
+    const voice = this.voiceState.get(pub) ?? { inVoice: false, sharing: false };
+    return {
+      pub, name,
+      username, accountId,
+      roles: this.memberRoles.get(pub) ?? [fallbackRole],
+      muted: this.mutedSet.has(pub),
+      inVoice: voice.inVoice,
+      sharing: voice.sharing,
+    };
+  }
+
+  private async publishRoster(): Promise<void> {
+    if (this.role !== 'host') return;
+    const members: RosterMember[] = [this.rosterMember(this.identity.pub, this.myName, 'owner', this.account.username, this.account.id)];
+    for (const peer of this.peers.values()) members.push(this.rosterMember(peer.pub, peer.name, 'member', peer.username, peer.accountId));
+    this.rosterEpoch += 1;
+    const roster = await signRoster(this.identity, this.invite.roomId, this.rosterEpoch, members, this.roleDefs);
+    this.events.onRoster(members, this.roleDefs);
+    this.broadcast(JSON.stringify(roster));
+  }
+
+  private broadcast(raw: string): void {
+    if (this.closed) return;
+    if (this.role === 'host') {
+      for (const peer of this.peers.values()) {
+        if (peer.dc && peer.channelOpen) { try { peer.dc.send(raw); } catch { /* link is closing */ } }
+      }
+    } else if (this.hostLink?.dc && this.hostLink.channelOpen) {
+      try { this.hostLink.dc.send(raw); } catch { /* link is closing */ }
+    }
+  }
+
+  /** Sends a sealed, signed control message (media signaling, voice state, administration). */
+  async sendSignal(inner: Record<string, unknown>): Promise<void> {
+    const envelope = await sealEnvelope(this.identity, this.roomKey, { ...inner, from: this.identity.pub });
+    this.seen.add(envelope.id);
+    this.broadcast(JSON.stringify(envelope));
+  }
+
+  /** Tells the community whether this device is in voice / sharing its screen. */
+  async setVoiceState(inVoice: boolean, sharing: boolean): Promise<void> {
+    if (this.role === 'host') {
+      this.voiceState.set(this.identity.pub, { inVoice, sharing });
+      await this.publishRoster();
+    } else {
+      await this.sendSignal({ t: 'rtc', kind: 'state', inVoice, sharing });
+    }
+  }
+
+  hasPermission(pub: string, permission: P2PPermission): boolean {
+    if (pub === this.invite.hostPub) return true;
+    const roles = this.memberRoles.get(pub) ?? [];
+    return this.roleDefs.some((role) => roles.includes(role.id) && role.permissions.includes(permission));
+  }
+
+  async createRole(name: string, permissions: P2PPermission[]): Promise<void> {
+    const clean = name.trim().slice(0, 32);
+    if (!clean) throw new Error('Укажите название роли.');
+    const allowed = permissions.filter((item, index) => (P2P_PERMISSIONS as readonly string[]).includes(item) && permissions.indexOf(item) === index);
+    if (!allowed.length) throw new Error('Выберите хотя бы одно право для роли.');
+    if (this.roleDefs.length >= P2P_LIMITS.maxRoles) throw new Error('Достигнут лимит ролей.');
+    if (this.roleDefs.some((role) => role.name.toLowerCase() === clean.toLowerCase())) throw new Error('Роль с таким названием уже есть.');
+    const role: RoleDef = { id: 'r-' + randomId().slice(0, 8), name: clean, permissions: allowed };
+    if (this.role === 'host') { this.roleDefs = [...this.roleDefs, role]; await this.publishRoster(); }
+    else await this.sendSignal({ t: 'admin', action: 'createRole', role });
+  }
+
+  private applyRoles(pub: string, roleIds: string[]): void {
+    const valid = roleIds.filter((id) => id !== 'owner' && this.roleDefs.some((role) => role.id === id));
+    const unique = Array.from(new Set(valid));
+    this.memberRoles.set(pub, unique.length ? unique : ['member']);
+  }
+
+  async setMemberRoles(pub: string, roleIds: string[]): Promise<void> {
+    if (pub === this.invite.hostPub) throw new Error('Роли владельца изменить нельзя.');
+    if (this.role === 'host') { this.applyRoles(pub, roleIds); await this.publishRoster(); }
+    else await this.sendSignal({ t: 'admin', action: 'setRoles', pub, roles: roleIds });
+  }
+
+  private applyMuted(pub: string, muted: boolean): void {
+    if (muted) {
+      this.mutedSet.add(pub);
+      this.voiceState.set(pub, { inVoice: false, sharing: false });
+    } else {
+      this.mutedSet.delete(pub);
+    }
+  }
+
+  async setMuted(pub: string, muted: boolean): Promise<void> {
+    if (pub === this.invite.hostPub) throw new Error('Владельца сообщества нельзя заглушить.');
+    if (this.role === 'host') { this.applyMuted(pub, muted); await this.publishRoster(); }
+    else await this.sendSignal({ t: 'admin', action: 'mute', pub, muted });
+  }
+
+  private async kickHost(pub: string): Promise<void> {
+    const link = this.peers.get(pub);
+    if (!link) return;
+    this.banned.add(pub);
+    const envelope = await sealEnvelope(this.identity, this.roomKey, { t: 'rtc', kind: 'kicked', to: pub, from: this.identity.pub, reason: 'Действие администратора' });
+    this.seen.add(envelope.id);
+    try { if (link.dc && link.channelOpen) link.dc.send(JSON.stringify(envelope)); } catch { /* closing */ }
+    this.peers.delete(pub);
+    this.pending.delete(pub);
+    this.memberRoles.delete(pub);
+    this.mutedSet.delete(pub);
+    this.voiceState.delete(pub);
+    try { link.dc?.close(); link.pc.close(); } catch { /* already closed */ }
+    await this.publishRoster();
+  }
+
+  async kickMember(pub: string): Promise<void> {
+    if (pub === this.invite.hostPub) throw new Error('Владельца сообщества нельзя исключить.');
+    if (this.role === 'host') await this.kickHost(pub);
+    else await this.sendSignal({ t: 'admin', action: 'kick', pub });
+  }
+
+  private async onWire(link: PeerLink, raw: string): Promise<void> {
+    if (this.closed) return;
+    let parsed: { t?: string } | null = null;
+    try { parsed = JSON.parse(raw) as { t?: string }; } catch { return; }
+    if (!parsed) return;
+    if (parsed.t === 'roster') {
+      if (this.role !== 'guest') return;
+      const roster = await verifyRoster(this.identity, this.invite, raw);
+      if (roster && roster.epoch >= this.rosterEpoch) {
+        this.rosterEpoch = roster.epoch;
+        this.roleDefs = roster.roleDefs ?? DEFAULT_ROLES;
+        this.mutedSet.clear();
+        for (const member of roster.members) {
+          this.memberRoles.set(member.pub, member.roles ?? ['member']);
+          if (member.muted) this.mutedSet.add(member.pub);
+        }
+        this.events.onRoster(roster.members, this.roleDefs);
+      } else if (!roster) {
+        this.events.onError('Подпись списка участников недействительна.');
+      }
+      return;
+    }
+    if (parsed.t !== 'env') return;
+    const verified = await verifyEnvelope(this.identity, this.roomKey, raw);
+    if (!verified) {
+      this.events.onError('Отброшено сообщение с недействительной подписью или шифрованием.');
+      return;
+    }
+    const sender = verified.envelope.pub;
+    if (this.role === 'host') {
+      // A peer may only submit its own envelopes; other peers are never trusted to impersonate a relay.
+      if (sender !== link.pub || !this.peers.has(sender)) return;
+      if (this.seen.has(verified.envelope.id)) return;
+      this.seen.add(verified.envelope.id);
+      await this.handleInner(verified.inner);
+      for (const peer of this.peers.values()) {
+        if (peer.pub !== sender && peer.dc && peer.channelOpen) { try { peer.dc.send(raw); } catch { /* link is closing */ } }
+      }
+    } else {
+      if (sender !== this.invite.hostPub && !this.rosterHas(sender)) return;
+      if (this.seen.has(verified.envelope.id)) return;
+      this.seen.add(verified.envelope.id);
+      await this.handleInner(verified.inner);
+    }
+  }
+
+  private rosterKnown = new Set<string>();
+  private rosterHas(pub: string): boolean { return this.rosterKnown.has(pub); }
+  noteRoster(members: RosterMember[]): void { this.rosterKnown = new Set(members.map((member) => member.pub)); }
+
+  private async handleInner(inner: Record<string, unknown>): Promise<void> {
+    const from = String(inner.from ?? '');
+    if (!from) return;
+    if (inner.t === 'rtc') {
+      if (inner.kind === 'kicked') {
+        if (inner.to === this.identity.pub) { this.kicked = true; this.events.onKicked(String(inner.reason ?? '')); }
+        return;
+      }
+      if (inner.kind === 'state' && this.role === 'host') {
+        if (!this.mutedSet.has(from)) {
+          this.voiceState.set(from, inner.inVoice ? { inVoice: true, sharing: !!inner.sharing } : { inVoice: false, sharing: false });
+          await this.publishRoster();
+        }
+        return;
+      }
+      this.events.onSignal(inner);
+      return;
+    }
+    if (inner.t === 'admin') {
+      if (this.role === 'host') await this.applyAdminRequest(from, inner);
+      return;
+    }
+    if (inner.t === 'chat') {
+      if (this.mutedSet.has(from)) return;
+      const text = String(inner.text ?? '').slice(0, P2P_LIMITS.maxText);
+      if (!text) return;
+      const entry: ChatEntry = { id: String(inner.id ?? randomId()), from, name: cleanName(String(inner.name ?? ''), 'Участник'), ts: Number(inner.ts) || Date.now(), text };
+      if (this.history.some((item) => item.id === entry.id)) return;
+      await this.deliver(entry);
+    } else if (inner.t === 'file') {
+      if (this.mutedSet.has(from)) return;
+      const id = String(inner.id ?? '');
+      const size = Number(inner.size);
+      if (!id || !Number.isFinite(size) || size < 0 || size > P2P_LIMITS.maxFileBytes) {
+        this.events.onError('Файл отклонён: допустимый размер до ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
+        return;
+      }
+      this.files.set(id, { name: sanitizeFileName(String(inner.fileName ?? 'file')), mime: String(inner.mime ?? 'application/octet-stream').slice(0, 100), size, parts: [], received: 0 });
+    } else if (inner.t === 'chunk') {
+      const id = String(inner.id ?? '');
+      const assembly = this.files.get(id);
+      if (!assembly) return;
+      const seq = Number(inner.seq);
+      const total = Number(inner.total);
+      if (!Number.isInteger(seq) || !Number.isInteger(total) || seq < 0 || total <= 0 || total > 512) { this.files.delete(id); return; }
+      if (!assembly.parts[seq]) assembly.received += 1;
+      assembly.parts[seq] = b64ToBytes(String(inner.data ?? ''));
+      if (assembly.received >= total) {
+        const blob = new Blob(assembly.parts.map((part) => part ?? new Uint8Array()) as BlobPart[], { type: assembly.mime });
+        const url = URL.createObjectURL(blob);
+        this.files.delete(id);
+        this.events.onFile({ id, name: assembly.name, mime: assembly.mime, size: assembly.size, url });
+      }
+    }
+  }
+
+  private async applyAdminRequest(from: string, inner: Record<string, unknown>): Promise<void> {
+    const action = String(inner.action ?? '');
+    const target = String(inner.pub ?? '');
+    if (action === 'createRole') {
+      if (!this.hasPermission(from, 'manageRoles')) return;
+      const role = inner.role as RoleDef | undefined;
+      if (!role || typeof role.id !== 'string' || typeof role.name !== 'string' || !Array.isArray(role.permissions)) return;
+      if (this.roleDefs.some((item) => item.id === role.id)) return;
+      if (this.roleDefs.length >= P2P_LIMITS.maxRoles) return;
+      const permissions = role.permissions.filter((item): item is P2PPermission => typeof item === 'string' && (P2P_PERMISSIONS as readonly string[]).includes(item));
+      this.roleDefs = [...this.roleDefs, { id: role.id.slice(0, 32), name: cleanName(role.name, 'Роль').slice(0, 32), permissions }];
+      await this.publishRoster();
+    } else if (action === 'setRoles') {
+      if (!this.hasPermission(from, 'manageRoles')) return;
+      if (!target || target === this.identity.pub || !this.peers.has(target)) return;
+      const roles = Array.isArray(inner.roles) ? (inner.roles as unknown[]).map(String) : [];
+      this.applyRoles(target, roles);
+      await this.publishRoster();
+    } else if (action === 'mute') {
+      if (!this.hasPermission(from, 'mute')) return;
+      if (!target || target === this.identity.pub || !this.peers.has(target)) return;
+      this.applyMuted(target, !!inner.muted);
+      await this.publishRoster();
+    } else if (action === 'kick') {
+      if (!this.hasPermission(from, 'kick')) return;
+      if (!target || target === this.identity.pub || !this.peers.has(target)) return;
+      await this.kickHost(target);
+    }
+  }
+
+  private async deliver(entry: ChatEntry): Promise<void> {
+    this.history.push(entry);
+    if (this.history.length > P2P_LIMITS.maxHistory) this.history = this.history.slice(-P2P_LIMITS.maxHistory);
+    this.events.onMessage(entry);
+    try { localStorage.setItem('opencord-p2p-history:' + this.invite.roomId, await seal(this.roomKey, this.history)); } catch { /* storage is best-effort */ }
+  }
+
+  private async restoreHistory(): Promise<void> {
+    try {
+      const raw = localStorage.getItem('opencord-p2p-history:' + this.invite.roomId);
+      if (!raw) return;
+      const items = await openSealed<ChatEntry[]>(this.roomKey, raw);
+      if (!Array.isArray(items)) return;
+      this.history = items.slice(-P2P_LIMITS.maxHistory);
+      for (const item of this.history) this.events.onMessage(item);
+    } catch { /* history from another secret or corrupted: start fresh */ }
+  }
+
+  async sendText(text: string): Promise<void> {
+    if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете писать.');
+    const value = text.trim();
+    if (!value) return;
+    if (value.length > P2P_LIMITS.maxText) throw new Error('Сообщение длиннее ' + P2P_LIMITS.maxText + ' символов.');
+    const entry: ChatEntry = { id: randomId(), from: this.identity.pub, name: this.myName, ts: Date.now(), text: value };
+    const envelope = await sealEnvelope(this.identity, this.roomKey, { t: 'chat', id: entry.id, from: entry.from, name: entry.name, ts: entry.ts, text: entry.text });
+    this.seen.add(envelope.id);
+    await this.deliver(entry);
+    this.broadcast(JSON.stringify(envelope));
+  }
+
+  async sendFile(file: File): Promise<void> {
+    if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете отправлять файлы.');
+    if (file.size > P2P_LIMITS.maxFileBytes) throw new Error('Файл больше ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
+    const id = randomId();
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const meta = await sealEnvelope(this.identity, this.roomKey, { t: 'file', id, from: this.identity.pub, name: this.myName, ts: Date.now(), fileName: sanitizeFileName(file.name), mime: file.type || 'application/octet-stream', size: bytes.length });
+    this.seen.add(meta.id);
+    this.broadcast(JSON.stringify(meta));
+    const total = Math.max(1, Math.ceil(bytes.length / P2P_LIMITS.fileChunkBytes));
+    for (let seq = 0; seq < total; seq += 1) {
+      if (this.closed) return;
+      const chunk = bytes.subarray(seq * P2P_LIMITS.fileChunkBytes, (seq + 1) * P2P_LIMITS.fileChunkBytes);
+      const envelope = await sealEnvelope(this.identity, this.roomKey, { t: 'chunk', id, from: this.identity.pub, seq, total, data: bytesToB64(chunk) });
+      this.seen.add(envelope.id);
+      this.broadcast(JSON.stringify(envelope));
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }
+    for (const pending of this.pending.values()) { try { pending.pc.close(); } catch { /* already closed */ } }
+    if (this.hostLink) { try { this.hostLink.dc?.close(); this.hostLink.pc.close(); } catch { /* already closed */ } }
+    this.peers.clear();
+    this.pending.clear();
+  }
+}

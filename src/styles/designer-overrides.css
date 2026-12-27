@@ -844,3 +844,94 @@ button{ -webkit-tap-highlight-color:transparent }
 .oc-runtime--desktop .message-stream > .stream-message.stream-message--mine > .stream-message-body {
   align-items: flex-start !important;
 }
+.oc-dev-badge.oc-role-badge--fnd {
+  border-color: rgba(52, 211, 153, .72);
+  background: linear-gradient(135deg, rgba(16, 185, 129, .20), rgba(56, 189, 248, .10));
+  color: #a7f3d0;
+  box-shadow: 0 0 9px rgba(16, 185, 129, .16), inset 0 0 7px rgba(16, 185, 129, .08);
+}
+
+/* OpenCord role badges (client-side mapping only) */
+.oc-dev-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  flex: 0 0 auto;
+  margin-left: 7px;
+  padding: 2px 6px;
+  border: 1px solid rgba(151, 112, 255, .72);
+  border-radius: 5px;
+  background: linear-gradient(135deg, rgba(125, 83, 255, .19), rgba(0, 204, 255, .12));
+  color: #c5b5ff;
+  font-family: inherit;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.35;
+  letter-spacing: 1.1px;
+  box-shadow: 0 0 9px rgba(137, 99, 255, .16), inset 0 0 7px rgba(137, 99, 255, .08);
+  white-space: nowrap;
+}
+
+
+.transfer-devices { display: grid; gap: 10px; }
+.transfer-device { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid rgba(255,255,255,.08); border-radius: 10px; }
+.transfer-device div { display: flex; flex-direction: column; gap: 2px; }
+.transfer-code { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.transfer-code-value { font-size: 30px; font-weight: 800; letter-spacing: 8px; font-variant-numeric: tabular-nums; }
+.transfer-block { margin-top: 14px; display: flex; flex-direction: column; gap: 6px; }
+
+
+/* V-01 / V-05 / V-06 — visual audit fixes */
+.oc-dev-badge {
+  width: fit-content;
+  max-width: 100%;
+  justify-self: start;
+  align-self: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.account-identity > div:nth-child(2),
+.footer-user > div,
+.friend-card-info,
+.conversation-card-title,
+.stage-name,
+.context-profile h2 {
+  min-width: 0;
+}
+.account-identity > div:nth-child(2),
+.footer-user > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  column-gap: 6px;
+  row-gap: 2px;
+}
+.account-identity > div:nth-child(2) > small,
+.footer-user > div > span {
+  flex-basis: 100%;
+}
+.friend-card-info .oc-dev-badge,
+.footer-user .oc-dev-badge,
+.conversation-card-title .oc-dev-badge,
+.account-identity .oc-dev-badge {
+  margin-left: 0;
+}
+.message-hover-actions { max-width: calc(100vw - 16px); }
+.stream-message:not(.stream-message--mine) .message-hover-actions {
+  left: 6px !important;
+  right: auto !important;
+}
+.stream-message--mine .message-hover-actions {
+  right: 6px !important;
+  left: auto !important;
+}
+.video-call-placeholder-avatar { overflow: hidden; }
+.video-call-placeholder-avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}

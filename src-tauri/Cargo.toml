@@ -1,9 +1,12 @@
 
 [package]
 name = "opencord"
-version = "0.2.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.4.2"
+description = "OpenCord desktop client for Windows — end-to-end encrypted messaging, calls and communities"
+authors = ["OpenCord contributors"]
+license = "MIT"
+repository = "https://github.com/akimxree/OpenCord-Windows"
+homepage = "https://github.com/akimxree/OpenCord-Windows"
 edition = "2024"
 
 [lib]
@@ -14,7 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["image-png"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 serde = { version = "1", features = ["derive"] }

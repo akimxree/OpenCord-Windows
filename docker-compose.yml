@@ -1,56 +1,160 @@
+# OpenCord self-host: one command, no manual configuration.
+#
+#   docker compose up -d --wait
+#
+# First run generates secrets into ./data/selfhost (mode 0600), starts
+# PostgreSQL (internal network only), the OpenCord API and a Caddy reverse
+# proxy. Open http://localhost:8080 and register the first account with the
+# bootstrap token printed by:
+#
+#   docker compose logs secrets-init
+#
+# Custom domain (automatic HTTPS via Caddy):
+#   OPENCORD_DOMAIN=chat.example.com OPENCORD_HTTP_PORT=80 OPENCORD_HTTPS_PORT=443 docker compose up -d --wait
+#
+# Optional TURN relay: docker compose --profile turn up -d --wait
+# Full guide: docs/SELF_HOST.md
+
+name: opencord
+
 services:
-  postgres:
+  secrets-init:
+    image: alpine:3.20
+    container_name: opencord-secrets-init
+    restart: "no"
+    user: "10001:10001"
+    volumes:
+      - ./data/selfhost:/secrets
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        umask 077
+        mkdir -p /secrets
+        gen() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+        if [ ! -s /secrets/postgres_password ]; then gen > /secrets/postgres_password; fi
+        if [ ! -s /secrets/bootstrap_token ]; then gen > /secrets/bootstrap_token; fi
+        if [ ! -s /secrets/turn_shared_secret ]; then gen > /secrets/turn_shared_secret; fi
+        printf 'postgres://opencord:%s@db:5432/opencord' "$(cat /secrets/postgres_password)" > /secrets/database_url
+        chmod 600 /secrets/postgres_password /secrets/bootstrap_token /secrets/turn_shared_secret /secrets/database_url
+        echo "OpenCord secrets are ready in ./data/selfhost (0600)."
+        echo "BOOTSTRAP TOKEN (first administrator only, one time): $(cat /secrets/bootstrap_token)"
+        echo "Registration after bootstrap is controlled by OPENCORD_REGISTRATION_MODE (default: closed)."
+
+  db:
     image: postgres:17-alpine
-    container_name: opencord-postgres
+    container_name: opencord-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-opencord}
-      POSTGRES_USER: ${POSTGRES_USER:-opencord}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: opencord
+      POSTGRES_USER: opencord
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_INITDB_ARGS: --encoding=UTF8
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=30", "-c", "work_mem=4MB"]
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=50", "-c", "work_mem=4MB"]
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      - ./data/postgres:/var/lib/postgresql/data
+      - ./data/selfhost/postgres_password:/run/secrets/postgres_password:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U opencord -d opencord"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    # No published ports: PostgreSQL is reachable only on the internal network.
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: opencord-server:0.3.0
+    container_name: opencord-backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL_FILE: /run/secrets/database_url
+      OPENCORD_HOST: 0.0.0.0
+      OPENCORD_PORT: "3000"
+      OPENCORD_STORAGE_DIR: /var/lib/opencord/storage
+      OPENCORD_REGISTRATION_MODE: ${OPENCORD_REGISTRATION_MODE:-closed}
+      OPENCORD_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      RUST_LOG: ${RUST_LOG:-info}
+      STUN_URLS: ${STUN_URLS:-stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_SHARED_SECRET_FILE: /run/secrets/turn_shared_secret
+      TURN_CREDENTIAL_TTL_SECONDS: ${TURN_CREDENTIAL_TTL_SECONDS:-3600}
+      # Optional FCM push: mount a service-account JSON and set this variable
+      # in a docker-compose.override.yml (see docs/SELF_HOST.md).
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+    volumes:
+      - ./data/storage:/var/lib/opencord/storage
+      - ./data/selfhost:/run/secrets:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      secrets-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:3000/health/ready"]
       interval: 10s
       timeout: 5s
-      retries: 5
-      start_period: 10s
+      retries: 12
+      start_period: 20s
     networks:
-      - opencord_internal
+      - internal
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: opencord-caddy
+    restart: unless-stopped
+    environment:
+      OPENCORD_DOMAIN: ${OPENCORD_DOMAIN:-localhost}
+    ports:
+      - "${OPENCORD_HTTP_PORT:-8080}:80"
+      - "${OPENCORD_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./data/caddy:/data
+      - ./data/caddy-config:/config
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - internal
 
   coturn:
     image: coturn/coturn:4.6.3
     container_name: opencord-coturn
     restart: unless-stopped
     profiles: ["turn"]
+    volumes:
+      - ./data/selfhost:/run/secrets:ro
     environment:
-      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}
       TURN_REALM: ${TURN_REALM:-opencord}
       TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
-        if [ -z "$$TURN_SHARED_SECRET" ]; then
-          echo "TURN_SHARED_SECRET is required when the turn profile is enabled" >&2
-          exit 1
-        fi
+        SECRET="$(cat /run/secrets/turn_shared_secret 2>/dev/null || true)"
+        if [ -z "$$SECRET" ]; then echo "turn_shared_secret missing; run docker compose up first" >&2; exit 1; fi
         EXTRA_ARGS=""
         if [ -n "$$TURN_EXTERNAL_IP" ]; then EXTRA_ARGS="--external-ip=$$TURN_EXTERNAL_IP"; fi
-        exec turnserver --no-cli --fingerprint --lt-cred-mech --use-auth-secret           --static-auth-secret="$$TURN_SHARED_SECRET" --realm="$$TURN_REALM"           --listening-ip=0.0.0.0 --listening-port=3478           --min-port=49160 --max-port=49200 --no-multicast-peers           --no-tls --no-dtls $$EXTRA_ARGS
+        exec turnserver --no-cli --fingerprint --lt-cred-mech --use-auth-secret \
+          --static-auth-secret="$$SECRET" --realm="$$TURN_REALM" \
+          --listening-ip=0.0.0.0 --listening-port=3478 \
+          --min-port=49160 --max-port=49200 --no-multicast-peers \
+          --no-tls --no-dtls $$EXTRA_ARGS
     ports:
       - "3478:3478/tcp"
       - "3478:3478/udp"
       - "49160-49200:49160-49200/udp"
     networks:
-      - opencord_internal
-
-volumes:
-  postgres_data:
+      - internal
 
 networks:
-  opencord_internal:
+  internal:
     driver: bridge

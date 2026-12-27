@@ -1,33 +1,51 @@
 use serde::{de::DeserializeOwned, Serialize};
+use keyring::Entry;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use tauri::Manager;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305};
 use ring::rand::{SecureRandom, SystemRandom};
 
 const CACHE_MAGIC: &[u8; 4] = b"OCE1";
 const CACHE_KEYRING_USER: &str = "local-cache-key";
+static CACHE_KEY: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// 256-bit cache key stored in Windows Credential Manager (per Windows user).
+/// 256-bit key for the local cache, stored in the platform credential store
+/// (Windows Credential Manager or the Android keyring-core store).
+///
+/// The cache is disposable data, so a missing, unreadable or damaged key entry
+/// must never block sign-in (it happens after an app reinstall or an OS
+/// keystore reset). In that case a fresh key is generated and stored again;
+/// if the store cannot be written either, an in-memory key is used for this
+/// run and 'load_json' discards unreadable cache files instead of failing.
 fn cache_key() -> Result<Vec<u8>, String> {
-    let entry = keyring::Entry::new("com.opencord.desktop", CACHE_KEYRING_USER)
-        .map_err(|_| "Windows Credential Manager недоступен.".to_string())?;
-    match entry.get_password() {
-        Ok(value) => {
-            use base64::Engine;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(value.as_bytes())
-                .map_err(|_| "Ключ локального кэша повреждён.".to_string())?;
-            if bytes.len() == 32 { Ok(bytes) } else { Err("Ключ локального кэша повреждён.".to_string()) }
+    if let Some(key) = CACHE_KEY.get() { return Ok(key.clone()); }
+    let mut found: Option<Vec<u8>> = None;
+    if let Ok(entry) = Entry::new("com.opencord.desktop", CACHE_KEYRING_USER) {
+        match entry.get_password() {
+            Ok(value) => {
+                use base64::Engine;
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(value.as_bytes()) {
+                    if bytes.len() == 32 { found = Some(bytes); }
+                }
+            }
+            Err(_) => { /* NoEntry, damaged ciphertext, keystore reset: rotate below. */ }
         }
-        Err(keyring::Error::NoEntry) => {
-            let mut key = [0u8; 32];
-            SystemRandom::new().fill(&mut key).map_err(|_| "Не удалось создать ключ локального кэша.".to_string())?;
-            use base64::Engine;
-            let encoded = base64::engine::general_purpose::STANDARD.encode(key);
-            entry.set_password(&encoded).map_err(|_| "Не удалось сохранить ключ локального кэша.".to_string())?;
-            Ok(key.to_vec())
+        if found.is_none() {
+            let mut fresh = [0u8; 32];
+            if SystemRandom::new().fill(&mut fresh).is_ok() {
+                use base64::Engine;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(fresh);
+                // Best effort: when the credential store is unavailable the
+                // fresh key lives only for this run and caches are rebuilt.
+                let _ = entry.set_password(&encoded);
+                found = Some(fresh.to_vec());
+            }
         }
-        Err(_) => Err("Не удалось прочитать ключ локального кэша.".to_string()),
     }
+    let key = found.ok_or_else(|| "Не удалось создать ключ локального кэша.".to_string())?;
+    let _ = CACHE_KEY.set(key.clone());
+    Ok(key)
 }
 
 fn encrypt_cache(data: &[u8]) -> Result<Vec<u8>, String> {
@@ -82,16 +100,27 @@ pub async fn save_json<T: Serialize>(app: &tauri::AppHandle, file: &str, value: 
     tokio::fs::rename(&temp, &path).await.map_err(|_| "Не удалось зафиксировать локальный кэш.".to_string())
 }
 
-/// Returns Ok(None) when the cache does not exist yet. Corrupted cache is
-/// reported as an error (never silently treated as an empty history).
+/// Returns Ok(None) when the cache does not exist yet. A cache file that can
+/// no longer be opened (key rotated after reinstall, damaged file or old
+/// format) is discarded and treated as empty: it is only a local convenience
+/// copy, while the server and the encrypted E2EE keys remain the source of
+/// truth. This keeps a broken cache from blocking sign-in.
 pub async fn load_json<T: DeserializeOwned>(app: &tauri::AppHandle, file: &str) -> Result<Option<T>, String> {
     let path = cache_dir(app)?.join(file);
     match tokio::fs::read(&path).await {
         Ok(data) => {
             // Existing plaintext caches (v3.1–3.4) stay readable once; the next
             // save rewrites them in the encrypted format.
-            let plain = if data.starts_with(CACHE_MAGIC) { decrypt_cache(&data)? } else { data };
-            serde_json::from_slice(&plain).map(Some).map_err(|_| "Локальный кэш повреждён.".to_string())
+            let plain = if data.starts_with(CACHE_MAGIC) {
+                match decrypt_cache(&data) {
+                    Ok(plain) => plain,
+                    Err(_) => { let _ = tokio::fs::remove_file(&path).await; return Ok(None); }
+                }
+            } else { data };
+            match serde_json::from_slice(&plain) {
+                Ok(value) => Ok(Some(value)),
+                Err(_) => { let _ = tokio::fs::remove_file(&path).await; Ok(None) }
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err("Не удалось прочитать локальный кэш.".to_string()),

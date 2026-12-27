@@ -1,0 +1,16 @@
+ALTER TABLE guilds DROP CONSTRAINT IF EXISTS guilds_active_revision_fk;
+DROP TABLE IF EXISTS registration_invites;
+DROP TABLE IF EXISTS server_meta;
+ALTER TABLE users DROP COLUMN IF EXISTS is_admin;
+DROP TABLE IF EXISTS guild_webhook_deliveries;
+DROP TABLE IF EXISTS guild_audit_events;
+DROP TABLE IF EXISTS guild_config_revisions;
+DROP TABLE IF EXISTS guild_invites;
+DROP TABLE IF EXISTS guild_messages;
+DROP TABLE IF EXISTS guild_channel_overwrites;
+DROP TABLE IF EXISTS guild_channels;
+DROP TABLE IF EXISTS guild_categories;
+DROP TABLE IF EXISTS guild_member_roles;
+DROP TABLE IF EXISTS guild_roles;
+DROP TABLE IF EXISTS guild_members;
+DROP TABLE IF EXISTS guilds;

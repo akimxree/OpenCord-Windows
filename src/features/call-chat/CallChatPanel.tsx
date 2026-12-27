@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react';
+import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import type { Attachment, Message } from '../chat/types';
@@ -7,6 +7,7 @@ import { t, useLocale } from '../../localization';
 
 export interface CallChatPanelProps {
   contactName: string;
+  avatarUrl?: string | null;
   width: number;
   messages: Message[];
   messagesLoading: boolean;
@@ -31,10 +32,28 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  contactName, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
+  contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
   attachmentPreviews, scrollRef, composer, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
+  const nearBottomRef = useRef(true);
+  const initialisedRef = useRef(false);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const frame = requestAnimationFrame(() => {
+      element.scrollTop = element.scrollHeight;
+      nearBottomRef.current = true;
+      initialisedRef.current = true;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scrollRef]);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !initialisedRef.current || !nearBottomRef.current) return;
+    const frame = requestAnimationFrame(() => { element.scrollTop = element.scrollHeight; });
+    return () => cancelAnimationFrame(frame);
+  }, [messages.length, scrollRef]);
   return (
     <aside className="call-chat-panel" style={{ width }} aria-label={t('callChat.aria', { name: contactName })}>
       <header className="call-chat-header">
@@ -46,7 +65,7 @@ export function CallChatPanel({
           <button type="button" className="call-chat-close" aria-label={t('callChat.close')} title={t('callChat.closeTitle')} onClick={onClose}><X size={16} /></button>
         </div>
       </header>
-      <div className="call-chat-scroll" ref={scrollRef} aria-live="polite">
+      <div className="call-chat-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
         <div className="message-stream">
           {messagesLoading && <div className="message-state">{t('chat.loading')}</div>}
           {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
@@ -64,7 +83,7 @@ export function CallChatPanel({
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable'));
             return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
-              {!message.mine && <Avatar name={contactName} size="sm" className="stream-avatar" />}
+              {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}

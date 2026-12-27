@@ -143,13 +143,18 @@ pub async fn upload(
     if !is_member {
         return Err(AppError::NotFound);
     }
-    let blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
-         ON f.user_low = CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
-         AND f.user_high = CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
-         WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='blocked')"
-    ).bind(user_id).bind(query.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
-    if blocked { return Err(AppError::BadRequest); }
+    let is_direct: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1 AND type='direct')"
+    ).bind(query.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if is_direct {
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
+             ON f.user_low=CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
+             AND f.user_high=CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
+             WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='accepted')"
+        ).bind(user_id).bind(query.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+        if !accepted { return Err(AppError::Forbidden); }
+    }
 
     if let Some(length) = headers.get(CONTENT_LENGTH) {
         let length = length.to_str().ok().and_then(|value| value.parse::<u64>().ok());
@@ -324,6 +329,8 @@ pub async fn upload(
         reply_to_message_id: None,
         reply_to_author: None,
         reply_to_content: None,
+        reactions: Vec::new(),
+        receipts: Vec::new(),
     };
 
     let attachment = AttachmentDto {
@@ -348,11 +355,13 @@ pub async fn upload(
     })?;
 
     for recipient_id in recipients {
+        let active = state.has_active_dialog(recipient_id, query.conversation_id).await;
         let _ = state.message_events.send(crate::state::MessageEvent {
             recipient_id,
             conversation_id: query.conversation_id,
             message: message.clone(),
             event: "message.created",
+            notify: !active && message.sender_id != recipient_id,
         });
     }
 

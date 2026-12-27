@@ -10,6 +10,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::{auth::hash_session_token, error::AppError, state::AppState};
+use super::message_actions::{actions_for_messages, ReactionDto, ReceiptDto};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +33,8 @@ pub struct MessageDto {
     pub reply_to_message_id: Option<Uuid>,
     pub reply_to_author: Option<String>,
     pub reply_to_content: Option<String>,
+    pub reactions: Vec<ReactionDto>,
+    pub receipts: Vec<ReceiptDto>,
 }
 
 #[derive(Serialize)]
@@ -71,6 +74,17 @@ fn fanout_to_self(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("self"))
 }
 
+pub(crate) async fn authenticated_session(state: &AppState, headers: &HeaderMap) -> Result<(Uuid, Uuid), AppError> {
+    let token_hash = hash_session_token(bearer(headers)?);
+    let row = sqlx::query("SELECT id, user_id FROM sessions WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()")
+        .bind(token_hash)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| { tracing::error!(error = %e, "message auth lookup failed"); AppError::Internal })?
+        .ok_or(AppError::Unauthorized)?;
+    Ok((row.try_get("user_id").map_err(|_| AppError::Internal)?, row.try_get("id").map_err(|_| AppError::Internal)?))
+}
+
 pub(crate) async fn authenticated_user(state: &AppState, headers: &HeaderMap) -> Result<Uuid, AppError> {
     let token_hash = hash_session_token(bearer(headers)?);
     sqlx::query_scalar(
@@ -102,6 +116,8 @@ fn message_from_row(row: &sqlx::postgres::PgRow) -> Result<MessageDto, AppError>
         reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
         reply_to_author: row.try_get("reply_to_author").map_err(|_| AppError::Internal)?,
         reply_to_content: row.try_get("reply_to_content").map_err(|_| AppError::Internal)?,
+        reactions: Vec::new(),
+        receipts: Vec::new(),
     })
 }
 
@@ -111,25 +127,125 @@ async fn fetch_message(db: &sqlx::PgPool, id: Uuid) -> Result<MessageDto, AppErr
         .fetch_one(db)
         .await
         .map_err(|e| { tracing::error!(error = %e, "message projection query failed"); AppError::Internal })?;
-    message_from_row(&row)
+    let mut message = message_from_row(&row)?;
+    hydrate_message_actions(db, std::slice::from_mut(&mut message)).await?;
+    Ok(message)
 }
 
-// There are exactly two provisioned accounts. This endpoint creates their one
-// direct conversation on first use and otherwise returns the existing one.
+async fn hydrate_message_actions(
+    db: &sqlx::PgPool,
+    messages: &mut [MessageDto],
+) -> Result<(), AppError> {
+    let ids = messages.iter().map(|message| message.id).collect::<Vec<_>>();
+    let (mut reactions, mut receipts) = actions_for_messages(db, &ids).await?;
+    for message in messages {
+        message.reactions = reactions.remove(&message.id).unwrap_or_default();
+        message.receipts = receipts.remove(&message.id).unwrap_or_default();
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct DirectQuery {
+    pub user_id: Option<Uuid>,
+}
+
+#[derive(Deserialize)]
+pub struct DirectRequest {
+    #[serde(alias = "userId")]
+    pub user_id: Option<Uuid>,
+}
+
 pub async fn direct_conversation(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<DirectQuery>,
+) -> Result<Json<ConversationDto>, AppError> {
+    direct_conversation_impl(state, headers, query.user_id).await
+}
+
+pub async fn create_direct_conversation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<DirectRequest>,
+) -> Result<Json<ConversationDto>, AppError> {
+    direct_conversation_impl(state, headers, input.user_id).await
+}
+
+async fn direct_conversation_impl(
+    state: AppState,
+    headers: HeaderMap,
+    target_user_id: Option<Uuid>,
 ) -> Result<Json<ConversationDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let peer_row = sqlx::query(
-        "SELECT id, username, display_name, status FROM users WHERE id <> $1 ORDER BY created_at LIMIT 1"
-    )
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| { tracing::error!(error = %e, "peer lookup failed"); AppError::Internal })?
-    .ok_or(AppError::BadRequest)?;
+    if target_user_id == Some(user_id) {
+        return Err(AppError::BadRequest);
+    }
 
+    let mut conversation_id: Option<Uuid> = if let Some(peer_id) = target_user_id {
+        sqlx::query_scalar(
+            "SELECT c.id FROM conversations c \
+             JOIN conversation_members cm ON cm.conversation_id = c.id \
+             WHERE c.type = 'direct' AND cm.user_id IN ($1, $2) \
+             GROUP BY c.id HAVING COUNT(*) = 2 AND COUNT(*) FILTER (WHERE cm.user_id IN ($1,$2)) = 2 \
+             ORDER BY c.updated_at DESC LIMIT 1"
+        )
+        .bind(user_id).bind(peer_id)
+        .fetch_optional(&state.db).await
+        .map_err(|e| { tracing::error!(error = %e, "conversation lookup failed"); AppError::Internal })?
+    } else {
+        // Backward compatibility: an explicitly addressed request is required
+        // to create a chat, while an old client without a target may continue
+        // to open an already existing (including legacy) direct history.
+        sqlx::query_scalar(
+            "SELECT c.id FROM conversations c \
+             JOIN conversation_members mine ON mine.conversation_id=c.id AND mine.user_id=$1 \
+             WHERE c.type='direct' ORDER BY c.updated_at DESC LIMIT 1"
+        )
+        .bind(user_id).fetch_optional(&state.db).await
+        .map_err(|e| { tracing::error!(error = %e, "legacy direct lookup failed"); AppError::Internal })?
+    };
+
+    if conversation_id.is_none() {
+        let peer_id = target_user_id.ok_or(AppError::BadRequest)?;
+        let target_exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
+            .bind(peer_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+        if !target_exists { return Err(AppError::NotFound); }
+        let (low, high) = if user_id < peer_id { (user_id, peer_id) } else { (peer_id, user_id) };
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='accepted')"
+        ).bind(low).bind(high).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+        if !accepted { return Err(AppError::Forbidden); }
+
+        let mut tx = state.db.begin().await.map_err(|e| { tracing::error!(error = %e, "conversation transaction failed"); AppError::Internal })?;
+        sqlx::query("SELECT pg_advisory_xact_lock(710202612)").execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+        let existing: Option<Uuid> = sqlx::query_scalar(
+            "SELECT c.id FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id \
+             WHERE c.type='direct' AND cm.user_id IN ($1,$2) GROUP BY c.id \
+             HAVING COUNT(*)=2 AND COUNT(*) FILTER (WHERE cm.user_id IN ($1,$2))=2 LIMIT 1"
+        ).bind(user_id).bind(peer_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+        let id = if let Some(id) = existing { id } else {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO conversations (id, type) VALUES ($1, 'direct')")
+                .bind(id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+            sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1,$2),($1,$3)")
+                .bind(id).bind(user_id).bind(peer_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+            id
+        };
+        tx.commit().await.map_err(|_| AppError::Internal)?;
+        conversation_id = Some(id);
+    }
+    let conversation_id = conversation_id.ok_or(AppError::BadRequest)?;
+
+    let peer_row = sqlx::query(
+        "SELECT u.id, u.username, u.display_name, u.status \
+         FROM conversation_members mine \
+         JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id AND theirs.user_id<>mine.user_id \
+         JOIN users u ON u.id=theirs.user_id \
+         WHERE mine.conversation_id=$1 AND mine.user_id=$2 AND mine.conversation_id IN \
+           (SELECT id FROM conversations WHERE type='direct') LIMIT 1"
+    ).bind(conversation_id).bind(user_id).fetch_optional(&state.db).await
+        .map_err(|e| { tracing::error!(error = %e, "direct peer lookup failed"); AppError::Internal })?.ok_or(AppError::Unauthorized)?;
     let peer = PeerDto {
         id: peer_row.try_get("id").map_err(|_| AppError::Internal)?,
         username: peer_row.try_get("username").map_err(|_| AppError::Internal)?,
@@ -137,46 +253,16 @@ pub async fn direct_conversation(
         status: peer_row.try_get("status").map_err(|_| AppError::Internal)?,
     };
 
-    let mut tx = state.db.begin().await.map_err(|e| { tracing::error!(error = %e, "conversation transaction failed"); AppError::Internal })?;
-    sqlx::query("SELECT pg_advisory_xact_lock(710202612)")
-        .execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
-
-    let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT c.id FROM conversations c \
-         JOIN conversation_members cm ON cm.conversation_id = c.id \
-         WHERE c.type = 'direct' \
-         GROUP BY c.id \
-         HAVING COUNT(*) = 2 AND COUNT(*) FILTER (WHERE cm.user_id IN ($1, $2)) = 2 \
-         LIMIT 1"
-    )
-    .bind(user_id).bind(peer.id)
-    .fetch_optional(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "conversation lookup failed"); AppError::Internal })?;
-
-    let conversation_id = if let Some(id) = existing {
-        id
-    } else {
-        let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO conversations (id, type) VALUES ($1, 'direct')")
-            .bind(id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
-        sqlx::query("INSERT INTO conversation_members (conversation_id, user_id) VALUES ($1, $2), ($1, $3)")
-            .bind(id).bind(user_id).bind(peer.id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
-        id
-    };
-    tx.commit().await.map_err(|_| AppError::Internal)?;
-
     let rows = sqlx::query(
         "SELECT id, sender_id, content, created_at, edited_at, deleted_at, reply_to_message_id, reply_to_author, reply_to_content FROM ( \
             SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, \
-                   (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, \
-                   (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content \
-            FROM messages m WHERE m.conversation_id = $1 \
-            ORDER BY m.created_at DESC, m.id DESC LIMIT 50 \
+                   (SELECT u.display_name FROM messages original JOIN users u ON u.id=original.sender_id WHERE original.id=m.reply_to_message_id) AS reply_to_author, \
+                   (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id=m.reply_to_message_id) AS reply_to_content \
+            FROM messages m WHERE m.conversation_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT 50 \
          ) recent ORDER BY created_at ASC, id ASC"
-    )
-    .bind(conversation_id)
-    .fetch_all(&state.db).await.map_err(|e| { tracing::error!(error = %e, "message history query failed"); AppError::Internal })?;
-
-    let messages = rows.into_iter().map(|row| Ok(MessageDto {
+    ).bind(conversation_id).fetch_all(&state.db).await
+        .map_err(|e| { tracing::error!(error = %e, "message history query failed"); AppError::Internal })?;
+    let mut messages = rows.into_iter().map(|row| Ok(MessageDto {
         id: row.try_get("id").map_err(|_| AppError::Internal)?,
         sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
         content: row.try_get("content").map_err(|_| AppError::Internal)?,
@@ -186,8 +272,10 @@ pub async fn direct_conversation(
         reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
         reply_to_author: row.try_get("reply_to_author").unwrap_or(None),
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
+        reactions: Vec::new(),
+        receipts: Vec::new(),
     })).collect::<Result<Vec<_>, AppError>>()?;
-
+    hydrate_message_actions(&state.db, &mut messages).await?;
     Ok(Json(ConversationDto { conversation_id, peer, messages }))
 }
 
@@ -235,10 +323,86 @@ pub async fn conversation_by_id(
         reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
         reply_to_author: row.try_get("reply_to_author").unwrap_or(None),
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
+        reactions: Vec::new(),
+        receipts: Vec::new(),
     })).collect::<Result<Vec<_>, AppError>>()?;
     messages.reverse();
+    hydrate_message_actions(&state.db, &mut messages).await?;
     Ok(Json(ConversationDto { conversation_id, peer, messages }))
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSummaryDto {
+    pub conversation_id: Uuid,
+    pub peer: PeerDto,
+    pub last_message: Option<MessageDto>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// Inbox list: every direct conversation of the caller with the peer and the
+/// latest message. Message content stays encrypted here; the desktop client
+/// decrypts the single preview message per conversation in the Rust layer.
+pub async fn list_conversations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ConversationSummaryDto>>, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    let rows = sqlx::query(
+        "SELECT c.id AS conversation_id, c.updated_at, \
+                u.id AS peer_id, u.username AS peer_username, u.display_name AS peer_display_name, u.status AS peer_status, \
+                lm.id AS last_id, lm.sender_id AS last_sender_id, lm.content AS last_content, lm.created_at AS last_created_at, \
+                lm.edited_at AS last_edited_at, lm.deleted_at AS last_deleted_at, lm.reply_to_message_id AS last_reply_to_message_id \
+         FROM conversations c \
+         JOIN conversation_members mine ON mine.conversation_id = c.id AND mine.user_id = $1 \
+         JOIN conversation_members other ON other.conversation_id = c.id AND other.user_id <> $1 \
+         JOIN users u ON u.id = other.user_id \
+         LEFT JOIN LATERAL ( \
+             SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id \
+             FROM messages m WHERE m.conversation_id = c.id \
+             ORDER BY m.created_at DESC, m.id DESC LIMIT 1 \
+         ) lm ON true \
+         WHERE c.type = 'direct' \
+         ORDER BY COALESCE(lm.created_at, c.updated_at) DESC \
+         LIMIT 200"
+    )
+    .bind(user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| { tracing::error!(error = %e, "conversation list query failed"); AppError::Internal })?;
+
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let conversation_id: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
+        let updated_at: DateTime<Utc> = row.try_get("updated_at").map_err(|_| AppError::Internal)?;
+        let peer = PeerDto {
+            id: row.try_get("peer_id").map_err(|_| AppError::Internal)?,
+            username: row.try_get("peer_username").map_err(|_| AppError::Internal)?,
+            display_name: row.try_get("peer_display_name").map_err(|_| AppError::Internal)?,
+            status: row.try_get("peer_status").map_err(|_| AppError::Internal)?,
+        };
+        let last_id: Option<Uuid> = row.try_get("last_id").map_err(|_| AppError::Internal)?;
+        let last_message = match last_id {
+            Some(id) => Some(MessageDto {
+                id,
+                sender_id: row.try_get::<Option<Uuid>, _>("last_sender_id").map_err(|_| AppError::Internal)?.ok_or(AppError::Internal)?,
+                content: row.try_get::<Option<String>, _>("last_content").map_err(|_| AppError::Internal)?.unwrap_or_default(),
+                created_at: row.try_get::<Option<DateTime<Utc>>, _>("last_created_at").map_err(|_| AppError::Internal)?.ok_or(AppError::Internal)?,
+                edited_at: row.try_get("last_edited_at").map_err(|_| AppError::Internal)?,
+                deleted_at: row.try_get("last_deleted_at").map_err(|_| AppError::Internal)?,
+                reply_to_message_id: row.try_get("last_reply_to_message_id").map_err(|_| AppError::Internal)?,
+                reply_to_author: None,
+                reply_to_content: None,
+                reactions: Vec::new(),
+                receipts: Vec::new(),
+            }),
+            None => None,
+        };
+        items.push(ConversationSummaryDto { conversation_id, peer, last_message, updated_at });
+    }
+    Ok(Json(items))
+}
+
 
 pub async fn history(
     State(state): State<AppState>,
@@ -286,8 +450,11 @@ pub async fn history(
         reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
         reply_to_author: row.try_get("reply_to_author").unwrap_or(None),
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
+        reactions: Vec::new(),
+        receipts: Vec::new(),
     })).collect::<Result<Vec<_>, AppError>>()?;
     messages.reverse();
+    hydrate_message_actions(&state.db, &mut messages).await?;
     Ok(Json(messages))
 }
 
@@ -307,13 +474,21 @@ pub async fn send(
     )
     .bind(input.conversation_id).bind(user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if !is_member { return Err(AppError::Unauthorized); }
-    let blocked: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
-         ON f.user_low = CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
-         AND f.user_high = CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
-         WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='blocked')"
-    ).bind(user_id).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
-    if blocked { return Err(AppError::BadRequest); }
+    let is_direct: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1 AND type='direct')"
+    ).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if is_direct {
+        // Owner policy: new messages in a direct conversation require an
+        // accepted friendship. Removing a friend preserves readable history,
+        // but closes the conversation to further messages.
+        let accepted: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
+             ON f.user_low=CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
+             AND f.user_high=CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
+             WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='accepted')"
+        ).bind(user_id).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+        if !accepted { return Err(AppError::Forbidden); }
+    }
 
     // Idempotent retry: the same client-generated UUID must return the already
     // stored message instead of inserting a duplicate.
@@ -399,11 +574,13 @@ pub async fn send(
     // clients keep the previous recipients-only behavior.
     let event_recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { recipients };
     for recipient_id in event_recipients {
+        let active = state.has_active_dialog(recipient_id, input.conversation_id).await;
         let _ = state.message_events.send(crate::state::MessageEvent {
             recipient_id,
             conversation_id: input.conversation_id,
             message: message.clone(),
             event: "message.created",
+            notify: !active && message.sender_id != recipient_id,
         });
     }
 
@@ -434,7 +611,7 @@ pub async fn edit(
     let members = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1")
         .bind(conversation_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
     let recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { members.into_iter().filter(|id| *id != user_id).collect() };
-    for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.updated" }); }
+    for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.updated", notify: false }); }
     Ok(Json(message))
 }
 
@@ -473,7 +650,7 @@ pub async fn delete(
     let members = sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1")
         .bind(conversation_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
     let recipients: Vec<Uuid> = if fanout_to_self(&headers) { members } else { members.into_iter().filter(|id| *id != user_id).collect() };
-    for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.deleted" }); }
+    for recipient_id in recipients { let _ = state.message_events.send(crate::state::MessageEvent { recipient_id, conversation_id, message: message.clone(), event: "message.deleted", notify: false }); }
     Ok(Json(message))
 }
 

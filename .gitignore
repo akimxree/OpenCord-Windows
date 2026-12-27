@@ -78,15 +78,17 @@ src-tauri/gen/android/.gradle/
 *.pre-platform-merge
 /server-merge-diff.txt
 
-# Local UI screenshots and test artifacts
-/docs/screenshots/
+# Generated UI-test screenshots; curated documentation images live in docs/screenshots
+/docs/screenshots/sheets/
+/docs/screenshots/v3/
+/docs/screenshots/v4/
+/docs/screenshots/v5/
+/docs/screenshots/v6/
+/docs/screenshots/visual/
 
 # Internal development notes
 /docs/NEXT_AGENT_PROMPT.md
 
-# Documentation and local development artifacts
-/docs/
-/server/*.md
 *.log
 *.tmp
 *.bak
@@ -101,8 +103,3 @@ src-tauri/gen/android/.gradle/
 /coverage/
 
 # Local legacy documentation
-/*.md
-/*.txt
-/deploy/*.md
-/docs/
-/server/*.md

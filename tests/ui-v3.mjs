@@ -29,16 +29,24 @@ function mockTauri() {
     { id: 'm6', senderId: 'u-self', content: 'Deal. I’ll keep the header and composer exactly where they are.', createdAt: iso(35) },
   ];
   const reactions = { m5: [{ userId: 'u-self', emoji: '👍', createdAt: iso(34) }] };
+  const callbacks = new Map();
+  const events = new Map();
+  let nextId = 1;
+  window.__emit = (event, payload) => {
+    const cb = callbacks.get(events.get(event));
+    if (cb) cb({ event, id: events.get(event), payload });
+  };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
-    transformCallback() { return 1; },
-    unregisterCallback() {},
+    transformCallback(cb) { const id = nextId++; callbacks.set(id, cb); return id; },
+    unregisterCallback(id) { callbacks.delete(id); },
     convertFileSrc(p) { return p; },
     invoke: async (cmd, args) => {
       switch (cmd) {
         case 'auth_restore': return self;
         case 'messages_direct': return { conversationId: 'c-1', peer, messages };
+        case 'messages_history': return [];
         case 'messages_reactions': return [...(reactions[args?.messageId] || [])];
         case 'messages_reaction_add': {
           const list = reactions[args.messageId] || [];
@@ -57,7 +65,7 @@ function mockTauri() {
         case 'devices_list': return [];
         case 'check_updates': return { available: false, currentVersion: '0.2.0', latestVersion: '0.2.0', notes: '', url: '', sha256: '', pubDate: iso(0) };
         case 'profile_avatar_get': case 'profile_banner_get': case 'local_history_load': return null;
-        case 'plugin:event|listen': return 1;
+        case 'plugin:event|listen': events.set(args.event, args.handler); return args.handler;
         default: return null;
       }
     },
@@ -91,6 +99,8 @@ async function openApp(browser, { width, height, touch = false, mobile = false, 
   await page.waitForSelector('.conversation-stage', { state: 'attached', timeout: 20000 });
   await page.waitForSelector('.stream-message', { state: 'attached' });
   await page.waitForTimeout(550);
+  await page.evaluate(() => window.__emit('ws-status', 'connected'));
+  await page.waitForTimeout(120);
   return { context, page };
 }
 

@@ -12,5 +12,11 @@ pub mod presence;
 pub mod message_actions;
 pub mod devices;
 pub mod friends;
+pub mod history_transfer;
 
 pub mod push;
+
+pub mod activity;
+
+pub mod guilds;
+pub mod selfhost;

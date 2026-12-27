@@ -52,6 +52,7 @@ function mockTauri() {
       switch (cmd) {
         case 'auth_restore': return current;
         case 'messages_direct': return { conversationId: 'c-1', peer, messages };
+        case 'messages_history': return [];
         case 'messages_reactions': return [];
         case 'messages_receipts': return [];
         case 'presence_list': return [{ userId: 'u-sam', status: 'online' }];
@@ -92,6 +93,8 @@ async function openApp(browser, { width, height, touch = false, mobile = false, 
   await page.waitForSelector('.conversation-stage', { state: 'attached', timeout: 20000 });
   await page.waitForSelector('.stream-message', { state: 'attached' });
   await page.waitForTimeout(500);
+  await page.evaluate(() => window.__emit('ws-status', 'connected'));
+  await page.waitForTimeout(120);
   return { context, page };
 }
 
@@ -117,6 +120,7 @@ async function run() {
     // ------------------------------------------------------------ PC: Friends
     {
       const { context, page } = await openApp(browser, { width: 1440, height: 900 });
+      await page.screenshot({ path: path.join(SHOTS, 'pc-1440-chat.png') });
       await page.getByRole('button', { name: 'Friends', exact: true }).click();
       await page.waitForSelector('.friends-view');
       await page.waitForTimeout(600);
@@ -128,7 +132,7 @@ async function run() {
       assert.match(await page.locator('.feature-head h2').innerText(), /Friends/);
       assert.equal(await page.locator('.friends-tab').count(), 4);
       assert.equal(await page.locator('.friends-panel .friend-card').count(), 6, 'all: 3 friends + 1 incoming + 1 outgoing + 1 blocked');
-      assert.equal(await page.locator('.friends-panel .friend-action').count(), 11, 'every overview action is still rendered');
+      assert.equal(await page.locator('.friends-panel .friend-action').count(), 14, 'every overview action is still rendered plus one Message action per accepted friend');
       assert.ok((await page.locator('.friends-panel').innerText()).includes('Accept'));
       await page.screenshot({ path: path.join(SHOTS, 'pc-1440-friends.png') });
 
@@ -169,6 +173,8 @@ async function run() {
     // ------------------------------------------------------------ PC: Notifications
     {
       const { context, page } = await openApp(browser, { width: 1440, height: 900 });
+      await page.getByRole('button', { name: 'Friends', exact: true }).click();
+      await page.waitForSelector('.friends-view');
       await seedNotifications(page);
       assert.equal(await page.locator('.notification-badge').count(), 1, 'unread badge appears after incoming events');
       await page.locator('.rail-item[aria-label="Notifications"]').click();
@@ -239,7 +245,7 @@ async function run() {
       assert.equal(await page.locator('.account-field input').inputValue(), 'Alex');
       assert.equal(await page.locator('.account-field textarea').inputValue(), 'Designing quiet software.');
       assert.equal(await page.locator('.account-privacy-grid .account-check').count(), 4);
-      assert.equal(await page.locator('.account-link').count(), 4);
+      assert.equal(await page.locator('.account-link').count(), 5, 'password, audit, notifications, language + history transfer');
       assert.ok(await page.locator('.account-signout').isVisible());
       await page.screenshot({ path: path.join(SHOTS, 'pc-1440-account.png') });
 

@@ -1,0 +1,56 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: opencord-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-opencord}
+      POSTGRES_USER: ${POSTGRES_USER:-opencord}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=30", "-c", "work_mem=4MB"]
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - opencord_internal
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    container_name: opencord-coturn
+    restart: unless-stopped
+    profiles: ["turn"]
+    environment:
+      TURN_SHARED_SECRET: ${TURN_SHARED_SECRET:-}
+      TURN_REALM: ${TURN_REALM:-opencord}
+      TURN_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ -z "$$TURN_SHARED_SECRET" ]; then
+          echo "TURN_SHARED_SECRET is required when the turn profile is enabled" >&2
+          exit 1
+        fi
+        EXTRA_ARGS=""
+        if [ -n "$$TURN_EXTERNAL_IP" ]; then EXTRA_ARGS="--external-ip=$$TURN_EXTERNAL_IP"; fi
+        exec turnserver --no-cli --fingerprint --lt-cred-mech --use-auth-secret           --static-auth-secret="$$TURN_SHARED_SECRET" --realm="$$TURN_REALM"           --listening-ip=0.0.0.0 --listening-port=3478           --min-port=49160 --max-port=49200 --no-multicast-peers           --no-tls --no-dtls $$EXTRA_ARGS
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    networks:
+      - opencord_internal
+
+volumes:
+  postgres_data:
+
+networks:
+  opencord_internal:
+    driver: bridge

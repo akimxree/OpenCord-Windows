@@ -1,8 +1,10 @@
 use sqlx::PgPool;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::sync::broadcast;
+use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use tokio::sync::{broadcast, RwLock};
 use crate::rate_limit::RateLimiter;
 
 #[derive(Clone)]
@@ -11,6 +13,7 @@ pub struct AppState {
     pub version: &'static str,
     pub db: PgPool,
     pub storage_dir: PathBuf,
+    pub active_dialogs: Arc<RwLock<HashMap<(uuid::Uuid, uuid::Uuid), ActiveDialog>>>,
     pub message_events: broadcast::Sender<MessageEvent>,
     pub message_action_events: broadcast::Sender<serde_json::Value>,
     pub call_events: broadcast::Sender<CallEvent>,
@@ -25,6 +28,8 @@ pub struct AppState {
     pub password_limiter: Arc<RateLimiter>,
     pub friend_request_limiter: Arc<RateLimiter>,
     pub registration_limiter: Arc<RateLimiter>,
+    /// Single-flight guard for Git config sync: one sync per guild at a time.
+    pub guild_sync_locks: Arc<tokio::sync::Mutex<HashSet<uuid::Uuid>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -52,14 +57,41 @@ pub struct FriendEvent {
 }
 
 #[derive(Clone, Debug)]
+pub struct ActiveDialog {
+    pub conversation_id: uuid::Uuid,
+    pub expires_at: Instant,
+}
+
+#[derive(Clone, Debug)]
 pub struct MessageEvent {
     pub recipient_id: uuid::Uuid,
     pub conversation_id: uuid::Uuid,
     pub message: crate::routes::messages::MessageDto,
     pub event: &'static str,
+    pub notify: bool,
 }
 
 impl AppState {
+    /// Records a short-lived active dialog heartbeat. The tuple is keyed by
+    /// user and session so a closed tab cannot clear another device's state.
+    pub async fn set_active_dialog(&self, user_id: uuid::Uuid, session_id: uuid::Uuid, conversation_id: Option<uuid::Uuid>, ttl: Duration) {
+        let mut entries = self.active_dialogs.write().await;
+        let now = Instant::now();
+        entries.retain(|_, value| value.expires_at > now);
+        match conversation_id {
+            Some(conversation_id) => {
+                entries.insert((user_id, session_id), ActiveDialog { conversation_id, expires_at: now + ttl });
+            }
+            None => { entries.remove(&(user_id, session_id)); }
+        }
+    }
+
+    pub async fn has_active_dialog(&self, user_id: uuid::Uuid, conversation_id: uuid::Uuid) -> bool {
+        let now = Instant::now();
+        let entries = self.active_dialogs.read().await;
+        entries.iter().any(|((owner, _), dialog)| *owner == user_id && dialog.conversation_id == conversation_id && dialog.expires_at > now)
+    }
+
     pub fn new(db: PgPool) -> Self {
         Self::with_storage_dir(db, PathBuf::from("storage"))
     }
@@ -75,6 +107,7 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION"),
             db,
             storage_dir,
+            active_dialogs: Arc::new(RwLock::new(HashMap::new())),
             message_events,
             message_action_events,
             call_events,
@@ -87,6 +120,7 @@ impl AppState {
             password_limiter: Arc::new(RateLimiter::new(5, Duration::from_secs(300))),
             friend_request_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(60))),
             registration_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
+            guild_sync_locks: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         }
     }
 }

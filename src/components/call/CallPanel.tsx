@@ -1,4 +1,4 @@
-﻿import { useEffect, useState, type RefObject } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 import {
   Check, Maximize2, MessageSquare, Mic, MicOff, Phone, PhoneOff,
   ScreenShare, ScreenShareOff, Video, VideoOff, Volume2,
@@ -10,6 +10,7 @@ import { t, useLocale, localizeCallError } from '../../localization';
 
 export interface CallPanelProps {
   contactName: string;
+  avatarUrl?: string | null;
   isAndroidRuntime?: boolean;
   status: 'outgoing' | 'incoming' | 'connecting' | 'connected' | 'error';
   error?: string;
@@ -56,7 +57,7 @@ export function formatCallDuration(seconds: number) {
  * at any moment through the same dock.
  */
 export function CallPanel({
-  contactName, isAndroidRuntime = false, status, error, muted, cameraEnabled, remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled,
+  contactName, avatarUrl, isAndroidRuntime = false, status, error, muted, cameraEnabled, remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled,
   screenAudioVolume, screenAudioAvailable, screenAudioWarning, screenQualityLabel, chatOpen, unreadChatCount,
   remoteScreenAudioActive, remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef, stickers, incomingStickersAllowed, onIncomingStickersChange,
   onAccept, onReject, onToggleMute, onToggleCamera, onToggleScreenShare, onToggleChat,
@@ -102,9 +103,9 @@ export function CallPanel({
       <div className="video-call-topline">
         <div className="video-call-participant-label">
           <span className="call-live-indicator"><i /> {statusLabel}</span>
-          {status === 'connected' && <><span className="video-call-top-separator">В·</span><strong className="video-call-duration">{formatCallDuration(elapsed)}</strong></>}
+          {status === 'connected' && <><span className="video-call-top-separator">·</span><strong className="video-call-duration">{formatCallDuration(elapsed)}</strong></>}
         </div>
-        <span className="video-call-secure"><Check size={12} /> P2P В· WebRTC</span>
+        {status === 'connected' && <span className="video-call-secure"><Check size={12} /> P2P · WebRTC</span>}
       </div>
 
       <div className="video-call-scene">
@@ -114,28 +115,28 @@ export function CallPanel({
           <div className="sticker-overlay" aria-hidden="true">{stickers?.map((sticker) => <span key={sticker.id} className="sticker-overlay-item" style={{ left: `${sticker.x * 100}%`, top: `${sticker.y * 100}%`, fontSize: `${sticker.size}px` }}>{sticker.emoji}</span>)}</div>
           {isPending && <div className="video-call-placeholder">
             <div className="video-call-scene-glow" />
-            <div className="video-call-placeholder-avatar">{initials}</div>
+            <div className="video-call-placeholder-avatar">{avatarUrl ? <img src={avatarUrl} alt="" /> : initials}</div>
             <strong>{contactName}</strong>
             <span>{status === 'incoming' ? t('call.incoming') : status === 'outgoing' ? t('call.waitingPeer') : t('call.connecting')}</span>
             <div className="video-call-pending-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: `${(index % 8) * -0.12}s` }} />)}</div>
           </div>}
           {status === 'error' && <div className="video-call-error-overlay"><strong>{t('call.connectErrorTitle')}</strong><span>{(error && localizeCallError(error)) || t('call.connectErrorBody')}</span></div>}
           {status === 'connected' && !remoteHasVideo && <div className="video-call-placeholder call-panel-audio-stage">
-            <div className="video-call-placeholder-avatar">{initials}</div>
+            <div className="video-call-placeholder-avatar">{avatarUrl ? <img src={avatarUrl} alt="" /> : initials}</div>
             <strong>{contactName}</strong>
             <span>{screenSharing ? t('call.youSharing') : cameraEnabled ? t('call.waitingVideo') : t('call.audioActive')}</span>
             <div className="video-call-pending-wave" aria-hidden="true">{Array.from({ length: 24 }, (_, index) => <i key={index} style={{ animationDelay: `${(index % 8) * -0.12}s` }} />)}</div>
             <div className="call-panel-audio-caption"><Mic size={13} /> {muted ? t('call.micOff') : t('call.micOn')}</div>
           </div>}
           {status === 'connected' && <span className="video-call-name-tag">{contactName}{!remoteHasVideo && cameraEnabled ? t('call.cameraOnSuffix') : ''}</span>}
-          <div className="video-call-scene-status"><i />{screenSharing ? t('call.screenSharingActive') : status === 'connected' ? (remoteHasVideo ? t('call.secureConnection') : t('call.voiceOptionalCamera')) : 'P2P В· WebRTC'}</div>
+          <div className="video-call-scene-status"><i />{screenSharing ? t('call.screenSharingActive') : status === 'connected' ? (remoteHasVideo ? t('call.secureConnection') : t('call.voiceOptionalCamera')) : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps')}</div>
         </div>
         {selfTileVisible && <div className={`video-call-self-tile${!cameraEnabled && !screenSharing ? ' is-camera-off' : ''}`}>
           <video ref={localVideoRef} className="video-call-local-video" autoPlay muted playsInline />
           {!cameraEnabled && !screenSharing && <div className="video-call-self-avatar"><VideoOff size={20} /></div>}
           <div className="video-call-self-meta"><span>{screenSharing ? t('call.yourScreen') : t('call.you')}</span>{muted && <MicOff size={12} />}</div>
         </div>}
-        {(remoteHasVideo || screenSharing) && <button type="button" className="video-call-expand" aria-label={shareExpanded ? 'РЎРІРµСЂРЅСѓС‚СЊ РґРµРјРѕРЅСЃС‚СЂР°С†РёСЋ' : t('call.expandVideo')} title={shareExpanded ? 'РЎРІРµСЂРЅСѓС‚СЊ РґРµРјРѕРЅСЃС‚СЂР°С†РёСЋ' : t('call.expandVideo')} onClick={() => setShareExpanded((value) => !value)}><Maximize2 size={16} /></button>}
+        {(remoteHasVideo || screenSharing) && <button type="button" className="video-call-expand" aria-label={shareExpanded ? 'Свернуть демонстрацию' : t('call.expandVideo')} title={shareExpanded ? 'Свернуть демонстрацию' : t('call.expandVideo')} onClick={() => setShareExpanded((value) => !value)}><Maximize2 size={16} /></button>}
       </div>
 
       <div className="video-call-bottom">

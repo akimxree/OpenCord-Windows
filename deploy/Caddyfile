@@ -1,0 +1,9 @@
+# OpenCord self-host reverse proxy.
+# Default (OPENCORD_DOMAIN unset/localhost): plain HTTP on container port 80,
+# published on host port 8080 by docker-compose.yml.
+# With a real domain Caddy obtains and renews a Let's Encrypt certificate
+# automatically (ports 80/443 must be reachable from the internet).
+{$OPENCORD_DOMAIN:localhost} {
+	encode zstd gzip
+	reverse_proxy backend:3000
+}

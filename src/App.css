@@ -1537,3 +1537,6 @@ textarea:focus-visible,
 .audit-row { padding: 6px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; overflow-wrap: anywhere; }
 .audit-row strong { font-size: 11px; }
 .audit-row small { display: block; margin-top: 2px; color: #9a9ca8; font-size: 10px; }
+
+/* Inbox: every direct conversation is listed and the sidebar scrolls. */
+.conversation-list{display:flex;flex-direction:column;gap:2px;min-width:0}

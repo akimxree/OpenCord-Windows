@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import { AtSign, Trash2 } from 'lucide-react';
 import { Avatar, Modal } from '../ui';
-import { t, useLocale, type MessageKey } from '../../localization';
+import { DevBadge } from '../ui/DevBadge';
+import { t, useLocale, localizeError, type MessageKey } from '../../localization';
 
 export type FriendUser = { id: string; username: string; displayName: string; status: string };
 export type FriendsOverview = { friends: FriendUser[]; incoming: FriendUser[]; outgoing: FriendUser[]; blocked: FriendUser[] };
@@ -68,7 +71,7 @@ export function PasswordModal({ current, next, saving, error, done, busy, recove
 /* ------------------------------------------------------------------ */
 function FriendRow({ user, children }: { user: FriendUser; children: React.ReactNode }) {
   return <div className="friend-row">
-    <div><strong>{user.displayName}</strong><small>@{user.username}</small></div>
+    <div><strong>{user.displayName}</strong><DevBadge username={user.username} /><small>@{user.username}</small></div>
     {children}
   </div>;
 }
@@ -192,7 +195,7 @@ export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose
           <Avatar src={avatarUrl ?? undefined} name={profile.displayName} size="xl" />
         </span>
         <div className="peer-profile-title">
-          <h3>{profile.displayName}</h3>
+          <h3>{profile.displayName} <DevBadge username={profile.username} /></h3>
           <p><AtSign size={13} aria-hidden="true" />{profile.username}</p>
         </div>
         <span className={`peer-profile-status peer-profile-status--${statusKey}`}><i aria-hidden="true" />{statusLabel}</span>
@@ -233,5 +236,102 @@ export function ConfirmDeleteModal({ onCancel, onConfirm }: { onCancel: () => vo
     </>}
   >
     {null}
+  </Modal>;
+}
+
+/* ------------------------------------------------------------------ */
+/* Linked-device history transfer                                      */
+/* ------------------------------------------------------------------ */
+type TransferDevice = { id: string; name: string; createdAt?: string; lastSeenAt?: string; revokedAt?: string | null; current?: boolean };
+type TransferStart = { id: string; code: string; expiresAt: string; sourceDeviceId: string; targetDeviceId: string; targetDeviceName: string };
+type TransferClaim = { id: string; sourceDeviceId: string; sourceDeviceName: string; sourcePublicKey: string; expiresAt: string };
+type TransferImport = { importedMessages: number; importedSessions: number; serverAcknowledged: boolean };
+
+/**
+ * Linked-device transfer: the source device encrypts its decrypted history and
+ * ratchet sessions for one confirmed target device. Only ciphertext transits
+ * the server; the one-time code is shown on the source and typed on the target.
+ */
+export function HistoryTransferModal({ onClose, onImported }: { onClose: () => void; onImported?: () => void }) {
+  useLocale();
+  const [devices, setDevices] = useState<TransferDevice[]>([]);
+  const [loadingDevices, setLoadingDevices] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [started, setStarted] = useState<TransferStart | null>(null);
+  const [code, setCode] = useState('');
+  const [imported, setImported] = useState<TransferImport | null>(null);
+  const [revoked, setRevoked] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    invoke<TransferDevice[]>('devices_list')
+      .then((list) => { if (active) setDevices((list || []).filter((item) => !item.revokedAt && !item.current)); })
+      .catch((err) => { if (active) setError(localizeError(String(err))); })
+      .finally(() => { if (active) setLoadingDevices(false); });
+    return () => { active = false; };
+  }, []);
+
+  const startTransfer = async (target: TransferDevice) => {
+    setBusy(true); setError(''); setRevoked(false);
+    try {
+      setStarted(await invoke<TransferStart>('history_transfer_start', { targetDeviceId: target.id }));
+    } catch (err) { setError(localizeError(String(err))); }
+    finally { setBusy(false); }
+  };
+
+  const revoke = async () => {
+    if (!started) return;
+    setError('');
+    try { await invoke('history_transfer_revoke', { transferId: started.id }); setStarted(null); setRevoked(true); }
+    catch (err) { setError(localizeError(String(err))); }
+  };
+
+  const claimAndImport = async () => {
+    const normalized = code.replace(/\D/g, '');
+    if (normalized.length !== 8) { setError(t('transfer.codeInvalid')); return; }
+    setBusy(true); setError('');
+    try {
+      const claim = await invoke<TransferClaim>('history_transfer_claim', { code: normalized });
+      const result = await invoke<TransferImport>('history_transfer_import', { transferId: claim.id, code: normalized, sourcePublicKey: claim.sourcePublicKey });
+      setImported(result);
+      setCode('');
+      onImported?.();
+    } catch (err) { setError(localizeError(String(err))); }
+    finally { setBusy(false); }
+  };
+
+  return <Modal title={t('transfer.title')} eyebrow="OPENCORD / HISTORY TRANSFER" description={t('transfer.hint')} closeLabel={t('settings.close')} onClose={onClose} size="md">
+    <p className="oc-hint">{t('transfer.note')}</p>
+    {loadingDevices && <p className="oc-hint">{t('common.loading')}</p>}
+    {!loadingDevices && devices.length === 0 && <p className="oc-hint">{t('transfer.noDevices')}</p>}
+    {devices.length > 0 && !started && <div className="transfer-devices">
+      {devices.map((device) => <div className="transfer-device" key={device.id}>
+        <div><strong>{device.name}</strong><small>{device.lastSeenAt ? new Date(device.lastSeenAt).toLocaleString() : ''}</small></div>
+        <button type="button" className="oc-btn oc-btn--primary" disabled={busy} onClick={() => void startTransfer(device)}>{t('transfer.start')}</button>
+      </div>)}
+    </div>}
+    {started && <div className="transfer-code">
+      <p className="oc-hint">{t('transfer.started', { name: started.targetDeviceName })}</p>
+      <div className="transfer-code-value" aria-label={t('transfer.codeLabel')}>{started.code}</div>
+      <p className="oc-hint">{t('transfer.codeLabel')}: <b>{started.code}</b></p>
+      <p className="oc-hint">{t('transfer.expires', { time: new Date(started.expiresAt).toLocaleTimeString() })}</p>
+      <div className="oc-btn-row">
+        <button type="button" className="oc-btn" onClick={() => void revoke()}>{t('transfer.revoke')}</button>
+      </div>
+    </div>}
+    {revoked && <p className="oc-hint">{t('transfer.revoked')}</p>}
+    <div className="transfer-block">
+      <h3>{t('transfer.targetTitle')}</h3>
+      <p className="oc-hint">{t('transfer.targetHint')}</p>
+      <label className="account-field"><span>{t('transfer.codeLabel')}</span>
+        <input value={code} inputMode="numeric" autoComplete="one-time-code" maxLength={12} placeholder={t('transfer.codePlaceholder')} onChange={(event) => setCode(event.target.value.replace(/[^0-9]/g, '').slice(0, 8))} />
+      </label>
+      <div className="oc-btn-row">
+        <button type="button" className="oc-btn oc-btn--primary" disabled={busy || code.replace(/\D/g, '').length !== 8} onClick={() => void claimAndImport()}>{busy ? t('transfer.importing') : t('transfer.import')}</button>
+      </div>
+      {imported && <p className="oc-success">{t('transfer.imported', { messages: imported.importedMessages, sessions: imported.importedSessions })}</p>}
+    </div>
+    {error && <p className="oc-error">{error}</p>}
   </Modal>;
 }
