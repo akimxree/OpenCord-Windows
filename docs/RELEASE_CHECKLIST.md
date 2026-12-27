@@ -87,7 +87,14 @@ Push на физическом Android-устройстве в рамках эт
 
 ## Публикация и проверка
 
-Статус до публикации: исходники, документация, ассеты, SHA256SUMS и подписанные manifest.json готовы. Хеши, теги, ссылки и результат обратного скачивания будут добавлены отдельным docs-коммитом сразу после выпуска GitHub Releases.
+Публикация выполнена 2026-12-27:
+
+1. Исходники и документация отправлены в `stable`. GitHub Actions успешно завершил Validate Windows client на коммите `42c69c3` (run 52171914639) и Validate Android client на коммите `6aa9400` (run 52172449997): typecheck, production build, 50 Rust lib-тестов клиента, 31 lib + 2 bin теста сервера, 152/154 Chromium UI-проверки.
+2. Аннотированные теги `v0.4.4` созданы и запушены: OpenCord-Windows → `42c69c3`, OpenCord-Android → `6aa9400`. GitHub Releases https://github.com/akimxree/OpenCord-Windows/releases/tag/v0.4.4 и https://github.com/akimxree/OpenCord-Android/releases/tag/v0.4.4 опубликованы 2026-12-27, не являются draft/prerelease и отмечены как Latest.
+3. Все семь ассетов скачаны обратно через `gh release download`. Размер и SHA-256 каждого совпали с таблицами выше; оба скачанных manifest.json прошли проверку подписи публичным ключом клиента — SHA256SUMS OK, MANIFEST_OK.
+4. `releases/latest/download/manifest.json` обоих репозиториев отвечает HTTP 200, совпадает байт-в-байт с загруженным manifest.json и содержит version 0.4.4 и ожидаемые sha256/url. Все семь прямых ссылок на ассеты отвечают HTTP 200.
+
+Во время первого Android CI-прогона выяснилось, что корневой `.oc-workspace` может оставаться прокрученным после нажатия пункта drawer. Исправление `useLayoutEffect` и проверка `ui-android-community.mjs` вошли до создания тега; APK в релизе пересобран с этим исправлением. Первый UI-прогон также выявил локальный порт 1421 в тесте звонка; в финальном коммите восстановлен стандартный порт 1420, совпадающий с workflow.
 
 ## Что не проверялось и ограничения
 
