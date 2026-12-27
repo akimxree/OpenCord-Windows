@@ -331,4 +331,5 @@ public/                  статические иконки и веб-ресу�
 ### Поддержка проекта
 
 Boosty: https://boosty.to/opencord?share=author_onboarding_link
+Crypto: tonkeeper
 
