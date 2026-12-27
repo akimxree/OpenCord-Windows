@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowLeft, Ban, Check, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
-import { Avatar } from '../ui';
+import { Avatar, StatusIndicator } from '../ui';
 import { DevBadge } from '../ui/DevBadge';
 import { t, useLocale } from '../../localization';
 import type { FriendUser, FriendsOverview } from '../modals/AppModals';
@@ -20,6 +20,9 @@ export type FriendsViewProps = {
 
 type FriendsTab = 'all' | 'online' | 'requests' | 'blocked';
 type FriendStatus = 'online' | 'playing' | 'do-not-disturb' | 'offline';
+const FRIEND_STATUS_LABEL_KEYS = {
+  online: 'peer.online', playing: 'peer.playing', 'do-not-disturb': 'peer.dnd', offline: 'peer.offline',
+} as const;
 
 const EMPTY_OVERVIEW: FriendsOverview = { friends: [], incoming: [], outgoing: [], blocked: [] };
 
@@ -31,11 +34,12 @@ function friendStatus(status: string): FriendStatus {
 }
 
 function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl?: string; children: ReactNode }) {
+  const status = friendStatus(user.status);
   return <div className="friend-card">
-    <Avatar src={avatarUrl} name={user.displayName} size="md" status={friendStatus(user.status)} />
+    <Avatar src={avatarUrl} name={user.displayName} size="md" status={status} />
     <div className="friend-card-info">
       <strong>{user.displayName}</strong><DevBadge username={user.username} />
-      <small>@{user.username}</small>
+      <small className="friend-card-presence"><StatusIndicator status={status} label={t(FRIEND_STATUS_LABEL_KEYS[status])} />@{user.username}</small>
     </div>
     <div className="friend-card-actions">{children}</div>
   </div>;

@@ -6,5 +6,5 @@ const labels: Record<UserStatus, string> = { online: 'Online', 'do-not-disturb':
 
 export function StatusIndicator({ status, label, className = '', ...props }: StatusIndicatorProps) {
   const accessibleLabel = label ?? labels[status];
-  return <span className={`oc-status oc-status--${status} ${className}`.trim()} role="img" aria-label={accessibleLabel} title={accessibleLabel} {...props}><span aria-hidden="true" /></span>;
+  return <span className={`oc-status oc-status--${status} ${className}`.trim()} data-status={status} role="img" aria-label={accessibleLabel} title={accessibleLabel} {...props}><span aria-hidden="true" /></span>;
 }

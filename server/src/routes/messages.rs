@@ -105,6 +105,10 @@ const MESSAGE_SELECT: &str = "SELECT m.id, m.sender_id, m.content, m.created_at,
     (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content \
     FROM messages m WHERE m.id = $1";
 
+fn direct_message_allowed(relationship: Option<&str>) -> bool {
+    relationship != Some("blocked")
+}
+
 fn message_from_row(row: &sqlx::postgres::PgRow) -> Result<MessageDto, AppError> {
     Ok(MessageDto {
         id: row.try_get("id").map_err(|_| AppError::Internal)?,
@@ -478,16 +482,17 @@ pub async fn send(
         "SELECT EXISTS(SELECT 1 FROM conversations WHERE id=$1 AND type='direct')"
     ).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if is_direct {
-        // Owner policy: new messages in a direct conversation require an
-        // accepted friendship. Removing a friend preserves readable history,
-        // but closes the conversation to further messages.
-        let accepted: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM conversation_members other JOIN friendships f \
+        // Existing conversation membership authorizes the chat. Pending or
+        // legacy conversations without a friendship row must remain usable
+        // after upgrades; an explicit block is the relationship state that
+        // closes sending.
+        let relationship: Option<String> = sqlx::query_scalar(
+            "SELECT f.status FROM conversation_members other JOIN friendships f \
              ON f.user_low=CASE WHEN $1 < other.user_id THEN $1 ELSE other.user_id END \
              AND f.user_high=CASE WHEN $1 < other.user_id THEN other.user_id ELSE $1 END \
-             WHERE other.conversation_id=$2 AND other.user_id<>$1 AND f.status='accepted')"
-        ).bind(user_id).bind(input.conversation_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
-        if !accepted { return Err(AppError::Forbidden); }
+             WHERE other.conversation_id=$2 AND other.user_id<>$1 LIMIT 1"
+        ).bind(user_id).bind(input.conversation_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+        if !direct_message_allowed(relationship.as_deref()) { return Err(AppError::Forbidden); }
     }
 
     // Idempotent retry: the same client-generated UUID must return the already
@@ -663,7 +668,7 @@ fn attachment_storage_path(storage_dir: &std::path::Path, storage_key: &str) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{attachment_storage_path, fanout_to_self, SendMessageRequest};
+    use super::{attachment_storage_path, direct_message_allowed, fanout_to_self, SendMessageRequest};
     use axum::http::{HeaderMap, HeaderValue};
     use std::path::Path;
     use uuid::Uuid;
@@ -678,6 +683,14 @@ mod tests {
         assert!(fanout_to_self(&headers));
         headers.insert("x-opencord-fanout", HeaderValue::from_static("all"));
         assert!(!fanout_to_self(&headers));
+    }
+
+    #[test]
+    fn existing_direct_chats_remain_writable_unless_explicitly_blocked() {
+        assert!(direct_message_allowed(None));
+        assert!(direct_message_allowed(Some("pending")));
+        assert!(direct_message_allowed(Some("accepted")));
+        assert!(!direct_message_allowed(Some("blocked")));
     }
 
     #[test]

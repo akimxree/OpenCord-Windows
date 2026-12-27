@@ -9,7 +9,7 @@ import {
   X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
   Users, Smartphone, Radio,
 } from 'lucide-react';
-import { Avatar, Modal } from './components/ui';
+import { Avatar, Modal, StatusIndicator } from './components/ui';
 import { P2PView } from './features/p2p/P2PView';
 import { DevBadge } from './components/ui/DevBadge';
 import './App.css';
@@ -45,7 +45,6 @@ import './components/call/CallPanel.css';
 type PresenceTone = 'online' | 'do-not-disturb' | 'playing' | 'offline';
 function presenceTone(status: string | undefined): PresenceTone { return status === 'dnd' ? 'do-not-disturb' : status === 'playing' ? 'playing' : status === 'online' ? 'online' : 'offline'; }
 function presenceLabel(tone: PresenceTone): string { return tone === 'do-not-disturb' ? t('peer.dnd') : tone === 'playing' ? t('peer.playing') : tone === 'online' ? t('peer.online') : t('peer.offline'); }
-function presencePipClass(tone: PresenceTone): string { return tone === 'online' ? 'presence-pip' : tone === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : tone === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline'; }
 function isUndecryptablePlaceholder(text: string): boolean {
   return text === '🔐 Не удалось расшифровать сообщение' || text === '🔒 Не удалось расшифровать сообщение';
 }
@@ -435,10 +434,13 @@ export default function App() {
   const [remoteIncoming, setRemoteIncoming] = useState<{ fromUserId: string; permissions: RemotePermissions } | null>(null);
   const [remoteSelection, setRemoteSelection] = useState<RemotePermissions>({ view: false, mouse: false, keyboard: false, files: false });
   const remoteSeqRef = useRef(0);
+  const remoteInputQueueRef = useRef<Array<Record<string, unknown>>>([]);
+  const remoteInputBusyRef = useRef(false);
+  const remoteInputEpochRef = useRef(0);
   const remotePhaseRef = useRef<RemotePhase>('idle');
   remotePhaseRef.current = remotePhase;
   const remoteNoticeAtRef = useRef(0);
-  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<void>) | null>(null);
+  const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<boolean>) | null>(null);
   const [incomingStickersAllowed, setIncomingStickersAllowed] = useState(() => localStorage.getItem('opencord.call.incomingStickers') !== 'false');
   const incomingStickersAllowedRef = useRef(incomingStickersAllowed);
   const stickerRateRef = useRef<number[]>([]);
@@ -501,15 +503,7 @@ export default function App() {
     try { localStorage.setItem('opencord.call.incomingStickers', String(incomingStickersAllowed)); } catch { /* session only */ }
   }, [incomingStickersAllowed]);
   useEffect(() => { if (voiceCall.call.status === 'idle') setActiveStickers([]); }, [voiceCall.call.status]);
-  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
-  useEffect(() => {
-    if (remotePhase === 'active-owner' && !voiceCall.screenSharing) {
-      void sendRemoteSignalRef.current?.('remote_stop', {});
-      void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {});
-      setRemotePhase('idle'); setRemoteGranted(null);
-      void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {});
-    }
-  }, [voiceCall.screenSharing, remotePhase, voiceCall.call.callId, conversationId, peer?.id]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
   useEffect(() => {
     if (!authUser) return;
     let active = true;
@@ -525,6 +519,7 @@ export default function App() {
         const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
         if (!sharing && (remotePhaseRef.current === 'active-controller' || remotePhaseRef.current === 'requesting')) {
           if (payload.callId) void invoke('remote_input_call_ended', { callId: payload.callId }).catch(() => {});
+          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
           logRemoteEvent('auto_stop', remoteGranted);
           notifyRemoteThrottled('call.err.shareEnded');
@@ -550,16 +545,20 @@ export default function App() {
           if (!REMOTE_PERMISSIONS.some((key) => permissions[key])) return;
           void invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }).catch(() => {});
           setRemoteIncoming({ fromUserId: payload.fromUserId, permissions });
-          setRemoteSelection({ view: false, mouse: false, keyboard: false, files: false });
+          // Start with every permission the peer actually requested selected.
+          // The owner can still uncheck anything before granting; the Allow
+          // button must not look broken merely because all boxes start empty.
+          setRemoteSelection(permissions);
         } else if (payload.signalType === 'remote_consent') {
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
           const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
           if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
-            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
+            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
           } else { void invoke('remote_input_deny', { callId: payload.callId }).catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
           if (remotePhaseRef.current !== 'idle') logRemoteEvent('auto_stop', remoteGranted);
           void invoke('remote_input_stop', { callId: payload.callId }).catch(() => {});
+          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
         } else if (payload.signalType === 'remote_input_drop') {
           // The owner dropped an input event (rate limit or rejected command);
@@ -1173,8 +1172,8 @@ export default function App() {
   const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
     void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
   };
-  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>) => {
-    if (!voiceCall.call.callId || !peer?.id || !conversationId || !authUser) return;
+  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>): Promise<boolean> => {
+    if (!voiceCall.call.callId || !peer?.id || !conversationId || !authUser) return false;
     try {
       if (signalType.startsWith('remote_')) {
         const body = JSON.stringify(remotePayload);
@@ -1184,10 +1183,12 @@ export default function App() {
       } else {
         await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload });
       }
+      return true;
     } catch (error) {
       const text = String(error);
       if (text.includes('Слишком много')) notifyRemoteThrottled('call.err.signalRateLimited');
       else announce(localizeCallError(text));
+      return false;
     }
   };
   sendRemoteSignalRef.current = sendRemoteSignal;
@@ -1195,6 +1196,7 @@ export default function App() {
     if (voiceCall.call.status !== 'connected' || remotePhase !== 'idle' || !voiceCall.call.callId) return;
     const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
     try {
+      remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
       await invoke('remote_input_begin', { id: voiceCall.call.callId, requesterId: authUser.id, permissions });
       await sendRemoteSignal('remote_request', { permissions });
       setRemotePhase('requesting');
@@ -1214,19 +1216,53 @@ export default function App() {
     if (!remoteIncoming) return;
     try { await invoke('remote_input_deny', { callId: voiceCall.call.callId }); } catch { /* session may already be gone */ }
     await sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
+    remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
     setRemoteIncoming(null);
     logRemoteEvent('consent_denied', null);
   };
   const stopRemoteControl = async () => {
     if (remotePhase !== 'idle' || remoteIncoming) { await sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
     try { await invoke('remote_input_stop', { callId: voiceCall.call.callId }); } catch { /* no active Tauri session */ }
+    remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+  };
+  const drainRemoteInputQueue = async (epoch: number): Promise<void> => {
+    if (remoteInputBusyRef.current) return;
+    remoteInputBusyRef.current = true;
+    try {
+      while (remoteInputQueueRef.current.length > 0 && remoteInputEpochRef.current === epoch && remotePhaseRef.current === 'active-controller') {
+        const action = remoteInputQueueRef.current.shift();
+        if (!action) break;
+        const seq = remoteSeqRef.current;
+        const delivered = await sendRemoteSignal('remote_input', { seq, action });
+        if (!delivered) {
+          // Never leave a gap in the strictly ordered sequence: after a failed
+          // transport the controller must request a fresh session instead.
+          remoteInputEpochRef.current += 1;
+          remoteInputQueueRef.current = [];
+          remoteSeqRef.current = 0;
+          setRemotePhase('idle');
+          setRemoteGranted(null);
+          setRemoteIncoming(null);
+          break;
+        }
+        remoteSeqRef.current = seq + 1;
+      }
+    } finally {
+      remoteInputBusyRef.current = false;
+      if (remoteInputQueueRef.current.length > 0 && remoteInputEpochRef.current === epoch && remotePhaseRef.current === 'active-controller') {
+        void drainRemoteInputQueue(epoch);
+      }
+    }
   };
   const sendRemoteInput = (action: Record<string, unknown>) => {
     if (remotePhase !== 'active-controller' || !voiceCall.call.callId) return;
     if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
-    const seq = remoteSeqRef.current; remoteSeqRef.current += 1;
-    void sendRemoteSignal('remote_input', { seq, action });
+    const queue = remoteInputQueueRef.current;
+    const last = queue.length - 1;
+    if (action.kind === 'mouseMove' && last >= 0 && queue[last].kind === 'mouseMove') queue[last] = action;
+    else queue.push(action);
+    void drainRemoteInputQueue(remoteInputEpochRef.current);
   };
   const openAudit = async () => {
     setAuditOpen(true); setAuditLoading(true); setAuditError('');
@@ -1425,7 +1461,7 @@ export default function App() {
   const saveEdit = async () => {
     if (!editingMessageId || !editingDraft.trim()) return;
     try {
-      const updated = await invoke<ApiMessage>('messages_edit', { messageId: editingMessageId, content: editingDraft });
+      const updated = await invoke<ApiMessage>('messages_edit', { messageId: editingMessageId, content: editingDraft, conversationId });
       setMessages((current) => current.map((item) => item.id === updated.id ? { ...item, text: updated.content, editedAt: updated.editedAt } : item));
       setEditingMessageId(null); setEditingDraft(''); announce(t('toast.messageEdited'));
     } catch (error) { announce(String(error)); }
@@ -1666,7 +1702,6 @@ export default function App() {
   const peerName = peer?.displayName || peer?.username || t('peer.connecting');
   const peerStatus = peer?.status === 'dnd' ? 'do-not-disturb' : peer?.status === 'playing' ? 'playing' : peer?.status === 'online' ? 'online' : 'offline';
   const peerStatusLabel = peerStatus === 'do-not-disturb' ? t('peer.dnd') : peerStatus === 'playing' ? t('peer.playing') : peerStatus === 'online' ? t('peer.online') : t('peer.offline');
-  const peerStatusPip = peerStatus === 'online' ? 'presence-pip' : peerStatus === 'do-not-disturb' ? 'presence-pip presence-pip--busy' : peerStatus === 'playing' ? 'presence-pip presence-pip--playing' : 'presence-pip presence-pip--offline';
   const peerLastSeenLabel = peerStatus === 'online' ? '' : peer?.lastSeenAt ? new Intl.DateTimeFormat(locale === 'ru' ? 'ru-RU' : 'en-US', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(peer.lastSeenAt)) : '';
   // Inbox rows: server-side conversation summaries merged with the live
   // messages of the open chat. When the list endpoint is unavailable the
@@ -1837,10 +1872,10 @@ export default function App() {
             { id: 'online', label: t('presence.online'), hint: t('presence.available') },
             { id: 'busy', label: t('presence.busy'), hint: t('presence.muteNotifications') },
             { id: 'offline', label: t('presence.invisible'), hint: t('presence.showOffline') },
-          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><i aria-hidden="true" /><span>{item.label}</span></button>)}
+          ].map((item) => <button type="button" key={item.id} className={`rail-status rail-status--${item.id}${presence === item.id ? ' is-active' : ''}`} aria-label={item.label} aria-pressed={presence === item.id} title={`${item.label} — ${item.hint}`} onClick={() => void changePresence(item.id)}><StatusIndicator status={presenceTone(item.id === 'busy' ? 'dnd' : item.id)} label={item.label} /><span>{item.label}</span></button>)}
         </div>
         <span className="rail-divider" aria-hidden="true" />
-        <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>
+        {isAndroidRuntime && <button type="button" className={`rail-profile${preferencesOpen ? ' rail-profile--active' : ''}`} aria-label={t('nav.profile')} title={`${authUser.displayName} · ${presence}`} onClick={() => setPreferencesOpen((value) => !value)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="sm" /></button>}
         <button type="button" className="rail-item" aria-label={t('nav.signOut')} title={t('nav.signOut')} disabled={authBusy} onClick={signOut}><LogOut size={17} /></button>
       </div>
     </nav>
@@ -1870,7 +1905,7 @@ export default function App() {
           };
           return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} /></div>
-            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><span className={presencePipClass(tone)} />{presenceLabel(tone)}</div></div>
+            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
         })}
       </div> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
@@ -1883,7 +1918,7 @@ export default function App() {
         </div>
         <Hand size={26} className="pc-notify-hand" aria-hidden="true" />
       </section>}
-      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" /><div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
+      <div className="inbox-footer"><div className="footer-plan"><ShieldCheck size={16} /><span>{wsConnected ? t('inbox.live') : t('inbox.reconnecting')}</span><span className={wsConnected ? "secure-dot" : "secure-dot secure-dot--offline"} /></div><button type="button" className="footer-user" title={t('account.open')} aria-label={t('account.open')} onClick={() => setPreferencesOpen(true)}><Avatar src={ownAvatarUrl ?? undefined} name={authUser.displayName} fallback={authUser.displayName.slice(0, 2).toUpperCase()} size="md" status={presenceTone(authUser.status)} /><div><strong>{authUser.displayName}</strong><DevBadge username={authUser.username} /><span>{t(presence === 'online' ? 'presence.online' : presence === 'busy' ? 'presence.busy' : 'presence.invisible')}</span></div><ChevronDown size={15} /></button></div>
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
@@ -1894,7 +1929,7 @@ export default function App() {
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><span className={peerStatusPip} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
@@ -1908,7 +1943,7 @@ export default function App() {
         </div>}
         {remotePhase === 'active-controller' && (remoteGranted?.mouse || remoteGranted?.keyboard) && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')} onContextMenu={(event) => event.preventDefault()}
           onPointerMove={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseMove', x, y }); }}
-          onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, x, y }); }}
+          onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, x, y }); }}
           onPointerUp={(event) => { const rect = event.currentTarget.getBoundingClientRect(); if (rect.width <= 0 || rect.height <= 0) return; const x = Math.round(Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) * 65535); const y = Math.round(Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) * 65535); sendRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, x, y }); }}
           onWheel={(event) => { event.preventDefault(); sendRemoteInput({ kind: 'mouseWheel', delta: event.deltaY > 0 ? -120 : 120 }); }}
           onKeyDown={(event) => { const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); sendRemoteInput({ kind: 'key', vk, up: false }); } }}
@@ -1951,7 +1986,7 @@ export default function App() {
       {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
       <div className="context-scroll">
       <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
-      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><span className={peerStatusPip} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
+      <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
       <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>

@@ -20,7 +20,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs",
+    "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs && node tests/ui-call-share.mjs",
     "test:ui:sheets": "node tests/ui-sheets.mjs",
     "test:ui:shells": "node tests/ui-v3.mjs",
     "test:ui:views": "node tests/ui-v4.mjs",
@@ -29,7 +29,8 @@
     "update-keygen": "node scripts/generate_update_key.mjs",
     "update-sign": "node scripts/sign_update_manifest.mjs",
     "test:ui:visual": "node tests/ui-v6.mjs",
-    "test:ui:p2p": "node tests/ui-p2p.mjs"
+    "test:ui:p2p": "node tests/ui-p2p.mjs",
+    "test:ui:call": "node tests/ui-call-share.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

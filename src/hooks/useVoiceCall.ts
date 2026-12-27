@@ -267,10 +267,19 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       const incoming = event.streams[0] ?? new MediaStream([event.track]);
       setRemoteStream((current) => {
-        if (!current) return incoming;
-        const tracks = current.getTracks();
-        if (!tracks.some((track) => track.id === event.track.id)) tracks.push(event.track);
-        return new MediaStream(tracks);
+        // Keep one current track per media kind. Replacing a camera/screen
+        // sender or a renegotiated audio sender can leave an ended track in
+        // the old aggregate stream, which makes Android and Windows disagree
+        // about whether there is a playable remote video.
+        const tracks = new Map<string, MediaStreamTrack>();
+        for (const track of current?.getTracks() ?? []) {
+          if (track.id !== event.track.id && track.kind !== event.track.kind && track.readyState !== 'ended') tracks.set(track.id, track);
+        }
+        for (const track of incoming.getTracks()) {
+          if (track.readyState !== 'ended') tracks.set(track.id, track);
+        }
+        if (event.track.readyState !== 'ended') tracks.set(event.track.id, event.track);
+        return new MediaStream(Array.from(tracks.values()));
       });
     };
     const attemptIceRestart = async () => {
@@ -561,7 +570,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (callRef.current.callId && peerId) {
       // Soft presence signal: lets the remote controller auto-stop when the
       // owner ends the share (it does not grant or execute anything).
-      void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: false }).catch(() => undefined);
+      void sendSignal(peerId, callRef.current.callId, 'screen_state', {
+        sharing: false,
+        camera: cameraEnabledRef.current,
+      }).catch(() => undefined);
     }
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = localStreamRef.current;
@@ -849,6 +861,12 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         return;
       }
       if (!current.callId || payload.callId !== current.callId) return;
+      if (payload.signalType === 'screen_state') {
+        const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
+        const camera = (payload.payload as { camera?: unknown } | null)?.camera === true;
+        setRemoteHasVideo(sharing || camera);
+        return;
+      }
       void (async () => {
         try {
           const pc = peerConnectionRef.current;
@@ -945,18 +963,66 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   useEffect(() => {
     const tracks = remoteStream?.getVideoTracks() ?? [];
-    const update = () => setRemoteHasVideo(tracks.some((track) => track.readyState === 'live' && !track.muted));
-    update();
+    const video = remoteVideoRef.current;
+    let frameCallback: number | null = null;
+    const hasActiveTrack = () => tracks.some((track) => track.readyState === 'live' && !track.muted);
+    const updateFromTrack = () => setRemoteHasVideo(hasActiveTrack());
+    const updateFromFrames = () => {
+      if (tracks.some((track) => track.readyState === 'live')) setRemoteHasVideo(true);
+    };
+    updateFromTrack();
+    // A sender that replaces its video track with null does not end the
+    // negotiated receiver track. Some WebView/WebRTC builds also omit the
+    // corresponding `mute` event, so poll the track state as a bounded
+    // fallback to remove the stale remote image and its Expand action.
+    const stateTimer = window.setInterval(updateFromTrack, 250);
     tracks.forEach((track) => {
-      track.addEventListener('mute', update);
-      track.addEventListener('unmute', update);
-      track.addEventListener('ended', update);
+      track.addEventListener('mute', updateFromTrack);
+      track.addEventListener('unmute', updateFromTrack);
+      track.addEventListener('ended', updateFromTrack);
     });
-    return () => tracks.forEach((track) => {
-      track.removeEventListener('mute', update);
-      track.removeEventListener('unmute', update);
-      track.removeEventListener('ended', update);
-    });
+    const retryPlayback = () => {
+      if (!video || video.srcObject !== remoteStream) return;
+      updateFromFrames();
+      if (video.paused) void video.play().catch(() => undefined);
+    };
+    video?.addEventListener('loadedmetadata', retryPlayback);
+    video?.addEventListener('loadeddata', retryPlayback);
+    video?.addEventListener('canplay', retryPlayback);
+    video?.addEventListener('playing', updateFromFrames);
+    video?.addEventListener('resize', updateFromFrames);
+
+    // Some Android WebViews do not emit `unmute` for the reserved WebRTC
+    // video transceiver. A decoded frame is direct proof that a remote image
+    // is available, so use it as an additional signal while retaining the
+    // mute/ended events for prompt teardown.
+    const frameVideo = video as (HTMLVideoElement & {
+      requestVideoFrameCallback?: (callback: () => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    }) | null;
+    const watchFrames = () => {
+      if (!frameVideo?.requestVideoFrameCallback || tracks.every((track) => track.readyState !== 'live')) return;
+      frameCallback = frameVideo.requestVideoFrameCallback(() => {
+        updateFromFrames();
+        frameCallback = null;
+        watchFrames();
+      });
+    };
+    watchFrames();
+    return () => {
+      window.clearInterval(stateTimer);
+      tracks.forEach((track) => {
+        track.removeEventListener('mute', updateFromTrack);
+        track.removeEventListener('unmute', updateFromTrack);
+        track.removeEventListener('ended', updateFromTrack);
+      });
+      video?.removeEventListener('loadedmetadata', retryPlayback);
+      video?.removeEventListener('loadeddata', retryPlayback);
+      video?.removeEventListener('canplay', retryPlayback);
+      video?.removeEventListener('playing', updateFromFrames);
+      video?.removeEventListener('resize', updateFromFrames);
+      if (frameCallback !== null) frameVideo?.cancelVideoFrameCallback?.(frameCallback);
+    };
   }, [remoteStream]);
 
   // Captured system audio arrives on the reserved second audio transceiver.

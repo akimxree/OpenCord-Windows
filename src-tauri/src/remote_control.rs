@@ -1,10 +1,8 @@
 //! Stage 6.1 remote-control consent/session state machine.
 //!
-//! This module deliberately performs NO operating-system input injection.
-//! It defines the mandatory safety rules from TZ §9.4 before any Windows
-//! SendInput implementation exists: explicit per-session consent, independent
-//! permission flags, replay protection via monotonic sequence numbers,
-//! immediate stop and automatic stop on call/screen-share end.
+//! Remote input is injected only on Windows and only after explicit session
+//! consent. Every command is checked against independent permission flags and
+//! a monotonic sequence number; stopping a session immediately revokes it.
 #![allow(dead_code)]
 
 use serde::{Deserialize, Serialize};
@@ -29,7 +27,7 @@ mod win_input {
             (false, true) => MOUSEEVENTF_RIGHTDOWN,
             (false, false) => MOUSEEVENTF_RIGHTUP,
         };
-        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: i32::from(x), dy: i32::from(y), mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+        INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx: i32::from(x), dy: i32::from(y), mouseData: 0, dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, time: 0, dwExtraInfo: 0 } } }
     }
 
     pub fn mouse_wheel_input(delta: i32) -> INPUT {
@@ -66,9 +64,16 @@ mod win_input {
                 assert_ne!(mv.Anonymous.mi.dwFlags & MOUSEEVENTF_MOVE, 0);
             }
             let click = mouse_button_input(true, true, 0, 0);
-            unsafe { assert_eq!(click.Anonymous.mi.dwFlags, MOUSEEVENTF_LEFTDOWN); }
+            unsafe {
+                assert_eq!(click.Anonymous.mi.dwFlags & MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTDOWN);
+                assert_eq!(click.Anonymous.mi.dwFlags & MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_ABSOLUTE);
+            }
             let release = mouse_button_input(false, false, 0, 0);
-            unsafe { assert_eq!(release.Anonymous.mi.dwFlags, MOUSEEVENTF_RIGHTUP); }
+            unsafe {
+                assert_eq!(release.Anonymous.mi.dwFlags & MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_RIGHTUP);
+                assert_ne!(release.Anonymous.mi.dwFlags & MOUSEEVENTF_ABSOLUTE, 0);
+                assert_ne!(release.Anonymous.mi.dwFlags & MOUSEEVENTF_MOVE, 0);
+            }
             let wheel = mouse_wheel_input(-120);
             unsafe { assert_eq!(wheel.Anonymous.mi.mouseData as i32, -120); assert_eq!(wheel.Anonymous.mi.dwFlags, MOUSEEVENTF_WHEEL); }
             let key_down = key_input(0x1B, false);

@@ -75,6 +75,11 @@ export function CallPanel({
   }, [shareExpanded]);
 
   useEffect(() => {
+    document.body.classList.toggle('oc-call-expanded', shareExpanded);
+    return () => document.body.classList.remove('oc-call-expanded');
+  }, [shareExpanded]);
+
+  useEffect(() => {
     if (!screenSharing && !remoteHasVideo) setShareExpanded(false);
   }, [screenSharing, remoteHasVideo]);
   useEffect(() => {
@@ -96,7 +101,7 @@ export function CallPanel({
   const selfTileVisible = cameraEnabled || screenSharing;
 
   return (
-    <section className={`video-call-panel call-panel${!isAndroidRuntime && shareExpanded ? ' video-call-panel--expanded' : ''}${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
+    <section className={`video-call-panel call-panel${shareExpanded ? ' video-call-panel--expanded' : ''}${isVideoSurface ? ' call-panel--video' : ' call-panel--audio'}${status === 'incoming' ? ' video-call-panel--incoming' : ''}${status === 'connected' ? ' video-call-panel--connected' : ''}${status === 'error' ? ' video-call-panel--error' : ''}`} aria-label={t('call.aria')}>
       <audio ref={remoteAudioRef} autoPlay playsInline />
       {/* Separate playback path for captured system audio from the remote share. */}
       <audio ref={remoteScreenAudioRef} autoPlay playsInline />

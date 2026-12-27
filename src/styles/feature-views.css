@@ -199,6 +199,7 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
 .friend-card-info { display: grid; min-width: 0; flex: 1 1 auto; gap: 1px; }
 .friend-card-info strong { overflow: hidden; color: #F2F4F8; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .friend-card-info small { color: var(--oc-muted); font-size: 11px; }
+.friend-card-presence { display: flex; align-items: center; gap: 5px; }
 .friend-card-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .friend-action { display: inline-flex; height: 30px; align-items: center; gap: 5px; padding: 0 9px; border: 1px solid rgba(255, 255, 255, .085); border-radius: 8px; background: transparent; color: var(--color-text-secondary); font-size: 11px; cursor: pointer; transition: background 140ms ease, border-color 140ms ease, color 140ms ease; }
 .friend-action:hover { background: rgba(255, 255, 255, .055); border-color: rgba(255, 255, 255, .14); color: var(--oc-text); }

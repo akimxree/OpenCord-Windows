@@ -84,6 +84,9 @@
 
 /* Native OpenCord expanded viewer. Keep the WebRTC video in its React tree;
    avoid WebView/browser fullscreen chrome entirely. */
+body.oc-call-expanded{overflow:hidden;overscroll-behavior:none}
+body.oc-call-expanded .call-stage{position:fixed!important;z-index:9998!important;inset:0!important;width:100vw!important;height:100dvh!important;padding:0!important;overflow:hidden!important;isolation:auto!important;background:#08090d!important}
+body.oc-call-expanded .call-stage-main{display:flex;flex:1;min-width:0;min-height:0}
 .video-call-panel.video-call-panel--expanded {
   position: fixed !important;
   z-index: 9999 !important;

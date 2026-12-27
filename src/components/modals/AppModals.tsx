@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { AtSign, Trash2 } from 'lucide-react';
-import { Avatar, Modal } from '../ui';
+import { Avatar, Modal, StatusIndicator } from '../ui';
 import { DevBadge } from '../ui/DevBadge';
 import { t, useLocale, localizeError, type MessageKey } from '../../localization';
 
@@ -183,6 +183,7 @@ export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose
 }) {
   useLocale();
   const statusKey = profile.status === 'dnd' || profile.status === 'busy' ? 'dnd' : profile.status === 'playing' ? 'playing' : profile.status === 'online' ? 'online' : 'offline';
+    const indicatorStatus = statusKey === 'dnd' ? 'do-not-disturb' as const : statusKey;
   const statusLabel = t(('peer.' + statusKey) as MessageKey);
   const fallbackLetter = profile.displayName.trim().charAt(0).toLocaleUpperCase() || '@';
   return <Modal title={t('profile.peerTitle')} eyebrow="OPENCORD / PROFILE" closeLabel={t('settings.close')} onClose={onClose} size="md" className="oc-dialog--peer" titleDot={false}>
@@ -198,7 +199,7 @@ export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose
           <h3>{profile.displayName} <DevBadge username={profile.username} /></h3>
           <p><AtSign size={13} aria-hidden="true" />{profile.username}</p>
         </div>
-        <span className={`peer-profile-status peer-profile-status--${statusKey}`}><i aria-hidden="true" />{statusLabel}</span>
+        <span className={`peer-profile-status peer-profile-status--${statusKey}`}><StatusIndicator status={indicatorStatus} label={statusLabel} />{statusLabel}</span>
       </div>
       <div className="peer-profile-body">
         {error && <p className="oc-error">{error}</p>}
@@ -208,7 +209,7 @@ export function PeerProfileModal({ profile, avatarUrl, bannerUrl, error, onClose
         </section>
         <dl className="peer-facts">
           <div><dt>{t('profile.username')}</dt><dd>@{profile.username}</dd></div>
-          <div><dt>{t('profile.status')}</dt><dd><span className={`peer-inline-status peer-profile-status--${statusKey}`}><i aria-hidden="true" />{statusLabel}</span></dd></div>
+          <div><dt>{t('profile.status')}</dt><dd><span className={`peer-inline-status peer-profile-status--${statusKey}`}><StatusIndicator status={indicatorStatus} label={statusLabel} />{statusLabel}</span></dd></div>
           {profile.status !== 'online' && profile.lastSeenAt && <div><dt>{t('profile.lastSeen')}</dt><dd>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(profile.lastSeenAt))}</dd></div>}
         </dl>
       </div>
