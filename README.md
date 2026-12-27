@@ -328,3 +328,7 @@ public/                  статические иконки и веб-ресу�
 
 Проект распространяется по лицензии [MIT](LICENSE).
 
+### Поддержка проекта
+
+Boosty: https://boosty.to/opencord?share=author_onboarding_link
+
