@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document describes the security properties of OpenCord 0.4.6 by platform and server 0.4.1, including trust boundaries, cryptographic mechanisms, operator visibility and known limitations. It is an engineering description, not an independent audit or a guarantee against every threat.
+This document describes the security properties of OpenCord 0.4.7 by platform and server 0.4.1, including trust boundaries, cryptographic mechanisms, operator visibility and known limitations. It is an engineering description, not an independent audit or a guarantee against every threat.
 
 ## Security goals
 
@@ -60,7 +60,7 @@ GitHub Releases and the manifest are in the distribution path. The updater verif
 
 ### Local plaintext vault
 
-A message key is intended to be single-use. The earlier implementation was able to consume a key while loading the inbox preview and then fail again when opening the chat. Version 0.4.6 stores successful decryptions in an encrypted local message vault, keyed by message id. The vault uses local encrypted storage and is cleared on sign-out and local-cache clearing.
+A message key is intended to be single-use. The earlier implementation was able to consume a key while loading the inbox preview and then fail again when opening the chat. Version 0.4.7 stores successful decryptions in an encrypted local message vault, keyed by message id. The vault uses local encrypted storage and is cleared on sign-out and local-cache clearing.
 
 The vault improves reliability across conversation switches, restarts and inbox previews. Messages whose ratchet material was already spent by an older client before the fix may remain unavailable.
 

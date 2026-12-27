@@ -136,7 +136,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
     navigator.clipboard?.writeText(text).then(() => setStatus(what + ' скопирован.')).catch(() => setError('Не удалось скопировать: выделите код и нажмите Ctrl+C.'));
   };
 
-  const closeAll = () => { stopRoom(); onClose(); };
+  const closeAll = () => { resetRoom(); onClose(); };
 
   const createHost = async () => {
     if (!identity) return;

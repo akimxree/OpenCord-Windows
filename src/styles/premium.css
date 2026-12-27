@@ -926,7 +926,6 @@ select:focus-visible {
   background: #08080b;
 }
 .oc-dialog--av .av-settings__preview video { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; }
-.oc-dialog--av .av-settings__preview video:not([src]) { display: none; }
 .oc-dialog--av .av-settings__preview-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--color-text-muted); font-size: 11px; }
 .oc-dialog--av .av-settings__privacy {
   display: flex;

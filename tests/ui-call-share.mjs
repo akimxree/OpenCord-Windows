@@ -49,6 +49,7 @@ function mockTauri({ self, peer }) {
         case 'local_outbox_load': return [];
         case 'local_history_load': return null;
         case 'check_updates': return { available: false, currentVersion: '0.0.0-test' };
+        case 'devices_list': return [];
         case 'call_ice_config': return { iceServers: [] };
         case 'remote_sign_signal': return 'test-signature';
         case 'remote_verify_peer_signal': return true;
@@ -196,6 +197,21 @@ try {
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
   }, null, { timeout: 25000 });
   check('remote sees decoded screen-share frames', true);
+  await a.waitForFunction(() => {
+    const video = document.querySelector('.video-call-self-tile video');
+    return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
+  }, null, { timeout: 15000 });
+  const selfPreview = await a.evaluate(() => {
+    const tile = document.querySelector('.video-call-self-tile');
+    const video = tile?.querySelector('video');
+    const tileRect = tile?.getBoundingClientRect();
+    const videoRect = video?.getBoundingClientRect();
+    return { tile: tileRect ? [tileRect.width, tileRect.height] : null, video: videoRect ? [videoRect.width, videoRect.height] : null, width: video?.videoWidth ?? 0, height: video?.videoHeight ?? 0, paused: video?.paused };
+  });
+  check('screen share shows a live local preview in the small self tile',
+    selfPreview.tile && selfPreview.tile[0] > 60 && selfPreview.tile[1] > 40
+    && selfPreview.video && selfPreview.video[0] > 60 && selfPreview.video[1] > 40
+    && selfPreview.width > 0 && selfPreview.height > 0 && selfPreview.paused === false, JSON.stringify(selfPreview));
   check('request button appears only after the screen share is active',
     await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).isVisible());
   await b.waitForFunction(() => {
@@ -249,6 +265,44 @@ try {
   await b.locator('.remote-input-surface').waitFor({ timeout: 15000 });
   check('controller enters the remote-input surface after consent', true);
 
+  const inspectRemoteLayout = async (width, height) => {
+    await a.setViewportSize({ width, height });
+    await a.waitForTimeout(250);
+    return a.evaluate(() => {
+      const rect = (el) => { if (!el) return null; const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+      const intersects = (x, y) => !!x && !!y && x.l < y.r - 0.5 && x.r > y.l + 0.5 && x.t < y.b - 0.5 && x.b > y.t + 0.5;
+      const strip = document.querySelector('.call-remote-strip');
+      const hint = document.querySelector('.call-remote-text small');
+      const permissions = document.querySelector('[data-testid="remote-permissions"]');
+      const title = document.querySelector('.call-remote-text strong');
+      const copy = document.querySelector('.call-remote-copy');
+      const actions = document.querySelector('.call-remote-actions');
+      const buttons = [...document.querySelectorAll('.call-remote-actions .remote-control-btn')];
+      const p = rect(permissions);
+      const h = rect(hint);
+      return {
+        hintText: hint?.textContent || '',
+        hintVisible: !!h && h.w > 0 && h.h > 0 && getComputedStyle(hint).display !== 'none',
+        hintClipped: !!hint && (hint.scrollWidth > hint.clientWidth + 1 || hint.scrollHeight > hint.clientHeight + 1),
+        permissionsVisible: !!permissions && !!p && p.w > 0 && p.h > 0 && getComputedStyle(permissions).display !== 'none',
+        permissionsOverlapCopy: intersects(p, rect(copy)),
+        permissionsOverlapTitle: intersects(p, rect(title)),
+        permissionsOverlapHint: intersects(p, h),
+        permissionsOverlapActions: intersects(p, rect(actions)),
+        permissionsOverlapButtons: buttons.some((button) => intersects(p, rect(button))),
+        horizontalOverflow: !!strip && strip.scrollWidth > strip.clientWidth + 1,
+      };
+    });
+  };
+  for (const [width, height, label] of [[1280, 860, 'desktop'], [760, 560, 'compact']]) {
+    const layout = await inspectRemoteLayout(width, height);
+    check(`${label} remote strip shows the Delete hint in full`, layout.hintVisible && !layout.hintClipped && /Delete/.test(layout.hintText), JSON.stringify(layout));
+    check(`${label} remote strip puts granted permissions on their own row without overlap`,
+      layout.permissionsVisible && !layout.permissionsOverlapCopy && !layout.permissionsOverlapTitle && !layout.permissionsOverlapHint && !layout.permissionsOverlapActions && !layout.permissionsOverlapButtons && !layout.horizontalOverflow, JSON.stringify(layout));
+  }
+  await a.setViewportSize({ width: 1280, height: 860 });
+  await a.waitForTimeout(250);
+
   const surface = b.locator('.remote-input-surface');
   const box = await surface.boundingBox();
   assert.ok(box && box.width > 100 && box.height > 100, JSON.stringify({
@@ -293,6 +347,25 @@ try {
   await a.locator('.call-control--hangup').click();
   await b.locator('.video-call-panel').waitFor({ state: 'detached', timeout: 15000 });
   check('remote control and call can be stopped cleanly', true);
+  await a.locator('.rail-item[aria-label="Настройки"]').click();
+  await a.locator('.av-settings__meter').waitFor({ timeout: 10000 });
+  const maxMicLevel = await a.evaluate(() => new Promise((resolve) => {
+    let max = 0; const start = performance.now();
+    const timer = setInterval(() => {
+      const value = parseInt(document.querySelector('.av-settings__meter b')?.textContent || '0', 10) || 0;
+      max = Math.max(max, value);
+      if (max > 0 || performance.now() - start > 6000) { clearInterval(timer); resolve(max); }
+    }, 60);
+  }));
+  const micError = await a.locator('.oc-dialog--av .av-settings__error').allInnerTexts();
+  check('microphone level moves automatically in settings before any camera test', maxMicLevel > 0 && micError.length === 0, JSON.stringify({ maxMicLevel, micError }));
+  await a.locator('.av-settings__test').filter({ hasText: 'Проверить микрофон и камеру' }).click();
+  await a.waitForFunction(() => {
+    const video = document.querySelector('.av-settings__preview video');
+    return video && video.srcObject && video.readyState >= 2 && video.videoWidth > 0 && getComputedStyle(video).display !== 'none';
+  }, null, { timeout: 10000 });
+  check('camera test shows live preview frames', true);
+  await a.locator('.av-settings__test').filter({ hasText: 'Остановить тест' }).click();
   check('no browser errors during the call flow', errors.length === 0, JSON.stringify(errors));
   console.log('Call/share checks passed: ' + passed);
 } finally {

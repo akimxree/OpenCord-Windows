@@ -209,6 +209,16 @@ async function run() {
       await settingsButton.tap();
       await page.waitForSelector('.oc-dialog--av');
       await page.waitForTimeout(350);
+      const maxMicLevel = await page.evaluate(() => new Promise((resolve) => {
+        let max = 0; const start = performance.now();
+        const timer = setInterval(() => {
+          const value = parseInt(document.querySelector('.av-settings__meter b')?.textContent || '0', 10) || 0;
+          max = Math.max(max, value);
+          if (max > 0 || performance.now() - start > 6000) { clearInterval(timer); resolve(max); }
+        }, 60);
+      }));
+      assert.ok(maxMicLevel > 0, 'microphone level meter responds automatically in settings: ' + maxMicLevel);
+      pass('V-07a microphone level meter', maxMicLevel + '%');
       const platforms = await page.locator('.oc-device-platform').allInnerTexts();
       assert.ok(platforms.some((text) => /Smartphone/i.test(text)), 'Android device is labelled Smartphone');
       assert.ok(platforms.some((text) => /^PC$/i.test(text.trim())), 'desktop device is labelled PC');

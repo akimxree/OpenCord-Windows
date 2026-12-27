@@ -1033,10 +1033,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (remoteStream?.getVideoTracks().length) void remoteVideoRef.current.play().catch(() => undefined);
     }
     if (localVideoRef.current) {
-      localVideoRef.current.srcObject = screenStreamRef.current ?? localStream;
-      if (localStream?.getVideoTracks().length) void localVideoRef.current.play().catch(() => undefined);
+      const localPreview = screenStreamRef.current ?? localStream;
+      localVideoRef.current.srcObject = localPreview;
+      // The self tile mounts only after screenSharing/cameraEnabled flips to
+      // true.  By then startScreenShare() has already run, so this effect is
+      // the only place that can attach the capture stream to the new video.
+      if (localPreview?.getVideoTracks().length) void localVideoRef.current.play().catch(() => undefined);
     }
-  }, [audioOutputId, localStream, remoteStream, remoteVolume, speakerEnabled]);
+  }, [audioOutputId, cameraEnabled, localStream, remoteStream, remoteVolume, screenSharing, speakerEnabled]);
 
   useEffect(() => {
     const tracks = remoteStream?.getVideoTracks() ?? [];

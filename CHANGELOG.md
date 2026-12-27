@@ -1,5 +1,21 @@
 # Changelog / История изменений
 
+## [0.4.7] - 2026-12-27
+
+### Русский
+- Звонки и демонстрация: в маленьком окне звонка снова виден предпросмотр своего экрана и камеры. Поток привязывается к миниатюре после её появления, поэтому демонстрация экрана (Windows) и включение камеры больше не оставляют миниатюру пустой.
+- Удалённое управление: подсказка о том, что доступ можно остановить кнопкой «Остановить» или клавишей Delete, снова видна целиком. Выданные разрешения перенесены на отдельную строку с переносом и больше не перекрывают заголовок, подсказку и кнопки, включая компактное окно.
+- Настройки аудио и видео: «Уровень микрофона» теперь работает сразу при открытии настроек и использует отдельный аудиопоток, поэтому не зависит от доступности камеры. Проверка камеры показывает живой предпросмотр: удалено CSS-правило, скрывавшее видео без атрибута src.
+- Сообщества: переключение на другую вкладку слева больше не закрывает комнату. Чат, голосовой канал и соединение сохраняются, при возврате открывается то же сообщество, а сообщения, пришедшие в фоне, уже находятся в чате. Кнопка «К переписке» по-прежнему покидает комнату.
+- Проверка: typecheck, production-сборки, 52 Rust lib-теста клиента на платформу, 164 Chromium UI-проверки на Windows и 160 на Android.
+
+### English
+- Calls and screen sharing: the local preview is visible again in the small call tile for both screen sharing and camera. The stream is attached after the tile mounts, so a Windows screen share or enabling the camera no longer leaves the tile blank.
+- Remote assistance: the hint explaining that access can be stopped with the Stop button or the Delete key is fully visible again. Granted permissions now occupy a separate wrapping row and no longer overlap the title, hint or action buttons, including in a compact window.
+- Audio and video settings: the microphone level meter now works as soon as settings open and uses its own audio-only stream, so it no longer depends on camera availability. The camera test shows a live preview after removing the CSS rule that hid a video element without a src attribute.
+- Communities: switching to another rail tab no longer closes the room. Chat, voice and the connection stay alive, returning opens the same community, and messages received in the background are already in the chat. The explicit Back to chat button still leaves the room.
+- Verification: typecheck, production builds, 52 client Rust lib tests per platform, 164 Chromium UI checks on Windows and 160 on Android.
+
 ## [0.4.6] - 2026-12-27
 
 ### Русский

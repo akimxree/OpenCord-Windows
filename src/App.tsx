@@ -215,6 +215,9 @@ export default function App() {
   const [updateError, setUpdateError] = useState('');
   const [updateLoading, setUpdateLoading] = useState(false);
   const [activeView, setActiveView] = useState<'chat' | 'friends' | 'notifications' | 'community'>('chat');
+  // Keep the P2P community mounted after the first visit so switching to
+  // another rail tab does not tear down the room, its voice call or its chat.
+  const [communityMounted, setCommunityMounted] = useState(false);
   const [windowFocused, setWindowFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
   const [friendsQuery, setFriendsQuery] = useState('');
@@ -1846,7 +1849,7 @@ export default function App() {
       </div>
       <div className="rail-bottom">
         <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
-        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label="Сообщества" title="Сообщества" onClick={() => { setActiveView('community'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false); }}><Radio size={18} /></button>
+        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label="Сообщества" title="Сообщества" onClick={() => { setCommunityMounted(true); setActiveView('community'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false); }}><Radio size={18} /></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
         <button type="button" className={`rail-item${audioVideoSettingsOpen ? ' rail-item--active' : ''}`} aria-label={t('nav.settings')} title={t('nav.settings')} onClick={() => setAudioVideoSettingsOpen(true)}><Settings2 size={19} /></button>
@@ -1905,7 +1908,7 @@ export default function App() {
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
-      {featureViewOpen && activeView === 'community' && <div className="oc-feature-host"><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
+      {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
       {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
       {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">

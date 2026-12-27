@@ -67,12 +67,12 @@ export function RemoteAssistStrip({ phase, granted, incoming, uploading, canRequ
       <span className="call-remote-text"><strong>{title}</strong><small>{hint}</small></span>
     </div>
     <div className="call-remote-actions">
-      {active && <div className="call-remote-permissions" aria-label={t('remote.grantedPermissions')}>{selected.map((key) => { const Icon = PERMISSION_ICON[key]; return <span key={key}><Icon size={12} />{t(PERMISSION_LABEL[key])}</span>; })}</div>}
       {phase === 'idle' && <button type="button" className="remote-control-btn remote-control-btn--primary" onClick={onRequest}><MonitorUp size={14} />{t('remote.request')}</button>}
       {phase === 'requesting' && <button type="button" className="remote-control-btn" onClick={onStop}>{t('remote.cancel')}</button>}
       {active && phase === 'active-controller' && granted?.files && <button type="button" className="remote-control-btn" disabled={uploading} onClick={onSendFile}><FolderUp size={14} />{uploading ? t('common.loading') : t('remote.sendFile')}</button>}
       {active && <button type="button" className="remote-control-btn remote-control-btn--danger" onClick={onStop}>{t('remote.stop')}</button>}
     </div>
+    {active && <div className="call-remote-permissions" data-testid="remote-permissions" aria-label={t('remote.grantedPermissions')}>{selected.map((key) => { const Icon = PERMISSION_ICON[key]; return <span key={key}><Icon size={12} />{t(PERMISSION_LABEL[key])}</span>; })}</div>}
   </section>;
 }
 

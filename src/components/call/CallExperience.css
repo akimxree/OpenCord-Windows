@@ -111,11 +111,11 @@
 
 /* Remote assistance lives inside the call layout and never floats over unrelated UI. */
 .call-remote-strip {
-  display: flex;
-  flex: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex: none;
+  gap: 8px 14px;
   min-height: 56px;
   padding: 8px 10px 8px 12px;
   border: 1px solid rgba(255, 255, 255, .08);
@@ -140,9 +140,9 @@
 .call-remote-strip.is-active-controller .call-remote-icon, .call-remote-strip.is-active-owner .call-remote-icon { border-color: rgba(61, 220, 151, .24); background: rgba(61, 220, 151, .075); color: #7cffcb; }
 .call-remote-text { display: grid; gap: 2px; min-width: 0; }
 .call-remote-text strong { overflow: hidden; color: #f1f3f7; font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.call-remote-text small { overflow: hidden; color: #8d929f; font-size: 10px; line-height: 1.35; text-overflow: ellipsis; white-space: nowrap; }
-.call-remote-actions { display: flex; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; }
-.call-remote-permissions { display: flex; align-items: center; gap: 5px; }
+.call-remote-text small { color: #8d929f; font-size: 10px; line-height: 1.35; overflow-wrap: anywhere; white-space: normal; }
+.call-remote-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 7px; min-width: 0; }
+.call-remote-permissions { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; padding-top: 8px; border-top: 1px solid rgba(124, 255, 203, .1); }
 .call-remote-permissions span { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 7px; border: 1px solid rgba(124, 255, 203, .15); border-radius: 999px; background: rgba(124, 255, 203, .055); color: #a6e8d0; font-size: 9px; white-space: nowrap; }
 .remote-control-btn {
   display: inline-flex;
@@ -485,10 +485,10 @@ body.oc-call-expanded .call-stage-main { display: flex; width: 100%; height: 100
   .call-remote-icon { width: 31px; height: 31px; border-radius: 9px; }
   .call-remote-text strong { font-size: 11px; white-space: normal; }
   .call-remote-text small { font-size: 9px; }
-  .call-remote-actions { flex-wrap: wrap; }
-  .call-remote-permissions { display: none; }
-  .call-remote-strip.is-active-controller, .call-remote-strip.is-active-owner { align-items: flex-start; flex-direction: column; }
-  .call-remote-strip.is-active-controller .call-remote-actions, .call-remote-strip.is-active-owner .call-remote-actions { width: 100%; justify-content: flex-end; }
+  .call-remote-strip { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .call-remote-copy { align-items: flex-start; }
+  .call-remote-actions { width: 100%; justify-content: flex-end; flex-wrap: wrap; }
+  .call-remote-permissions { padding-top: 6px; }
   .video-call-scene { min-height: 180px; border-radius: 14px; }
   .video-call-main-tile { padding: 22px 14px; }
   .video-call-placeholder-avatar { width: 76px; }

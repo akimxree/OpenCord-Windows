@@ -11,6 +11,7 @@
 }
 .oc-workspace .conversation-stage.conversation-stage--feature > :not(.oc-feature-host) { display: none !important; }
 .oc-feature-host { display: flex; grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; width: 100%; }
+.oc-feature-host[hidden] { display: none !important; }
 .oc-workspace--feature-view > .context-panel { display: none !important; }
 .oc-workspace.oc-runtime--android:not([data-android-screen="list"]) > .inbox-panel { display: none !important; }
 button.footer-user { width: 100%; min-width: 0; margin: 0; border: 0; border-radius: 10px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
