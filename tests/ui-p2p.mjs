@@ -149,14 +149,14 @@ try {
   check('host message delivered to guest', true);
 
   // 7a. Switching rail tabs keeps the community room and its live session.
-  await host.getByRole('button', { name: 'Сообщения', exact: true }).click();
+  await host.locator('#oc-primary-rail').getByRole('button').first().click();
   await host.waitForTimeout(250);
   check('switching to messages hides the community view while keeping it mounted',
     (await host.getByTestId('p2p-overlay').count()) === 1 && !(await host.getByTestId('p2p-overlay').isVisible()));
   await guest.locator('.p2p-compose input:not([type=file])').fill('Сообщение, пока владелец на другой вкладке');
   await guest.locator('.p2p-compose button[type=submit]').click();
   await host.waitForTimeout(300);
-  await host.getByRole('button', { name: 'Сообщества', exact: true }).click();
+  await host.locator('#oc-primary-rail button[aria-label="Сообщества"]').click();
   await host.getByTestId('p2p-overlay').waitFor({ timeout: 5000 });
   await host.getByTestId('p2p-message').filter({ hasText: 'Сообщение, пока владелец на другой вкладке' }).waitFor({ timeout: 15000 });
   check('returning to the community tab restores the same room and messages received in background', true);
