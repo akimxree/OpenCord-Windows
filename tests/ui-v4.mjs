@@ -378,8 +378,9 @@ async function run() {
       }));
       assert.ok(drawerStatusVisuals.every((item) => item && item.display !== 'none' && item.width > 0 && item.height > 0), JSON.stringify(drawerStatusVisuals));
       await page.locator('#oc-primary-rail .rail-status[aria-label="Invisible"]').tap();
-      await page.waitForTimeout(250);
+      await page.waitForFunction(() => localStorage.getItem('opencord-presence') === 'offline', null, { timeout: 2000 });
       assert.equal(await page.evaluate(() => localStorage.getItem('opencord-presence')), 'offline');
+      await page.locator('#oc-primary-rail').waitFor({ state: 'hidden', timeout: 2000 });
       assert.equal(await page.locator('#oc-primary-rail').isVisible(), false, 'drawer closes after choosing a status');
       await page.locator('.android-appbar-button').first().tap();
       await page.waitForTimeout(320);
