@@ -18,12 +18,40 @@
     section{padding:40px 0 10px}.eyebrow{color:var(--gold);font-size:12px;font-weight:800;letter-spacing:.17em;text-transform:uppercase}h2{font-size:38px;line-height:1.12;letter-spacing:-.035em;margin:7px 0 14px}.lead{max-width:760px;color:var(--muted);font-size:18px;margin:0 0 28px}
     .gallery{display:grid;grid-template-columns:1fr 1fr;gap:18px}.gallery figure{margin:0;border:1px solid var(--line);border-radius:18px;overflow:hidden;background:var(--panel)}.gallery img{display:block;width:100%}.gallery figcaption{padding:12px 15px;color:var(--muted);font-size:13px}
     .download{padding:30px;border:1px solid rgba(255,98,59,.32);border-radius:20px;background:linear-gradient(120deg,rgba(90,30,20,.34),rgba(34,20,52,.34));margin-top:28px}.download p{color:var(--muted);max-width:760px}.meta{display:flex;flex-wrap:wrap;gap:9px;margin-top:16px}.pill{padding:6px 10px;border-radius:999px;background:rgba(255,255,255,.045);border:1px solid var(--line);font-size:12px}
+    #support{padding:40px 0 20px}
+    .support-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin:24px 0 16px}
+    .support-card{position:relative;display:flex;flex-direction:column;gap:8px;padding:23px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,rgba(255,255,255,.045),rgba(255,255,255,.012));text-decoration:none;overflow:hidden;transition:transform .18s ease,border-color .18s ease}
+    .support-card::before{content:"";position:absolute;inset:0 0 auto 0;height:3px;background:var(--accent,#ffb05d)}
+    .support-card:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.24)}
+    .support-card small,.crypto-head small{display:block;color:var(--accent,var(--gold));font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+    .support-card h3,.crypto-head h3{margin:0;font-size:19px;letter-spacing:-.01em}
+    .support-card p{margin:0;color:var(--muted);font-size:14px;flex:1}
+    .support-card .cta{margin-top:6px;font-size:13px;font-weight:700;color:var(--text)}
+    .support-card--boosty{--accent:#ff7a1a}
+    .support-card--da{--accent:#ff5b5b}
+    .support-card--ym{--accent:#a78bfa}
+    .crypto-panel{--accent:#f7931a;margin:0 0 56px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,rgba(255,255,255,.035),rgba(255,255,255,.012));overflow:hidden}
+    .crypto-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:23px 23px 8px}
+    .crypto-head a{color:var(--gold);font-size:13px;font-weight:700;text-decoration:none;white-space:nowrap}
+    .crypto-rows{padding:4px 23px 6px}
+    .crypto-row{display:flex;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+    .crypto-row:first-child{border-top:0}
+    .crypto-meta{display:flex;align-items:baseline;gap:9px;min-width:150px}
+    .crypto-meta strong{font-size:14px}
+    .crypto-meta span{color:var(--muted);font-size:12px}
+    .crypto-address{flex:1;min-width:220px;padding:9px 11px;border-radius:10px;background:rgba(255,255,255,.045);color:#ece8f5;font:13px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;word-break:break-all}
+    .copy-btn{min-height:36px;padding:8px 13px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.05);color:var(--text);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+    .copy-btn:hover{border-color:rgba(255,255,255,.28)}
+    .copy-btn.is-copied{background:#7ce38b;border-color:transparent;color:#102015}
+    .crypto-note{margin:0;padding:4px 23px 21px;color:var(--muted);font-size:12px}
+    @media(max-width:900px){.support-grid{grid-template-columns:1fr}}
+    @media(max-width:560px){.crypto-head{align-items:flex-start;flex-direction:column}.crypto-row{align-items:stretch;flex-direction:column;gap:8px}.crypto-address{min-width:0}.copy-btn{align-self:flex-start}}
     footer{border-top:1px solid var(--line);padding:28px 0 42px;color:var(--muted);font-size:13px;display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
     @media(max-width:780px){header{align-items:flex-start;flex-direction:column}.grid,.gallery{grid-template-columns:1fr}h2{font-size:31px}.hero{border-radius:18px}}
   </style>
 </head>
 <body><div class="wrap">
-  <header><a class="brand" href="#"><img src="../public/opencord-icon.png" alt=""><span>OpenCord<small>PRIVATE COMMUNICATION</small></span></a><nav aria-label="Main"><a href="#features">Features</a><a href="#gallery">Screenshots</a><a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/INSTALL.md">Install</a><a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/ARCHITECTURE.md">Architecture</a><a href="https://github.com/akimxree/OpenCord-Windows#documentation">Documentation</a></nav></header>
+  <header><a class="brand" href="#"><img src="../public/opencord-icon.png" alt=""><span>OpenCord<small>PRIVATE COMMUNICATION</small></span></a><nav aria-label="Main"><a href="#features">Features</a><a href="#gallery">Screenshots</a><a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/INSTALL.md">Install</a><a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/ARCHITECTURE.md">Architecture</a><a href="#support">Support</a><a href="https://github.com/akimxree/OpenCord-Windows#documentation">Documentation</a></nav></header>
   <div class="hero"><img src="screenshots/hero.png" alt="OpenCord for Windows"></div>
   <div class="actions"><a class="btn primary" href="https://github.com/akimxree/OpenCord-Windows/releases/latest">Download latest release</a><a class="btn" href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/INSTALL.md">Installation guide</a><a class="btn" href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/SECURITY_MODEL.md">Security model</a></div>
   <div class="grid" id="features">
@@ -45,5 +73,59 @@
   <section><div class="eyebrow">Документация</div><h2>Полное описание проекта</h2><p class="lead">В репозитории есть установка, архитектура, модель угроз, руководство разработчика, self-host, релизный процесс, FAQ и история версий. Основные материалы доступны на английском и русском языках.</p>
     <div class="grid"><a class="card" href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/ARCHITECTURE.md"><h3>Architecture</h3><p>Components, message flow, storage, E2EE, calls and deployment topology.</p></a><a class="card" href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/SECURITY_MODEL.md"><h3>Security model</h3><p>Trust boundaries, key handling, metadata exposure and limitations.</p></a><a class="card" href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/SELF_HOST.md"><h3>Self-hosting</h3><p>Run the stack, configure HTTPS, TURN, FCM and backups.</p></a></div>
   </section>
-  <footer><span>OpenCord for Windows · MIT License</span><span><a href="https://github.com/akimxree/OpenCord-Windows">GitHub repository</a> · <a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/SECURITY.md">Report a vulnerability</a></span></footer>
-</div></body></html>
+  <section id="support">
+    <div class="eyebrow">Support the project</div>
+    <h2>OpenCord живёт благодаря сообществу.</h2>
+    <p class="lead">OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не открывает дополнительных функций: она помогает оплачивать публичный сервер, домен и разработку. Выберите удобный способ.</p>
+    <div class="support-grid">
+      <a class="support-card support-card--boosty" href="https://boosty.to/opencord"><small>Boosty</small><h3>Поддержать на Boosty</h3><p>Разовый или регулярный платёж на странице проекта.</p><span class="cta">Открыть Boosty ↗</span></a>
+      <a class="support-card support-card--da" href="https://www.donationalerts.com/r/opencord"><small>DonationAlerts</small><h3>Поддержать на DonationAlerts</h3><p>Карты, электронные кошельки и другие способы на стороне сервиса.</p><span class="cta">Открыть DonationAlerts ↗</span></a>
+      <a class="support-card support-card--ym" href="https://yoomoney.ru/to/4100119721392632"><small>ЮMoney</small><h3>Перевести в ЮMoney</h3><p>Перевод с кошелька ЮMoney или привязанной банковской карты.</p><span class="cta">Открыть ЮMoney ↗</span></a>
+    </div>
+    <div class="crypto-panel">
+      <div class="crypto-head"><div><small>Криптовалюты</small><h3>Адреса кошельков</h3></div><a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/FUNDING.md#cryptocurrency">Все реквизиты ↗</a></div>
+      <div class="crypto-rows">
+        <div class="crypto-row"><div class="crypto-meta"><strong>TON</strong><span>TON</span></div><code class="crypto-address">UQA69sUZYx-EQyzmKDwa66A4Kg_lUjaYyNYbPoN-9vDHrzpF</code><button type="button" class="copy-btn" data-copy="UQA69sUZYx-EQyzmKDwa66A4Kg_lUjaYyNYbPoN-9vDHrzpF" aria-label="Скопировать адрес TON в сети TON">Скопировать</button></div>
+        <div class="crypto-row"><div class="crypto-meta"><strong>USDT</strong><span>TRC-20</span></div><code class="crypto-address">TCPoiFvSZKPahGCav296ZRtXtxpjE9wxNT</code><button type="button" class="copy-btn" data-copy="TCPoiFvSZKPahGCav296ZRtXtxpjE9wxNT" aria-label="Скопировать адрес USDT в сети TRC-20">Скопировать</button></div>
+        <div class="crypto-row"><div class="crypto-meta"><strong>BTC</strong><span>Bitcoin</span></div><code class="crypto-address">bc1q0q30act9jcs4sn4gqn0w4qcg5cxqkthw5edam9</code><button type="button" class="copy-btn" data-copy="bc1q0q30act9jcs4sn4gqn0w4qcg5cxqkthw5edam9" aria-label="Скопировать адрес BTC в сети Bitcoin">Скопировать</button></div>
+        <div class="crypto-row"><div class="crypto-meta"><strong>ETH</strong><span>Ethereum (ERC-20)</span></div><code class="crypto-address">0x8d05C763c0575e7101730cFa7d3219C422661B52</code><button type="button" class="copy-btn" data-copy="0x8d05C763c0575e7101730cFa7d3219C422661B52" aria-label="Скопировать адрес ETH в сети Ethereum (ERC-20)">Скопировать</button></div>
+      </div>
+      <p class="crypto-note">Отправляйте средства только в указанной сети. Перевод в криптовалюте необратим — проверьте адрес перед отправкой.</p>
+    </div>
+  </section>
+  <footer><span>OpenCord for Windows · MIT License</span><span><a href="https://github.com/akimxree/OpenCord-Windows">GitHub repository</a> · <a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/FUNDING.md">Support the project</a> · <a href="https://github.com/akimxree/OpenCord-Windows/blob/stable/SECURITY.md">Report a vulnerability</a></span></footer>
+</div>
+  <script>
+    (function () {
+      var buttons = document.querySelectorAll('.copy-btn[data-copy]');
+      Array.prototype.forEach.call(buttons, function (button) {
+        button.addEventListener('click', function () {
+          var value = button.getAttribute('data-copy') || '';
+          var previous = button.getAttribute('data-label') || button.textContent;
+          button.setAttribute('data-label', previous);
+          var done = function () {
+            button.textContent = 'Скопировано';
+            button.classList.add('is-copied');
+            window.setTimeout(function () { button.textContent = previous; button.classList.remove('is-copied'); }, 1800);
+          };
+          var fallback = function () {
+            var area = document.createElement('textarea');
+            area.value = value;
+            area.setAttribute('readonly', '');
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            try { document.execCommand('copy'); done(); } catch (error) {}
+            document.body.removeChild(area);
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(value).then(done, fallback);
+          } else {
+            fallback();
+          }
+        });
+      });
+    })();
+  </script>
+</body></html>

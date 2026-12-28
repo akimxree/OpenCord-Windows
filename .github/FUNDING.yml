@@ -1,0 +1,8 @@
+# GitHub Sponsor button configuration for OpenCord.
+# Boosty, DonationAlerts and YooMoney are published as custom links;
+# cryptocurrency networks and addresses live in docs/FUNDING.md.
+custom:
+  - https://boosty.to/opencord
+  - https://www.donationalerts.com/r/opencord
+  - https://yoomoney.ru/to/4100119721392632
+  - https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/FUNDING.md#cryptocurrency

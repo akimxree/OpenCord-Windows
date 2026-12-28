@@ -152,6 +152,7 @@ public/                  Static icons and web assets
 | [Security policy](SECURITY.md) | Responsible vulnerability reporting |
 | [Contributing](CONTRIBUTING.md) | Feedback and contribution policy |
 | [Support](SUPPORT.md) | Where to ask for help |
+| [Support the project](docs/FUNDING.md) | Ways to support the project financially |
 | [Changelog](CHANGELOG.md) | Version history |
 
 ### Current status
@@ -171,6 +172,19 @@ Bug reports and feature requests are welcome through GitHub Issues. OpenCord is 
 ### License
 
 OpenCord is released under the [MIT License](LICENSE).
+
+### Support the project
+
+OpenCord is free and open source. Financial support is voluntary and does not change access to features. It helps cover the public server, the domain, code-signing and the time spent on fixes and releases.
+
+<p align="center">
+  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-ff6a00?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
+  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-ff4d4f?style=for-the-badge"></a>
+  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-8b5cf6?style=for-the-badge"></a>
+  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-f7931a?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
+</p>
+
+Every method, including cryptocurrency networks and addresses, is listed on the [funding page](docs/FUNDING.md). Thank you for supporting the project.
 
 ---
 
@@ -308,6 +322,7 @@ public/                  статические иконки и веб-ресу�
 | [Политика безопасности](SECURITY.md) | Приватное сообщение об уязвимостях |
 | [Участие в проекте](CONTRIBUTING.md) | Порядок обратной связи и предложений |
 | [Поддержка](SUPPORT.md) | Куда обращаться за помощью |
+| [Поддержка проекта](docs/FUNDING.md) | Способы поддержать проект финансово |
 | [Changelog](CHANGELOG.md) | История версий |
 
 ### Текущий статус
@@ -328,3 +343,15 @@ public/                  статические иконки и веб-ресу�
 
 Проект распространяется по лицензии [MIT](LICENSE).
 
+### Поддержка проекта
+
+OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не влияет на доступ к функциям приложения. Она помогает оплачивать публичный сервер, домен, подпись сборок и время, которое уходит на исправления и релизы.
+
+<p align="center">
+  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-ff6a00?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
+  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-ff4d4f?style=for-the-badge"></a>
+  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-8b5cf6?style=for-the-badge"></a>
+  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-f7931a?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
+</p>
+
+Все способы, включая сети и адреса криптокошельков, собраны в [разделе о поддержке](docs/FUNDING.md). Спасибо, что помогаете проекту.

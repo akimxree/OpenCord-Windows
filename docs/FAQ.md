@@ -114,6 +114,10 @@ Android APKs and Windows installers are covered by SHA-256 checksums. `manifest.
 
 Private keys are never stored in the repository or attached to a release. The maintainer keeps the Android JKS and the Ed25519 update key in protected offline storage. If a private key is lost, a new key cannot transparently update clients that trust the old one. The release runbooks describe key generation for a new fork and the manual migration required for rotation.
 
+### How can I support the project?
+
+OpenCord is free and open source. Financial support is voluntary and does not unlock extra features. Available methods — Boosty, DonationAlerts, ЮMoney and cryptocurrency — are listed on the [funding page](FUNDING.md).
+
 ### How do I report a bug or vulnerability?
 
 Use the GitHub issue forms for reproducible product defects and feature requests with sanitized logs. Report security vulnerabilities privately according to [SECURITY.md](../SECURITY.md). Never post passwords, access tokens, recovery codes, private keys, keystores, decrypted messages or personal data.
@@ -129,3 +133,4 @@ Use the GitHub issue forms for reproducible product defects and feature requests
 - Для собственного сервера нужен HTTPS. В текущем клиенте выбор адреса убран с экрана входа; адрес задаётся конфигурацией сборки или файлом `server.json`.
 - Предупреждение Windows SmartScreen связано с отсутствием Authenticode у установщика. Сверьте SHA-256 из `SHA256SUMS` и скачивайте файл только со страницы GitHub Releases.
 - Не публикуйте пароли, токены, recovery-коды, закрытые ключи, keystore и расшифрованные сообщения.
+- Финансово поддержать проект можно через Boosty, DonationAlerts, ЮMoney или криптовалюту. Реквизиты и предупреждения о сетях — в [FUNDING.md](FUNDING.md).
