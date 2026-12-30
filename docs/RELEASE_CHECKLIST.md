@@ -1,82 +1,53 @@
-# OpenCord release checklist — 0.4.7 (предпросмотр звонка, подсказка Delete, уровень микрофона и сохранение сообщества)
+# OpenCord release checklist — 0.4.8 (переключение вкладок во время звонка, аудиообработка, удалённое управление, E2EE-синхронизация и оптимизация демонстрации)
 
-Дата: 2026-12-27. Версия 0.4.7 (поднята с 0.4.6). Установленные клиенты 0.4.6 получат обновление по manifest.json соответствующей платформы.
+Дата: 2026-12-30. Версия 0.4.8 (поднята с 0.4.7). Установленные клиенты 0.4.7 получат обновление по manifest.json соответствующей платформы.
 
 Каналы обновлений:
-- Windows: https://github.com/akimxree/OpenCord-Windows/releases/tag/v0.4.7 — manifest.json, OpenCord_0.4.7_x64-setup.exe, OpenCord_0.4.7_x64_en-US.msi, SHA256SUMS.
-- Android: https://github.com/akimxree/OpenCord-Android/releases/tag/v0.4.7 — manifest.json, app-universal-release.apk, SHA256SUMS.
+- Windows: https://github.com/akimxree/OpenCord-Windows/releases/tag/v0.4.8 — manifest.json, OpenCord_0.4.8_x64-setup.exe, OpenCord_0.4.8_x64_en-US.msi, SHA256SUMS.
+- Android: https://github.com/akimxree/OpenCord-Android/releases/tag/v0.4.8 — manifest.json, app-universal-release.apk, SHA256SUMS.
 
-Схема базы данных, миграции и серверный код не менялись. Серверные тесты 32 lib + 2 bin подтверждены в 0.4.6, сервер в 0.4.7 не пересобирался.
+Схема базы данных и миграции не менялись. Серверный код изменён: лимит `remote_input` теперь считается по отправителю (3000 событий за 10 с), рассылка вложений всем участникам переписки (включая собственные устройства отправителя), алиас `conversationId` для истории сообщений. Сервер пересобран и перезапущен на VPS 2026-12-30 (образ opencord-backend, контейнер healthy, `/health/ready` → ready).
 
-## Что вошло в 0.4.7
+## Что вошло в 0.4.8
 
-1. **Предпросмотр своей демонстрации и камеры в маленьком окне звонка (Windows и Android).** Миниатюра появляется только после включения демонстрации или камеры, поэтому поток не привязывался к новому видеоэлементу. В `src/hooks/useVoiceCall.ts` эффект предпросмотра теперь зависит от `screenSharing` и `cameraEnabled` и повторно привязывает `srcObject` после монтирования миниатюры. Windows-сценарий проверяет предпросмотр своей демонстрации, Android-сценарий — предпросмотр своей камеры.
-2. **Подсказка о клавише Delete и панель выданных разрешений (Windows).** Подсказка обрезалась многоточием, а чипы разрешений выходили за пределы строки действий и перекрывали заголовок и подсказку. В `RemoteAssist.tsx` блок разрешений вынесен из строки кнопок, в `CallExperience.css` строка помощи стала сеткой, подсказка переносится полностью, разрешения занимают отдельную строку с переносом. Проверено на 1280×860 и в компактном окне 760×560: текст с `Delete` виден целиком, пересечений и горизонтальной прокрутки нет. На Android блок удалённой помощи скрыт, как и ранее.
-3. **Уровень микрофона и проверка камеры в настройках (Windows и Android).** Раньше метр запускался только вместе с общей проверкой камеры и микрофона и зависел от доступности камеры. В `AudioVideoSettings.tsx` метр получил отдельный аудиопоток и запускается при открытии настроек, камера проверяется отдельным видеопотоком. Дополнительно удалено CSS-правило `video:not([src]) { display: none }` из `App.css` и `premium.css`, из-за которого предпросмотр камеры не показывался, пока элемент использовал `srcObject`.
-4. **Сохранение сообщества при переключении вкладок (Windows и Android).** При уходе с вкладки «Сообщества» компонент `P2PView` размонтировался и закрывал комнату. Теперь после первого открытия он остаётся смонтированным и скрывается атрибутом `hidden` (`.oc-feature-host[hidden] { display: none !important; }`). Чат, голос и соединение сохраняются, сообщения, пришедшие в фоне, видны при возврате. Явные кнопки «К переписке» и «Покинуть сообщество» по-прежнему очищают комнату.
-5. **Версия и документация.** Версия 0.4.7 проставлена в package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/tauri.conf.json, README и docs обоих клиентов. В Android-сборке: versionName=0.4.7, versionCode=4007.
+1. **Звонок не завершается при переключении вкладки или переписки (Windows и Android).** Обработчики сигналов вынесены из пересоздаваемых эффектов, звонок привязан к диалогу, в котором начат; при уходе на другую вкладку показывается подсказка, соединение сохраняется.
+2. **Шумоподавление, эхоподавление и автоусиление (Windows и Android).** Ограничения микрофона задаются как `ideal`, поэтому WebView не отбрасывает весь набор; изменение настроек на ходу применяется через `applyConstraints` с пересозданием дорожки без разрыва; в P2P-голосе микрофон также запрашивается с `echoCancellation`, `noiseSuppression`, `autoGainControl`.
+3. **Удалённое управление.** Серверный лимит `remote_input` — один счётчик на отправителя, 3000 событий за 10 с (ключ по клиентскому `call_id` позволял обходить лимит и раздувать карту лимитера). Контроллер отправляет ввод с темпом ~60 событий/с, при 429 повторяет то же событие с тем же номером последовательности и экспоненциальной паузой; подсказка про клавишу Delete показывается при выдаче доступа и во время соединения обоим участникам.
+4. **E2EE-синхронизация ПК и смартфона.** Double Ratchet-сессии размечены ролью (инициатор/ответчик), расшифровка перебирает всех кандидатов, ответная сессия создаётся отдельно; общий мьютекс на все чтения-записи хранилища сессий (отправка, расшифровка, сброс, импорт истории); старые конверты OCE2E1 перебирают все сессии устройства; запросы roster/identity/bundle ограничены таймаутом 10 с; при смене сервера очищаются кэши в памяти.
+5. **Вложения.** Рассылка события вложения и метаданных OCATT1 своим другим устройствам отправителя; проверка магии OCF1 при предпросмотре и скачивании с накоплением первых 4 байт; журнал расшифрованных сообщений стал LRU и помечается на запись при повторном касании; заглушка никогда не заменяет уже видимый текст.
+6. **Локализация.** Заглушки шифрования и серверные ошибки переводятся в английской версии.
+7. **Демонстрация экрана и оптимизация.** Адаптация качества по двум подряд плохим замерам (каждые 2 с), ступени 30→24→20→15 FPS, лимит битрейта камеры по качеству, P2P-демонстрация 1280×720@15 с лимитом 2.5 Мбит/с на каждого участника (применяется после согласования соединения); кэш ключа подписи и идентификатора устройства, условный опрос 250 мс, ping раз в 2.5 с и не в фоне, троттлинг диагностики.
+8. **Версия и документация.** Версия 0.4.8 проставлена в package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/tauri.conf.json, README и docs обоих клиентов. В Android-сборке: versionName=0.4.8, versionCode=4008.
 
 ## Версии и проверки
 
-- Windows-репозиторий: `npm run typecheck` — ok; `npm run build` — ok; `cargo test --lib --locked --manifest-path src-tauri/Cargo.toml` — 52 теста, ok; `npm run test:ui` — 164 проверки в Chromium, ok; `npm run tauri build` — ok.
-- Android-репозиторий: `npm run typecheck` — ok; `npm run build` — ok; `cargo test --lib --locked --manifest-path src-tauri/Cargo.toml` — 52 теста, ok; `npm run test:ui` — 160 проверок в Chromium, ok; `npx tauri android build --apk` — ok.
-- `tests/ui-call-share.mjs` (Windows) — 30 проверок, `tests/ui-call-mobile.mjs` (Android) — 19 проверок. Новые проверки покрывают локальный предпросмотр демонстрации/камеры, полную подсказку Delete, отсутствие пересечений панели разрешений в двух размерах окна, автоматический уровень микрофона и живой предпросмотр камеры.
-- `tests/ui-p2p.mjs` — 36 проверок на каждой платформе. Добавлена проверка: уход на вкладку сообщений скрывает комнату, но не закрывает её; после возврата на вкладку «Сообщества» то же сообщество открыто и содержит сообщение, пришедшее в фоне.
-- `tests/ui-v6.mjs` — 9 визуальных проверок на каждой платформе, включая автоматический метр микрофона в настройках.
-- Стресс-прогоны: `tests/ui-call-share.mjs` и `tests/ui-call-mobile.mjs` — по 3 дополнительных запуска на каждой платформе, все успешны.
-- GitHub Actions: Validate Windows client (run 52188871789) — success; Validate Android client (run 52188876123) — success. Первый прогон упал из-за русскоязычного селектора кнопки в новом тесте сообщества на англоязычном раннере; селектор заменён на стабильный (`a505a14`, `2013089`), повторный прогон зелёный.
+- Windows-репозиторий: `npm run typecheck` — ok; `npm run build` — ok; `cargo test --lib --locked --manifest-path src-tauri/Cargo.toml` — 56 тестов, ok; `npm run test:ui` — 172 проверки в Chromium, ok; `npm run tauri build` — ok.
+- Android-репозиторий: `npm run typecheck` — ok; `npm run build` — ok; `cargo test --lib --locked --manifest-path src-tauri/Cargo.toml` — 56 тестов, ok; `npm run test:ui` — 166 проверок в Chromium, ok; `tauri android build --apk` — ok.
+- Сервер: `cargo test --manifest-path server/Cargo.toml` — 31 lib + 2 bin, ok (один git-тест пропущен из-за ограничения длины пути Windows в среде сборки).
+- `tests/ui-e2ee-sync.mjs` (новая, обе платформы) — 5 проверок: восстановление открытого текста из истории, заглушка не заменяет текст при редактировании, расшифрованное редактирование заменяет текст, обновление списка вложений по метаданным, нет ошибок страницы.
+- `tests/ui-call-share.mjs` (Windows) — 33 проверки, `tests/ui-call-mobile.mjs` (Android) — 20 проверок, включая адаптацию к CPU-лимиту кодировщика (снижение до 24 FPS / 8 Мбит/с), подсказку Delete и повтор при 429.
 - Chromium UI-проверки используют заглушки Tauri IPC и WebRTC. Сквозной пользовательский путь в браузере пройден; ручная установка на физическое Android-устройство и живой звонок между физическими устройствами не выполнялись.
 
 ## Сборка Windows
 
-- `npm run tauri build` завершён успешно 2026-12-27.
-- OpenCord_0.4.7_x64-setup.exe — 3 389 483 Б.
-- OpenCord_0.4.7_x64_en-US.msi — 4 554 752 Б.
-- opencord.exe — 9 191 936 Б; FileVersion 0.4.7, ProductVersion 0.4.7.
+- `npm run tauri build` завершён успешно 2026-12-30.
+- OpenCord_0.4.8_x64-setup.exe — 3 405 636 Б.
+- OpenCord_0.4.8_x64_en-US.msi — 4 575 232 Б.
+- opencord.exe — 9 235 968 Б; FileVersion 0.4.8, ProductVersion 0.4.8.
 - `Get-AuthenticodeSignature` для setup.exe, msi и opencord.exe — NotSigned: сертификата подписи кода в среде нет.
+- SHA-256: setup.exe — df0c8952cb227a0a5d3a2b3788d3e283e2dd0d84b662f8505c98f6a2c923a976; msi — 5bb56be1e2e6f0c118fd7fc68212fd83693bc576f90cb6bf19012fc8f8ddf4ec.
+- manifest.json подписан ключом C:\secure\opencord-update-key.pem, подпись проверена публичным ключом H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY= — SIGNATURE_OK; manifest.json — 3ad4d3e3832eb856c9204c557ff950fc315fdca334b4e890c234400855d6a5fc; SHA256SUMS — 302c1e051e00c1480f6cf5fab971cb048001074f7ef1e48c01240b1d76c66ba2.
 
 ## Сборка Android
 
-- `npx tauri android build --apk` — успешно, универсальный APK с четырьмя ABI: arm64-v8a, armeabi-v7a, x86, x86_64.
+- `tauri android build --apk` — успешно, универсальный APK с четырьмя ABI: arm64-v8a, armeabi-v7a, x86, x86_64.
 - `apksigner verify --verbose --print-certs` — Verifies, APK Signature Scheme v2: true, один подписант CN=akimxree.
 - SHA-256 сертификата подписи: 90c8db7fc180249fdba50ec51f4abf4b8f8ade03cdb59c80ce50e8cfec9f8047 (тот же релизный сертификат, что у предыдущих версий).
-- `aapt2 dump badging`: package com.opencord.desktop, versionCode 4007, versionName 0.4.7, minSdkVersion 24, targetSdkVersion 37, application-label OpenCord, нативные коды arm64-v8a, armeabi-v7a, x86, x86_64.
-- `src-tauri/gen/android/app/tauri.properties`: tauri.android.versionName=0.4.7, tauri.android.versionCode=4007.
+- `aapt2 dump badging`: package com.opencord.desktop, versionCode 4008, versionName 0.4.8, minSdkVersion 24, targetSdkVersion 37, application-label OpenCord, нативные коды arm64-v8a, armeabi-v7a, x86, x86_64.
+- `src-tauri/gen/android/app/tauri.properties`: tauri.android.versionName=0.4.8, tauri.android.versionCode=4008.
+- app-universal-release.apk — 42 627 134 Б; SHA-256 — 34ee5ad2adfe4e6d90d566423cac5bcc00785e6128a27fdd10cbf2b0bd8616ef.
+- manifest.json подписан, подпись проверена — SIGNATURE_OK; manifest.json — 36e47ed15e056c19a3d6020fb358d964864e1b9381b65057ca65156cf5e81c01; SHA256SUMS — e92f6213b0f594e386642143de484ac7844b682be431845b3a367aed11074d58.
 
-## Ассеты (скачаны обратно с GitHub, размеры и SHA-256 сверены)
+## Статус публикации
 
-### Windows (OpenCord-Windows, tag v0.4.7)
-
-| Файл | Размер, Б | SHA-256 |
-|---|---:|---|
-| OpenCord_0.4.7_x64-setup.exe | 3 389 483 | 2d2367d643923bdb92eff35ddb5de9655e3a70285451bef951db91b6aa2a59b4 |
-| OpenCord_0.4.7_x64_en-US.msi | 4 554 752 | 0d5f910c0b1aa7058dd444894c410cd897e3495f9edfe2add95263a983e7723e |
-| manifest.json | 653 | aeb7bc7be27db23cf82175e5e0c6aad6df8d4fd711e4b866b34492e78026a822 |
-| SHA256SUMS | 192 | 9098128848dd68bfaab64a34c70c162c4347fab705478cfd2ad14440b1a19fe1 |
-
-### Android (OpenCord-Android, tag v0.4.7)
-
-| Файл | Размер, Б | SHA-256 |
-|---|---:|---|
-| app-universal-release.apk | 42 500 386 | f7ce1fd505a6e486b91a38fdc8cf21a18d1301130eaee58fa4c6592b3e865af3 |
-| manifest.json | 606 | 9b577e67690847a30926267fd664f6d7721c37897024e0156842abd13179c690 |
-| SHA256SUMS | 93 | 91c7b00b6c28a560cbd46b62156c42abd5a0093cbe90379a6a36fc6c8258bec0 |
-
-## Подписи обновлений
-
-Оба manifest.json подписаны Ed25519-ключом C:\secure\opencord-update-key.pem (приватная часть, вне Git) через scripts/sign_update_manifest.mjs. Подписи проверены публичным ключом H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY=, зашитым в src-tauri/src/updates.rs: Windows — SIGNATURE_OK, Android — SIGNATURE_OK. Скрипт проверки после скачивания: work/verify_release_047.mjs.
-
-Канонический payload: opencord-update-v1|version|sha256|url|pubDate|notes. После любого изменения артефакта нужно пересчитать его SHA-256, заново подписать manifest и выпустить новую версию. Публичный ключ в клиенте менять нельзя без выпуска новой версии с новым ключом.
-
-Проверено после публикации: `releases/latest/download/manifest.json` обеих платформ возвращает версию 0.4.7 и совпадает с размещённым файлом; GitHub Releases помечены как Latest, теги v0.4.7 указывают на коммиты stable `a505a14` (Windows) и `2013089` (Android).
-
-## Подписи Windows и SmartScreen
-
-Действующего Authenticode-сертификата в среде нет. Поэтому setup.exe, msi и opencord.exe не подписаны, и SmartScreen покажет предупреждение «Неизвестный издатель». Ed25519-подпись manifest защищает канал автообновления, но не заменяет Authenticode для установщика.
-
-Чтобы убрать предупреждение SmartScreen, нужен сертификат подписи кода:
-- OV/EV-сертификат от доверенного центра (Sectigo, DigiCert, GlobalSign, Certum; для open-source часто используют Certum Open Source Code Signing);
-- либо облачная подпись (Azure Trusted Signing, DigiCert KeyLocker, SSL.com eSigner);
-- самоподписанный сертификат предупреждение у других пользователей не снимает.
-
-После получения сертификата подписать opencord.exe до упаковки, затем готовые setup.exe и msi командой `signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f cert.pfx /p <пароль> <файл>`, пересчитать SHA-256, заново подписать manifest.json и опубликовать новую версию. Репутация нового сертификата у SmartScreen набирается со временем.
+- Исходники закоммичены на `stable` обоих репозиториев (Windows `117aa02`, Android `8bf1929`), тег v0.4.8 и загрузка ассетов в GitHub Releases не выполнены: в среде сборки нет действующего токена GitHub (менеджер учётных данных не хранит аккаунт github.com, `gh` — HTTP 401). Команды публикации: `git push origin stable`, `git tag -a v0.4.8 -m "OpenCord for Windows v0.4.8" && git push origin v0.4.8`, `gh release create v0.4.8 --title "OpenCord for Windows 0.4.8" --notes-file RELEASE_NOTES.md OpenCord_0.4.8_x64-setup.exe OpenCord_0.4.8_x64_en-US.msi SHA256SUMS manifest.json` (аналогично для Android: app-universal-release.apk, SHA256SUMS, manifest.json).
