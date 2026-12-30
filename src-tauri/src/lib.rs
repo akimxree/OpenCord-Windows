@@ -145,8 +145,15 @@ async fn server_config_set(app: tauri::AppHandle, url: String) -> Result<ServerC
     }
     let previous = api_base().ok();
     if previous.as_deref() != Some(base.as_str()) {
-        // Never reuse a session token or local history across servers.
+        // Never reuse a session token or local history across servers: drop
+        // both the on-disk cache and every process-local copy that mirrors it.
         forget_session_token();
+        clear_device_signing_key_cache();
+        clear_device_identity_cache();
+        sessions_cache_clear();
+        decrypted_plaintext_clear();
+        roster_cache_clear();
+        history_cache_clear();
         if let Ok(entry) = token_entry() { let _ = entry.delete_credential(); }
         if let Ok(dir) = app.path().app_data_dir() { let _ = tokio::fs::remove_dir_all(dir.join("cache")).await; }
     }
@@ -740,6 +747,7 @@ async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
     history_cache_clear();
     sessions_cache_clear(); decrypted_plaintext_clear();
     roster_cache_clear();
+    clear_device_signing_key_cache();
     storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "decrypted-messages.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json", "cache-schema.json"]).await
 }
 
@@ -771,21 +779,12 @@ struct DeviceIdentity { id: String, name: String, #[serde(default)] platform: St
 struct DeviceSigningKey { pkcs8: String }
 
 /// Base64 raw Ed25519 public key of this installation. The private key is
-/// generated once by ring and stored only in the encrypted local cache.
+/// generated once by ring and stored only in the encrypted local cache; this
+/// goes through the cached keypair so the cache and disk can never disagree.
 async fn device_public_key(app: &tauri::AppHandle) -> Result<String, String> {
-    use ring::rand::SystemRandom;
-    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use ring::signature::KeyPair;
     use base64::Engine;
-    let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
-    let pkcs8 = if let Some(stored) = stored {
-        base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
-    } else {
-        let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| "Не удалось создать ключ устройства.".to_string())?;
-        let value = DeviceSigningKey { pkcs8: base64::engine::general_purpose::STANDARD.encode(document.as_ref()) };
-        storage::save_json(app, "device-signing-key.json", &value).await?;
-        document.as_ref().to_vec()
-    };
-    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())?;
+    let pair = device_signing_keypair(app).await?;
     Ok(base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref()))
 }
 
@@ -819,11 +818,29 @@ struct DevicePrekeys {
 
 fn prekeys_assumed_published() -> bool { true }
 
+/// In-memory copy of the device signing key. `remote_sign_signal` is invoked
+/// for every remote-input event (pointer moves arrive dozens of times per
+/// second); decrypting and parsing the PKCS#8 key from the encrypted cache on
+/// each event was pure overhead during a screen share. The key is immutable
+/// for the lifetime of the install, so a process-wide cache is safe.
+static DEVICE_SIGNING_KEY_CACHE: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
+
+fn clear_device_signing_key_cache() {
+    if let Ok(mut cached) = DEVICE_SIGNING_KEY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = None; }
+}
+
+fn clear_device_identity_cache() {
+    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = None; }
+}
+
 /// Loads or creates the Ed25519 identity keypair from the encrypted cache.
 async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
     use ring::rand::SystemRandom;
     use ring::signature::Ed25519KeyPair;
     use base64::Engine;
+    if let Some(pkcs8) = DEVICE_SIGNING_KEY_CACHE.get_or_init(|| Mutex::new(None)).lock().ok().and_then(|cached| cached.clone()) {
+        return Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string());
+    }
     let stored: Option<DeviceSigningKey> = storage::load_json(app, "device-signing-key.json").await?;
     let pkcs8 = if let Some(stored) = stored {
         base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_| "Ключ устройства повреждён.".to_string())?
@@ -833,7 +850,9 @@ async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signatur
         storage::save_json(app, "device-signing-key.json", &value).await?;
         document.as_ref().to_vec()
     };
-    Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())
+    let pair = Ed25519KeyPair::from_pkcs8(&pkcs8).map_err(|_| "Ключ устройства непригоден.".to_string())?;
+    if let Ok(mut cached) = DEVICE_SIGNING_KEY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(pkcs8); }
+    Ok(pair)
 }
 
 /// Loads or generates X25519 signed prekey + 20 one-time prekeys. Private
@@ -1105,6 +1124,7 @@ async fn conversation_safety_number(app: tauri::AppHandle, conversation_id: Stri
 
 #[tauri::command]
 async fn e2ee_reset_session(app: tauri::AppHandle, conversation_id: String) -> Result<(), String> {
+    let _session_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let mut sessions = load_e2ee_sessions(&app).await?;
     sessions.retain(|session| session.conversation_id != conversation_id);
     save_e2ee_sessions(&app, &sessions).await?;
@@ -1418,6 +1438,7 @@ async fn peer_prekey_bundle(app: tauri::AppHandle, device_id: String) -> Result<
     let identity = device_identity(&app).await?;
     let response = http_client()
         .get(format!("{api_base}/devices/{device_id}/prekey-bundle"))
+        .timeout(Duration::from_secs(10))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
@@ -1487,7 +1508,12 @@ mod device_name_tests {
     }
 }
 
+static DEVICE_IDENTITY_CACHE: OnceLock<Mutex<Option<DeviceIdentity>>> = OnceLock::new();
+
 async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(identity) = cached.as_ref() { return Ok(identity.clone()); }
+    }
     let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
     let path = dir.join("device.json");
     let platform = if cfg!(target_os = "android") { "android" } else { "windows" };
@@ -1520,6 +1546,7 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
                         let _ = tokio::fs::write(&path, serialized).await;
                     }
                 }
+                if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
                 return Ok(identity);
             }
         }
@@ -1537,6 +1564,7 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
     tokio::fs::write(&path, &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
     Ok(identity)
 }
 
@@ -1557,6 +1585,7 @@ async fn device_identity_set_label(app: tauri::AppHandle, name: String) -> Resul
     identity.platform = if cfg!(target_os = "android") { "android".to_string() } else { "windows".to_string() };
     let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
     tokio::fs::write(dir.join("device.json"), &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
     Ok(identity)
 }
 
@@ -1738,17 +1767,21 @@ async fn history_transfer_import(app: tauri::AppHandle, transfer_id: String, cod
         imported_messages = count;
     }
 
-    let mut local_sessions = load_e2ee_sessions(&app).await?;
     let mut imported_sessions = 0usize;
-    for session in payload.sessions {
-        let exists = local_sessions.iter().any(|item| item.conversation_id == session.conversation_id
-            && ((!session.peer_device_id.is_empty() && item.peer_device_id == session.peer_device_id)
-                || (item.peer_device_key == session.peer_device_key)));
-        if !exists { local_sessions.push(session); imported_sessions += 1; }
-    }
-    if imported_sessions > 0 {
-        save_e2ee_sessions(&app, &local_sessions).await?;
-        flush_e2ee_sessions(&app).await?;
+    {
+        let _session_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+        let mut local_sessions = load_e2ee_sessions(&app).await?;
+        for session in payload.sessions {
+            let exists = local_sessions.iter().any(|item| item.conversation_id == session.conversation_id
+                && item.dr_role == session.dr_role
+                && ((!session.peer_device_id.is_empty() && item.peer_device_id == session.peer_device_id)
+                    || (item.peer_device_key == session.peer_device_key)));
+            if !exists { local_sessions.push(session); imported_sessions += 1; }
+        }
+        if imported_sessions > 0 {
+            save_e2ee_sessions(&app, &local_sessions).await?;
+            flush_e2ee_sessions(&app).await?;
+        }
     }
 
     let complete = http_client().post(format!("{api}/devices/transfers/{transfer_id}/complete"))
@@ -1846,6 +1879,18 @@ struct E2eeSessionRecord {
     double_ratchet: Option<e2ee::DoubleRatchetSnapshot>,
     #[serde(default)]
     sent_keys: Vec<SentMessageKey>,
+    /// Double Ratchet role of this record: "initiator" (our outgoing
+    /// ratchet) or "responder" (started by the peer's first message). Empty
+    /// on legacy records, which are treated as valid candidates for both
+    /// directions. A device pair can hold one record per role at the same
+    /// time.
+    #[serde(default)]
+    dr_role: String,
+    /// created_at of the message that established this responder session.
+    /// Used to tell a genuine peer session reset (a newer envelope) from a
+    /// replayed/re-decrypted OLD envelope while history is refreshed.
+    #[serde(default)]
+    established_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2187,6 +2232,7 @@ async fn flush_e2ee_sessions(app: &tauri::AppHandle) -> Result<(), String> {
 async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerPrekeyBundleDto, String> {
     let response = http_client()
         .get(format!("{api_base}/devices/conversation/{conversation_id}/bundle"))
+        .timeout(Duration::from_secs(10))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
@@ -2201,6 +2247,7 @@ async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &Devic
 async fn fetch_conversation_identity(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerIdentityDto, String> {
     let response = http_client()
         .get(format!("{api_base}/devices/conversation/{conversation_id}/identity"))
+        .timeout(Duration::from_secs(10))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
@@ -2247,6 +2294,7 @@ async fn fetch_conversation_roster_with_cache(api_base: &str, token: &str, ident
     }
     let response = http_client()
         .get(format!("{api_base}/devices/conversation/{conversation_id}/roster"))
+        .timeout(Duration::from_secs(10))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
@@ -2281,16 +2329,33 @@ async fn current_device_row_id(app: &tauri::AppHandle, conversation_id: &str) ->
         .ok_or_else(|| "Не удалось определить уникальный ID текущего E2EE-устройства.".to_string())
 }
 
+/// Session of our own outgoing (initiator) ratchet to a remote device.
+/// A responder session created by the peer's first message is a separate
+/// record (role "responder") and is never returned — nor overwritten — by the
+/// send path.
 fn find_session_index_by_device_id(sessions: &[E2eeSessionRecord], conversation_id: &str, peer_device_id: &str) -> Option<usize> {
     if peer_device_id.is_empty() { return None; }
-    sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_id == peer_device_id)
+    sessions.iter().position(|session| session.conversation_id == conversation_id && session.peer_device_id == peer_device_id && session.dr_role != DR_ROLE_RESPONDER)
 }
+
+/// Every session record (any Double Ratchet role) paired with a remote device.
+fn session_indexes_by_device_id(sessions: &[E2eeSessionRecord], conversation_id: &str, peer_device_id: &str) -> Vec<usize> {
+    if peer_device_id.is_empty() { return Vec::new(); }
+    sessions.iter().enumerate()
+        .filter(|(_, session)| session.conversation_id == conversation_id && session.peer_device_id == peer_device_id)
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Double Ratchet role tags for E2eeSessionRecord::dr_role.
+const DR_ROLE_INITIATOR: &str = "initiator";
+const DR_ROLE_RESPONDER: &str = "responder";
 
 /// Inserts or replaces the per-device session record for (conversation, peer
 /// device key) without touching sessions of other devices in the conversation.
 fn upsert_device_session(sessions: &mut Vec<E2eeSessionRecord>, record: E2eeSessionRecord) -> usize {
     let existing = if !record.peer_device_id.is_empty() {
-        sessions.iter().position(|item| item.conversation_id == record.conversation_id && item.peer_device_id == record.peer_device_id)
+        sessions.iter().position(|item| item.conversation_id == record.conversation_id && item.peer_device_id == record.peer_device_id && item.dr_role == record.dr_role)
     } else {
         sessions.iter().position(|item| item.conversation_id == record.conversation_id && item.peer_device_key == record.peer_device_key)
     };
@@ -2359,6 +2424,7 @@ async fn ensure_device_session(
     if existing_index.is_none() {
         let legacy_matches: Vec<usize> = sessions.iter().enumerate()
             .filter(|(_, session)| session.conversation_id == conversation_id
+                && session.dr_role != DR_ROLE_RESPONDER
                 && ((session.peer_device_key == target.device_key
                     && (session.peer_device_id.is_empty() || session.peer_device_id == target.device_id))
                     || (session.peer_device_key.is_empty()
@@ -2369,6 +2435,7 @@ async fn ensure_device_session(
             let index = legacy_matches[0];
             sessions[index].peer_device_id = target.device_id.clone();
             sessions[index].peer_device_key = target.device_key.clone();
+            if sessions[index].dr_role.is_empty() { sessions[index].dr_role = DR_ROLE_INITIATOR.to_string(); }
             save_e2ee_sessions(app, &sessions).await?;
             existing_index = Some(index);
         }
@@ -2426,6 +2493,8 @@ async fn ensure_device_session(
         ratchet: legacy_symmetric,
         double_ratchet: Some(double_ratchet.snapshot()),
         sent_keys: legacy_sent_keys,
+        dr_role: DR_ROLE_INITIATOR.to_string(),
+        established_at: String::new(),
     };
     let index = if let Some(index) = existing_index {
         sessions[index] = session;
@@ -2441,6 +2510,7 @@ async fn ensure_device_session(
 async fn fetch_device_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, device_id: &str) -> Result<PeerPrekeyBundleDto, String> {
     let response = http_client()
         .get(format!("{api_base}/devices/{device_id}/prekey-bundle"))
+        .timeout(Duration::from_secs(10))
         .bearer_auth(token)
         .header("x-opencord-device-id", &identity.id)
         .header("x-opencord-device-name", &identity.name)
@@ -2487,7 +2557,10 @@ async fn encrypt_wrap_for_device(
     object.insert("t".into(), serde_json::json!(target.device_key));
     object.insert("sd".into(), serde_json::json!(sender_device_row_id));
     object.insert("td".into(), serde_json::json!(target.device_id));
-    let by_key = sessions.iter_mut().find(|item| item.conversation_id == conversation_id && item.peer_device_id == target.device_id)
+    // The initiator session returned by ensure_device_session (never a
+    // responder session of the same device) owns the sent message keys.
+    let by_key = sessions.get_mut(index)
+        .filter(|item| item.conversation_id == conversation_id && item.peer_device_id == target.device_id)
         .ok_or_else(|| "E2EE session missing".to_string())?;
     by_key.double_ratchet = Some(ratchet.snapshot());
     by_key.sent_keys.push(SentMessageKey { seq, key: base64::engine::general_purpose::STANDARD.encode(key), ratchet_pub: ratchet_pub_b64 });
@@ -2561,12 +2634,14 @@ async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, ap
         return Err("Для E2EE-сообщения максимум 6500 символов (конверт не должен превышать лимит сервера 10000).".to_string());
     }
     use base64::Engine;
-    // Ratchet state lives in a JSON cache. Two concurrent sends used to load
-    // the same snapshot and reuse a single-use message key, which made one of
-    // the delivered messages undecryptable on another platform. Encryption and
-    // state persistence must be one serialized critical section.
-    static ENCRYPT_SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    let _encrypt_guard = ENCRYPT_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    // Ratchet state lives in one process-local session store that is loaded
+    // and saved as a whole vector. Outgoing encryption and incoming
+    // decryption both advance ratchets and write that store, so they share
+    // one serialized critical section: with two separate locks a send and a
+    // receive running together each saved its own stale copy and one side's
+    // ratchet advance (and sent-message key) was lost. Two concurrent sends
+    // must also not reuse the same single-use message key.
+    let _session_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     // A device may register seconds before a message is sent. Do not encrypt
     // with a 30-second-old roster that does not contain that device yet.
     let roster = fetch_conversation_roster_fresh(api_base, token, identity, conversation_id).await?;
@@ -2701,10 +2776,11 @@ struct DecryptedPlaintextRecord {
 
 const DECRYPTED_PLAINTEXT_LIMIT: usize = 4000;
 
-/// Serializes read-decrypt-remember so two concurrent commands (history and
-/// inbox preview, or a websocket event and a refresh) cannot spend the same
-/// single-use message key twice.
-static DECRYPT_SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+/// Serializes every read-modify-save of the E2EE session store: incoming
+/// decryption (history, inbox preview, websocket events) and outgoing
+/// encryption. Two concurrent commands must neither spend the same
+/// single-use message key twice nor overwrite each other's ratchet advance.
+static E2EE_SESSION_SERIAL: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static DECRYPTED_PLAINTEXT: OnceLock<Mutex<Option<Vec<DecryptedPlaintextRecord>>>> = OnceLock::new();
 static DECRYPTED_PLAINTEXT_DIRTY: AtomicBool = AtomicBool::new(false);
 
@@ -2743,16 +2819,27 @@ fn find_plaintext_by_id_in_items(items: &[DecryptedPlaintextRecord], message_id:
 }
 
 /// Returns true when the vault changed and must be flushed to disk.
+/// Records are kept in least-recently-used order: a message that is seen
+/// again (reopened chat, history refresh, inbox preview) moves to the end so
+/// the bounded vault evicts truly stale entries, never plaintext that is
+/// still on screen — a Double Ratchet key cannot be spent twice, so an evicted
+/// message would fall back to the decrypt placeholder.
 fn remember_plaintext_in_items(items: &mut Vec<DecryptedPlaintextRecord>, conversation_id: &str, message_id: &str, content: &str, edited_at: Option<&str>) -> bool {
     if !is_usable_plaintext(content) { return false; }
-    if let Some(existing) = items.iter_mut().find(|item| item.message_id == message_id) {
-        if existing.content != content || existing.edited_at.as_deref() != edited_at || existing.conversation_id != conversation_id {
-            existing.conversation_id = conversation_id.to_string();
-            existing.content = content.to_string();
-            existing.edited_at = edited_at.map(str::to_string);
-            return true;
-        }
-        return false;
+    if let Some(position) = items.iter().position(|item| item.message_id == message_id) {
+        let existing = items.remove(position);
+        // A reorder (the record was not the most recent) must also be flushed
+        // to disk, or a restart would revert the LRU order and the next
+        // eviction could drop the message that was just on screen.
+        let reordered = position != items.len();
+        let changed = existing.content != content || existing.edited_at.as_deref() != edited_at || existing.conversation_id != conversation_id || reordered;
+        items.push(DecryptedPlaintextRecord {
+            message_id: message_id.to_string(),
+            conversation_id: conversation_id.to_string(),
+            content: content.to_string(),
+            edited_at: edited_at.map(str::to_string),
+        });
+        return changed;
     }
     items.push(DecryptedPlaintextRecord {
         message_id: message_id.to_string(),
@@ -2851,7 +2938,7 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
     // commands (history, inbox preview, websocket events) may ask for the
     // same message concurrently. Serialize the whole read-decrypt-remember
     // step so the next caller always finds the cached plaintext.
-    let _decrypt_guard = DECRYPT_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let encrypted = (message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || message.content.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX))
         || message.content.starts_with(e2ee::ENVELOPE_PREFIX);
 
@@ -2927,12 +3014,21 @@ async fn decrypt_message_content_inner(app: &tauri::AppHandle, conversation_id: 
     let session_key = if wire.d == own_id { wire.t.as_str() } else { wire.d.as_str() };
     let legacy_owner = if wire.d == own_id { None } else { Some(session_key) };
     let existing_index = find_session_index(&sessions, conversation_id, session_key, legacy_owner);
+    // A remote device may hold both an initiator and a responder record, and
+    // legacy OCE2E1 envelopes carry no role tag: try every session record
+    // paired with that device (responder first, then untyped, then initiator)
+    // instead of trusting a single lookup, which could land on the other role.
+    let mut legacy_candidates: Vec<usize> = session_indexes_by_device_id(&sessions, conversation_id, session_key);
+    if let Some(index) = existing_index { if !legacy_candidates.contains(&index) { legacy_candidates.insert(0, index); } }
+    legacy_candidates.sort_by_key(|position| match sessions[*position].dr_role.as_str() {
+        DR_ROLE_RESPONDER => 0u8,
+        "" => 1,
+        _ => 2,
+    });
     if wire.s.is_none() {
-        let key_string = existing_index.and_then(|index| {
-            let session = &sessions[index];
-            if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() }
-        });
-        if let Some(key_string) = key_string {
+        for index in &legacy_candidates {
+            let session = &sessions[*index];
+            let key_string = if !session.shared_key.is_empty() { session.shared_key.clone() } else { session.legacy_shared_key.clone().unwrap_or_default() };
             if let Ok(key) = decode_key_32(&key_string) {
                 if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &wire.d, &message.content) {
                     message.content = finalize_decrypted_text(app, text).await;
@@ -2987,30 +3083,37 @@ async fn decrypt_message_content_inner(app: &tauri::AppHandle, conversation_id: 
             ratchet: Some(ratchet.snapshot()),
             double_ratchet: None,
             sent_keys: Vec::new(),
+            dr_role: String::new(),
+            established_at: String::new(),
         };
         index = Some(upsert_device_session(&mut sessions, record));
+        legacy_candidates.insert(0, index.unwrap());
     }
-    let position = index.unwrap();
     let ratchet_aad = format!("{}|seq:{}", wire.d, seq);
     let mut decrypted: Option<String> = None;
-    let mut advanced: Option<e2ee::RatchetSnapshot> = None;
+    let mut advanced: Option<(usize, e2ee::RatchetSnapshot)> = None;
     if wire.d == own_id {
-        if let Some(item) = sessions[position].sent_keys.iter().find(|item| item.seq == seq) {
-            if let Ok(key) = decode_key_32(&item.key) {
-                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &ratchet_aad, &message.content) { decrypted = Some(text); }
+        'own: for position in &legacy_candidates {
+            for item in sessions[*position].sent_keys.iter().filter(|item| item.seq == seq) {
+                if let Ok(key) = decode_key_32(&item.key) {
+                    if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &ratchet_aad, &message.content) { decrypted = Some(text); break 'own; }
+                }
             }
         }
-    } else if let Some(snapshot) = sessions[position].ratchet.clone() {
-        let mut ratchet = e2ee::SymmetricRatchet::from_snapshot(&snapshot)?;
-        if let Ok(key) = ratchet.receive_key(seq) {
+    } else {
+        for position in &legacy_candidates {
+            let Some(snapshot) = sessions[*position].ratchet.clone() else { continue; };
+            let Ok(mut ratchet) = e2ee::SymmetricRatchet::from_snapshot(&snapshot) else { continue; };
+            let Ok(key) = ratchet.receive_key(seq) else { continue; };
             if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &ratchet_aad, &message.content) {
                 decrypted = Some(text);
-                advanced = Some(ratchet.snapshot());
+                advanced = Some((*position, ratchet.snapshot()));
+                break;
             }
         }
     }
     if let Some(text) = decrypted {
-        if let Some(snapshot) = advanced {
+        if let Some((position, snapshot)) = advanced {
             sessions[position].ratchet = Some(snapshot);
             save_e2ee_sessions(app, &sessions).await?;
         }
@@ -3038,86 +3141,153 @@ async fn decrypt_dr_message(app: &tauri::AppHandle, conversation_id: &str, messa
     } else if sender_is_own { wire.t.clone() } else { wire.d.clone() };
     let mut sessions = load_e2ee_sessions(app).await?;
     let legacy_owner = if sender_is_own { None } else { Some(session_key.as_str()) };
-    let mut index = if is_v2 {
-        find_session_index_by_device_id(&sessions, conversation_id, &session_key)
+    // A single remote device can hold two independent ratchets at once: our
+    // outgoing initiator session and the responder session created when the
+    // peer started its own session first (both devices sent before receiving
+    // anything). Both records are kept side by side and every candidate is
+    // tried — responder first, then untyped legacy records, then our initiator
+    // session (the peer may be replying on the ratchet we started). Keying
+    // by device id alone made one of them overwrite the other, which turned
+    // every later message from that device into a decrypt placeholder.
+    let mut candidates: Vec<usize> = if is_v2 {
+        session_indexes_by_device_id(&sessions, conversation_id, &session_key)
     } else {
-        find_session_index(&sessions, conversation_id, &session_key, legacy_owner)
+        find_session_index(&sessions, conversation_id, &session_key, legacy_owner).into_iter().collect()
     };
-    if index.map(|position| sessions[position].double_ratchet.is_none()).unwrap_or(true) {
-        let prekeys = ensure_device_prekeys(app).await?;
-        let identity_private = decode_key_32(&prekeys.identity_private)?;
-        let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
-        let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
-        let signed_private = decode_key_32(&signed_private_encoded)?;
-        let one_time_private = match wire.opk {
-            Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
-            None => None,
-        };
-        let sender_identity = decode_key_32(&wire.ik)?;
-        let ephemeral = decode_key_32(&wire.ek)?;
-        let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
-        let ratchet = e2ee::DoubleRatchet::responder(&shared, &signed_private)?;
-        let old = index.map(|position| sessions[position].clone());
-        let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
-        // Identity-key change detection for the sender device (roster lookup).
-        let sender_public_key = if is_v2 {
-            let api = api_base().ok();
-            let token = read_session_token().ok();
-            let identity = device_identity(app).await.ok();
-            if let (Some(api), Some(token), Some(identity)) = (api, token, identity) {
-                fetch_conversation_roster(&api, &token, &identity, conversation_id).await.ok()
-                    .and_then(|roster| roster.into_iter().find(|device| device.device_id == wire.sd).map(|device| device.public_key))
-            } else { None }
-        } else {
-            roster_peer_public_key(app, conversation_id, &wire.d).await
-        };
-        if let (Some(public_key), Some(previous)) = (&sender_public_key, &old) {
-            if !previous.peer_public_key.is_empty() && previous.peer_public_key != *public_key {
-                message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
-                return Ok(());
-            }
-        }
-        let record = E2eeSessionRecord {
-            conversation_id: conversation_id.to_string(),
-            peer_device_id: if is_v2 { session_key.clone() } else { peer_device_id_from_roster(app, conversation_id, &session_key).await },
-            peer_device_key: session_key.clone(),
-            shared_key: String::new(),
-            sender_identity_key: prekeys.identity_public.clone(),
-            ephemeral_key: wire.ek.clone(),
-            used_one_time_prekey_id: wire.opk,
-            peer_public_key: sender_public_key.or_else(|| old.as_ref().map(|session| session.peer_public_key.clone())).unwrap_or_default(),
-            peer_signed_prekey_public: String::new(),
-            legacy_shared_key: if old.as_ref().map(|session| session.peer_device_key == session_key).unwrap_or(false) { legacy_shared_key } else { old.as_ref().and_then(|session| session.legacy_shared_key.clone()) },
-            ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
-            double_ratchet: Some(ratchet.snapshot()),
-            sent_keys: old.as_ref().map(|session| session.sent_keys.clone()).unwrap_or_default(),
-        };
-        index = Some(upsert_device_session(&mut sessions, record));
-    }
-    let position = index.unwrap();
+    candidates.sort_by_key(|position| match sessions[*position].dr_role.as_str() {
+        DR_ROLE_RESPONDER => 0u8,
+        "" => 1,
+        _ => 2,
+    });
     let aad_device = format!("{}|seq:{}|r:{}|pn:{}", wire.d, seq, wire.r, prev_count);
-    let mut decrypted: Option<String> = None;
-    let mut advanced: Option<e2ee::DoubleRatchetSnapshot> = None;
     if sender_is_own {
-        if let Some(item) = sessions[position].sent_keys.iter().find(|item| item.seq == seq && item.ratchet_pub == wire.r) {
-            if let Ok(key) = decode_key_32(&item.key) {
-                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) { decrypted = Some(text); }
+        // Own outgoing envelope: decrypt with the message key stored by the
+        // initiator session that produced it. Never create a session here.
+        let mut decrypted: Option<String> = None;
+        for position in &candidates {
+            if let Some(item) = sessions[*position].sent_keys.iter().find(|item| item.seq == seq && item.ratchet_pub == wire.r) {
+                if let Ok(key) = decode_key_32(&item.key) {
+                    if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) {
+                        decrypted = Some(text);
+                        break;
+                    }
+                }
             }
         }
-    } else if let Some(snapshot) = sessions[position].double_ratchet.clone() {
-        let mut ratchet = e2ee::DoubleRatchet::from_snapshot(&snapshot)?;
-        if let Ok(key) = ratchet.receive(&r_pub, prev_count, seq) {
-            if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) {
-                decrypted = Some(text);
-                advanced = Some(ratchet.snapshot());
+        message.content = match decrypted {
+            Some(text) => finalize_decrypted_text(app, text).await,
+            None => E2EE_DECRYPT_PLACEHOLDER.to_string(),
+        };
+        let _ = decrypt_reply_preview(app, conversation_id, message).await;
+        return Ok(());
+    }
+    let mut decrypted: Option<String> = None;
+    let mut chosen: Option<usize> = None;
+    let mut advanced: Option<e2ee::DoubleRatchetSnapshot> = None;
+    for position in &candidates {
+        let Some(snapshot) = sessions[*position].double_ratchet.clone() else { continue; };
+        let Ok(mut ratchet) = e2ee::DoubleRatchet::from_snapshot(&snapshot) else { continue; };
+        // Each attempt works on a clone: a failed receive must not poison the
+        // stored ratchet state of another candidate.
+        let Ok(key) = ratchet.receive(&r_pub, prev_count, seq) else { continue; };
+        let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) else { continue; };
+        decrypted = Some(text);
+        chosen = Some(*position);
+        advanced = Some(ratchet.snapshot());
+        break;
+    }
+    if decrypted.is_none() {
+        // Nothing decrypted it: the peer started a new session with this
+        // envelope. Build the responder ratchet from the X3DH fields and keep
+        // it beside (never instead of) our outgoing initiator session. An
+        // existing responder ratchet that failed to decrypt is left untouched
+        // so a stale or replayed envelope cannot clobber a live session.
+        let responder_position = candidates.iter().copied().find(|position| sessions[*position].dr_role == DR_ROLE_RESPONDER);
+        // A live responder ratchet that failed to decrypt the envelope is
+        // left untouched (stale or replayed envelope). The one exception is a
+        // NEW X3DH initiation from the same sender (a different ephemeral key):
+        // the peer reset its session (e.g. "reset E2EE session") and started
+        // over, so the old responder state is dead and must be replaced.
+        // Only a NEWER envelope carrying a different ephemeral key is a
+        // peer reset. An older envelope with a different ek belongs to an
+        // earlier X3DH epoch (it can still decrypt via archived prekeys),
+        // and replacing the live responder state with it would break every
+        // following message from the peer.
+        let new_initiation = responder_position.is_some_and(|position| {
+            let old = &sessions[position];
+            old.double_ratchet.is_none()
+                || ((!old.ephemeral_key.is_empty() && old.ephemeral_key != wire.ek)
+                    && message.created_at.as_str() > old.established_at.as_str())
+        });
+        let responder_blocked = responder_position.is_some_and(|position| sessions[position].double_ratchet.is_some()) && !new_initiation;
+        if !responder_blocked {
+            let prekeys = ensure_device_prekeys(app).await?;
+            let identity_private = decode_key_32(&prekeys.identity_private)?;
+            let signed_public_used = if wire.spk.is_empty() { prekeys.signed_public.clone() } else { wire.spk.clone() };
+            let signed_private_encoded = if signed_public_used == prekeys.signed_public { prekeys.signed_private.clone() } else { prekeys.archived_signed.iter().find(|key| key.public_key == signed_public_used).map(|key| key.private_key.clone()).ok_or_else(|| "Signed prekey не найден.".to_string())? };
+            let signed_private = decode_key_32(&signed_private_encoded)?;
+            let one_time_private = match wire.opk {
+                Some(id) => Some(decode_key_32(&prekeys.one_time.iter().chain(prekeys.archived_one_time.iter()).find(|otp| otp.key_id == id).ok_or_else(|| "One-time prekey не найден.".to_string())?.private_key)?),
+                None => None,
+            };
+            let sender_identity = decode_key_32(&wire.ik)?;
+            let ephemeral = decode_key_32(&wire.ek)?;
+            let shared = e2ee::responder_shared_secret(&identity_private, &signed_private, one_time_private.as_ref(), &sender_identity, &ephemeral)?;
+            let mut responder = e2ee::DoubleRatchet::responder(&shared, &signed_private)?;
+            let old = responder_position.map(|position| sessions[position].clone());
+            let legacy_shared_key = old.as_ref().and_then(|session| if !session.shared_key.is_empty() { Some(session.shared_key.clone()) } else { session.legacy_shared_key.clone() });
+            // Identity-key change detection for the sender device (roster lookup).
+            let sender_public_key = if is_v2 {
+                let api = api_base().ok();
+                let token = read_session_token().ok();
+                let identity = device_identity(app).await.ok();
+                if let (Some(api), Some(token), Some(identity)) = (api, token, identity) {
+                    fetch_conversation_roster(&api, &token, &identity, conversation_id).await.ok()
+                        .and_then(|roster| roster.into_iter().find(|device| device.device_id == wire.sd).map(|device| device.public_key))
+                } else { None }
+            } else {
+                roster_peer_public_key(app, conversation_id, &wire.d).await
+            };
+            if let (Some(public_key), Some(previous)) = (&sender_public_key, &old) {
+                if !previous.peer_public_key.is_empty() && previous.peer_public_key != *public_key {
+                    message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
+                    return Ok(());
+                }
+            }
+            let record = E2eeSessionRecord {
+                conversation_id: conversation_id.to_string(),
+                peer_device_id: if is_v2 { session_key.clone() } else { peer_device_id_from_roster(app, conversation_id, &session_key).await },
+                peer_device_key: session_key.clone(),
+                shared_key: String::new(),
+                sender_identity_key: prekeys.identity_public.clone(),
+                ephemeral_key: wire.ek.clone(),
+                used_one_time_prekey_id: wire.opk,
+                peer_public_key: sender_public_key.or_else(|| old.as_ref().map(|session| session.peer_public_key.clone())).unwrap_or_default(),
+                peer_signed_prekey_public: String::new(),
+                legacy_shared_key: if old.as_ref().map(|session| session.peer_device_key == session_key).unwrap_or(false) { legacy_shared_key } else { old.as_ref().and_then(|session| session.legacy_shared_key.clone()) },
+                ratchet: old.as_ref().and_then(|session| session.ratchet.clone()),
+                double_ratchet: None,
+                sent_keys: old.as_ref().map(|session| session.sent_keys.clone()).unwrap_or_default(),
+                dr_role: DR_ROLE_RESPONDER.to_string(),
+                established_at: message.created_at.clone(),
+            };
+            let position = upsert_device_session(&mut sessions, record);
+            if let Ok(key) = responder.receive(&r_pub, prev_count, seq) {
+                if let Ok(Some(text)) = e2ee::decrypt_envelope(&key, conversation_id, &aad_device, &message.content) {
+                    decrypted = Some(text);
+                    chosen = Some(position);
+                    advanced = Some(responder.snapshot());
+                }
             }
         }
     }
-    if let Some(text) = decrypted {
+    if let (Some(text), Some(position)) = (decrypted, chosen) {
         if let Some(snapshot) = advanced {
             sessions[position].double_ratchet = Some(snapshot);
-            save_e2ee_sessions(app, &sessions).await?;
         }
+        // Persist only after a successful decrypt: a responder record created
+        // for an envelope that still failed must not stick around.
+        save_e2ee_sessions(app, &sessions).await?;
         message.content = finalize_decrypted_text(app, text).await;
     } else {
         message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
@@ -3243,6 +3413,13 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
         .get(format!("{api_base}/messages"))
         .bearer_auth(token)
         .query(&[("limit", "50")]);
+    // Without the conversation filter the server falls back to "the most
+    // recently updated direct chat". Refresh-on-reconnect then merged messages
+    // from ANOTHER chat into the open one and tried to decrypt them with the
+    // wrong conversation AAD, producing placeholders. Always pin the chat.
+    if let Some(conversation_id) = conversation_id.as_deref().filter(|id| !id.is_empty()) {
+        request = request.query(&[("conversation_id", conversation_id)]);
+    }
     if let Some(before) = before { request = request.query(&[("before", before)]); }
     let response = request.send().await
         .map_err(|_| "Не удалось обновить историю сообщений.".to_string())?;
@@ -3466,6 +3643,9 @@ async fn messages_mark_read_batch(message_ids: Vec<String>) -> Result<(), String
 }
 
 const ATTACH_MARKER_PREFIX: &str = "OCATT1:";
+/// Shown when an encrypted attachment arrives before the E2EE message that
+/// carries its key (the OCATT1 marker is delivered as a message edit).
+const ATTACHMENT_KEY_MISSING_ERROR: &str = "Ключ для этого вложения ещё не получен на этом устройстве. Дождитесь синхронизации сообщения и откройте чат заново.";
 const ATTACH_FILE_MAGIC: &[u8; 4] = b"OCF1";
 const ATTACH_FILE_AAD: &[u8] = b"opencord-file-v1";
 
@@ -3767,7 +3947,15 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
         .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
     let bytes = if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
         decrypt_attachment_bytes(&key, &bytes)?
-    } else { bytes.to_vec() };
+    } else {
+        // An OpenCord-encrypted attachment without its key must never be
+        // handed to the UI as if it were the image: that showed garbled
+        // content and could later get cached as a "preview".
+        if bytes.starts_with(ATTACH_FILE_MAGIC) {
+            return Err(ATTACHMENT_KEY_MISSING_ERROR.to_string());
+        }
+        bytes.to_vec()
+    };
     if bytes.len() as u64 > PREVIEW_LIMIT {
         return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
     }
@@ -3804,8 +3992,17 @@ async fn attachments_download(app: tauri::AppHandle, attachment_id: String, file
     let mut file = tokio::fs::File::create(&path).await
         .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
     let mut stream = response.bytes_stream();
+    let mut first = true;
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
+        if first {
+            first = false;
+            if chunk.starts_with(ATTACH_FILE_MAGIC) {
+                drop(file);
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(ATTACHMENT_KEY_MISSING_ERROR.to_string());
+            }
+        }
         if let Err(error) = file.write_all(&chunk).await {
             drop(file);
             let _ = tokio::fs::remove_file(&path).await;
@@ -4371,6 +4568,28 @@ mod plaintext_vault_tests {
         assert_eq!(find_plaintext_in_items(&items, "c-1", "m-3", None).as_deref(), Some("текст"));
         assert!(find_plaintext_in_items(&items, "c-1", &format!("m-{}", DECRYPTED_PLAINTEXT_LIMIT + 2), None).is_some());
     }
+    #[test]
+    fn re_touched_records_survive_vault_eviction() {
+        // A message that is still on screen keeps being re-remembered on every
+        // history refresh; it must be the stale entries that get evicted.
+        let mut items: Vec<DecryptedPlaintextRecord> = Vec::new();
+        remember_plaintext_in_items(&mut items, "c-1", "pinned", "важное", None);
+        for index in 0..(DECRYPTED_PLAINTEXT_LIMIT - 1) {
+            remember_plaintext_in_items(&mut items, "c-1", &format!("m-{index}"), "текст", None);
+        }
+        assert_eq!(items.len(), DECRYPTED_PLAINTEXT_LIMIT);
+        // "pinned" is the oldest insert; re-touching it moves it to the end
+        // and reports a change so the new order is persisted.
+        assert!(remember_plaintext_in_items(&mut items, "c-1", "pinned", "важное", None));
+        // Re-touching the record that is already last is a no-op.
+        assert!(!remember_plaintext_in_items(&mut items, "c-1", "pinned", "важное", None));
+        for index in 0..3 {
+            remember_plaintext_in_items(&mut items, "c-1", &format!("new-{index}"), "свежий", None);
+        }
+        assert_eq!(items.len(), DECRYPTED_PLAINTEXT_LIMIT);
+        assert_eq!(find_plaintext_in_items(&items, "c-1", "pinned", None).as_deref(), Some("важное"));
+        assert_eq!(find_plaintext_in_items(&items, "c-1", "m-0", None), None);
+    }
 }
 
 #[cfg(test)]
@@ -4396,5 +4615,83 @@ mod multi_device_routing_tests {
         let fallback_only = multi_wrappers_for_device(&envelope, true, "new-row", "local-device-key");
         assert_eq!(fallback_only, vec![exact, fallback]);
         assert!(multi_wrappers_for_device(&envelope, true, "new-row", "unknown-key").is_empty());
+    }
+
+    fn session_record(conversation: &str, peer_device_id: &str, peer_device_key: &str, role: &str) -> E2eeSessionRecord {
+        E2eeSessionRecord {
+            conversation_id: conversation.to_string(),
+            peer_device_id: peer_device_id.to_string(),
+            peer_device_key: peer_device_key.to_string(),
+            shared_key: String::new(),
+            sender_identity_key: String::new(),
+            ephemeral_key: String::new(),
+            used_one_time_prekey_id: None,
+            peer_public_key: String::new(),
+            peer_signed_prekey_public: String::new(),
+            legacy_shared_key: None,
+            ratchet: None,
+            double_ratchet: None,
+            sent_keys: Vec::new(),
+            dr_role: role.to_string(),
+            established_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn initiator_and_responder_sessions_coexist_for_the_same_remote_device() {
+        // Both sides send before receiving anything: each device then holds an
+        // outgoing initiator ratchet to the peer AND must keep the responder
+        // ratchet built from the peer's first envelope. Keying by device id
+        // alone made one overwrite the other.
+        let mut sessions: Vec<E2eeSessionRecord> = Vec::new();
+        let responder = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_RESPONDER));
+        let initiator = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_INITIATOR));
+        assert_ne!(responder, initiator);
+        assert_eq!(sessions.len(), 2);
+        // Re-inserting each role updates its own record in place.
+        assert_eq!(upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_RESPONDER)), responder);
+        assert_eq!(upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_INITIATOR)), initiator);
+        assert_eq!(sessions.len(), 2);
+        // The send path (our outgoing ratchet) only ever picks the initiator.
+        assert_eq!(find_session_index_by_device_id(&sessions, "c-1", "peer-row"), Some(initiator));
+        // The decrypt path sees both candidates.
+        let mut candidates = session_indexes_by_device_id(&sessions, "c-1", "peer-row");
+        candidates.sort();
+        let mut expected = vec![responder, initiator];
+        expected.sort();
+        assert_eq!(candidates, expected);
+        // Untouched by other conversations/devices.
+        assert!(session_indexes_by_device_id(&sessions, "c-2", "peer-row").is_empty());
+        assert!(session_indexes_by_device_id(&sessions, "c-1", "other-row").is_empty());
+    }
+
+    #[test]
+    fn send_path_never_adopts_a_responder_session_or_shadows_it() {
+        // A responder session exists (peer wrote first); our first send must
+        // create a separate initiator record instead of upgrading the responder
+        // one, or the peer's already-used ratchet state would be lost.
+        let mut sessions: Vec<E2eeSessionRecord> = Vec::new();
+        let responder = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_RESPONDER));
+        assert_eq!(find_session_index_by_device_id(&sessions, "c-1", "peer-row"), None);
+        let initiator = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_INITIATOR));
+        assert_ne!(responder, initiator);
+        assert_eq!(sessions[responder].dr_role, DR_ROLE_RESPONDER);
+        assert_eq!(sessions[initiator].dr_role, DR_ROLE_INITIATOR);
+    }
+
+    #[test]
+    fn legacy_untyped_session_stays_usable_for_both_directions() {
+        // Records written before roles existed have an empty role: the send
+        // path may still upgrade them, and the decrypt path considers them.
+        let mut sessions: Vec<E2eeSessionRecord> = Vec::new();
+        let legacy = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", ""));
+        assert_eq!(find_session_index_by_device_id(&sessions, "c-1", "peer-row"), Some(legacy));
+        assert_eq!(session_indexes_by_device_id(&sessions, "c-1", "peer-row"), vec![legacy]);
+        // An initiator upsert with the same key still matches the untyped
+        // record only when it was explicitly adopted as initiator; a fresh
+        // role-tagged record is a distinct row.
+        let initiator = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_INITIATOR));
+        assert_ne!(legacy, initiator);
+        assert_eq!(sessions.len(), 2);
     }
 }

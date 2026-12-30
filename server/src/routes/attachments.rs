@@ -342,11 +342,16 @@ pub async fn upload(
         created_at: attachment_row.try_get("created_at").map_err(|_| AppError::Internal)?,
     };
 
+    // Every member, including the sender's own other devices: those devices
+    // legitimately receive message.created/updated for attachments (the
+    // sender's push notification is still suppressed by `notify`). Without
+    // the own-device event a sibling device missed the attachment message
+    // and the E2EE metadata edit that carries the file key, so the file
+    // could not be decrypted there.
     let recipients = sqlx::query_scalar::<_, Uuid>(
-        "SELECT user_id FROM conversation_members WHERE conversation_id = $1 AND user_id <> $2"
+        "SELECT user_id FROM conversation_members WHERE conversation_id = $1"
     )
     .bind(query.conversation_id)
-    .bind(user_id)
     .fetch_all(&state.db)
     .await
     .map_err(|error| {
@@ -361,6 +366,8 @@ pub async fn upload(
             conversation_id: query.conversation_id,
             message: message.clone(),
             event: "message.created",
+            // Never notify the sender about its own upload; sibling devices
+            // get the event silently and refresh their history.
             notify: !active && message.sender_id != recipient_id,
         });
     }

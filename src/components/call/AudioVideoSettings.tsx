@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw, Mic, Volume2, Video, ShieldCheck } from 'lucide-react';
-import { t, useLocale, getLocale } from '../../localization';
+import { t, useLocale, getLocale, localizeError } from '../../localization';
 import { invoke } from '@tauri-apps/api/core';
 import { Modal } from '../ui';
 
@@ -30,7 +30,7 @@ export function AudioVideoSettings(p: Props) {
   const [confirmState, setConfirmState] = useState<{ message: string; action: () => Promise<void> } | null>(null);
   const [notice, setNotice] = useState('');
   const clearLocalCache = async () => {
-    try { await invoke('local_cache_clear'); setNotice(t('settings.clearLocalDone')); } catch (error) { setDevicesError(String(error)); }
+    try { await invoke('local_cache_clear'); setNotice(t('settings.clearLocalDone')); } catch (error) { setDevicesError(localizeError(String(error))); }
   };
   const revokeAllOtherDevices = async () => {
     const others = deviceList.filter((device) => !device.current && !device.revokedAt);
@@ -38,7 +38,7 @@ export function AudioVideoSettings(p: Props) {
     setDevicesError('');
     for (const device of others) {
       try { await invoke('device_revoke', { deviceId: device.id }); }
-      catch (error) { setDevicesError(String(error)); break; }
+      catch (error) { setDevicesError(localizeError(String(error))); break; }
     }
     await loadDevices();
   };
@@ -51,7 +51,7 @@ export function AudioVideoSettings(p: Props) {
       await Promise.all(list.filter((device) => device.publicKey).map(async (device) => { map[device.id] = await formatFingerprint(device.publicKey as string); }));
       setFingerprints(map);
     } catch (error) {
-      setDevicesError(`${t('settings.devicesLoadError')} ${error instanceof Error ? error.message : String(error)}`);
+      setDevicesError(`${t('settings.devicesLoadError')} ${localizeError(error instanceof Error ? error.message : String(error))}`);
     }
   };
     const formatFingerprint = async (publicKey: string) => {
@@ -67,7 +67,7 @@ const revokeDevice = async (id: string) => {
       await invoke('device_revoke', { deviceId: id });
       await loadDevices();
     } catch (error) {
-      setDevicesError(String(error));
+      setDevicesError(localizeError(String(error)));
     } finally { setDeviceBusy(null); }
   };
   const videoRef = useRef<HTMLVideoElement>(null);

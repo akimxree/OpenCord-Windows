@@ -3,7 +3,7 @@ import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import type { Attachment, Message } from '../chat/types';
 import { formatBytes } from '../chat/types';
-import { t, useLocale } from '../../localization';
+import { t, useLocale, e2eeDisplayText } from '../../localization';
 
 export interface CallChatPanelProps {
   contactName: string;
@@ -81,7 +81,7 @@ export function CallChatPanel({
             }, {}));
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
-            const replyText = message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable'));
+            const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
@@ -102,7 +102,7 @@ export function CallChatPanel({
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;
                 })}</div>}
-                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{message.text}</div>}
+                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{e2eeDisplayText(message.text)}</div>}
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
                 <div className="message-hover-actions">
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>

@@ -116,7 +116,10 @@ impl AppState {
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
             upload_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(300))),
             sticker_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(10))),
-            remote_input_limiter: Arc::new(RateLimiter::new(1200, Duration::from_secs(10))),
+            // Per sender: 3000 remote_input signals per 10 second sliding
+            // window (300/s). The client paces its input stream to one signal
+            // per 16 ms, so a normal session stays well below this guard.
+            remote_input_limiter: Arc::new(RateLimiter::new(3000, Duration::from_secs(10))),
             password_limiter: Arc::new(RateLimiter::new(5, Duration::from_secs(300))),
             friend_request_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(60))),
             registration_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),

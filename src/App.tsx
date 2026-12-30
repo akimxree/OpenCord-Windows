@@ -29,7 +29,7 @@ import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
 import { FriendsView } from './components/views/FriendsView';
 import { NotificationsView } from './components/views/NotificationsView';
 import { LanguageSwitch } from './localization/LanguageSwitch';
-import { t, useLocale, localizeError, localizeCallError, type MessageKey } from './localization';
+import { t, useLocale, localizeError, localizeCallError, e2eeDisplayText, isE2eeUndecryptableText, type MessageKey } from './localization';
 import {
   disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
   type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
@@ -48,12 +48,12 @@ type PresenceTone = 'online' | 'do-not-disturb' | 'playing' | 'offline';
 function presenceTone(status: string | undefined): PresenceTone { return status === 'dnd' ? 'do-not-disturb' : status === 'playing' ? 'playing' : status === 'online' ? 'online' : 'offline'; }
 function presenceLabel(tone: PresenceTone): string { return tone === 'do-not-disturb' ? t('peer.dnd') : tone === 'playing' ? t('peer.playing') : tone === 'online' ? t('peer.online') : t('peer.offline'); }
 function isUndecryptablePlaceholder(text: string): boolean {
-  return text === '🔐 Не удалось расшифровать сообщение' || text === '🔒 Не удалось расшифровать сообщение';
+  return isE2eeUndecryptableText(text);
 }
 function conversationPreviewText(message: ApiMessage | null | undefined): string {
   if (!message) return '';
   if (message.deletedAt) return t('chat.deleted');
-  const content = message.content.trim();
+  const content = e2eeDisplayText(message.content.trim());
   if (content.startsWith('📎 ')) return t('inbox.attachSent');
   return content.length > 120 ? content.slice(0, 120) + '…' : content;
 }
@@ -157,6 +157,12 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [attachmentsByMessage, setAttachmentsByMessage] = useState<Record<string, Attachment[]>>({});
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
+  // Live mirror of the previews for callbacks that are registered once
+  // (the websocket listener effect) and would otherwise close over the
+  // first-render state and re-download every preview on each refresh.
+  const attachmentPreviewsRef = useRef(attachmentPreviews);
+  attachmentPreviewsRef.current = attachmentPreviews;
+  const attachmentPreviewInFlightRef = useRef<Set<string>>(new Set());
   const [selectedPreview, setSelectedPreview] = useState<{ url: string; name: string } | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [wsConnected, setWsConnected] = useState(false);
@@ -494,9 +500,12 @@ export default function App() {
     if (!notifyCalls && voiceCall.callSoundsEnabled) voiceCall.setCallSoundsEnabled(false);
   }, [notifyCalls, voiceCall.callSoundsEnabled, voiceCall.setCallSoundsEnabled]);
   useEffect(() => { wsConnectedRef.current = wsConnected; if (wsConnected) flushOutboxRef.current(); }, [wsConnected]);
-  useEffect(() => { if (voiceCall.call.status !== 'connected') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemoteScreenSharing(false); setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
+  // Remote control belongs to the call, not to a single WebRTC tick: a transient
+  // "connecting" (ICE restart, heavy load) must not tear down the session or hide
+  // the Delete hint. Only a really ended or failed call resets remote state.
+  useEffect(() => { if (voiceCall.call.status !== 'connected' && voiceCall.call.status !== 'connecting') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemoteScreenSharing(false); setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
   useEffect(() => {
-    if (voiceCall.call.status !== 'connected' || (remotePhase === 'idle' && !remoteIncoming)) return;
+    if ((voiceCall.call.status !== 'connected' && voiceCall.call.status !== 'connecting') || (remotePhase === 'idle' && !remoteIncoming)) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.repeat || (event.code !== 'Delete' && event.key !== 'Delete')) return;
       event.preventDefault();
@@ -557,7 +566,7 @@ export default function App() {
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
           const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
           if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
-            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
+            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint')); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
           } else { void invoke('remote_input_deny', { callId: payload.callId }).catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
           if (remotePhaseRef.current !== 'idle') logRemoteEvent('auto_stop', remoteGranted);
@@ -685,12 +694,16 @@ export default function App() {
       await Promise.all(attachments.filter((item) =>
         (item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')) && item.sizeBytes <= 20 * 1024 * 1024
       ).map(async (item) => {
-        if (attachmentPreviews[item.id]) return;
+        if (attachmentPreviewsRef.current[item.id] || attachmentPreviewInFlightRef.current.has(item.id)) return;
+        attachmentPreviewInFlightRef.current.add(item.id);
         try {
           const preview = await invoke<string>('attachments_preview', { attachmentId: item.id, mimeType: item.mimeType });
+          attachmentPreviewsRef.current = { ...attachmentPreviewsRef.current, [item.id]: preview };
           setAttachmentPreviews((current) => ({ ...current, [item.id]: preview }));
         } catch {
           // Large or unsupported media stays available as a regular downloadable file card.
+        } finally {
+          attachmentPreviewInFlightRef.current.delete(item.id);
         }
       }));
     } catch (error) {
@@ -827,10 +840,15 @@ export default function App() {
               !previous.text.startsWith('OCMDE1:') &&
               !previous.text.startsWith('OCMDE2:');
 
+            // Never downgrade plaintext that is already on screen to the decrypt
+            // placeholder. A placeholder only means THIS revision could not be
+            // opened here (an edit or attachment-marker wrap for another device,
+            // a spent ratchet key, a transient sync error) — the old text is
+            // still the best correct content, and a later refresh restores the
+            // edited revision once it decrypts.
             const preservePlaintext = previousHasPlaintext &&
               incomingIsUndecryptable &&
-              !item.deletedAt &&
-              previous.editedAt === item.editedAt;
+              !item.deletedAt;
 
             byId.set(item.id, {
               id: item.id,
@@ -911,8 +929,23 @@ export default function App() {
         }
         if (payload.event === 'message.updated' || payload.event === 'message.deleted') {
           if (!belongsToCurrent) return;
-          setMessages((current) => current.map((item) => item.id === payload.message.id ? { ...item, text: payload.message.content, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent } : item));
+          setMessages((current) => current.map((item) => {
+            if (item.id !== payload.message.id) return item;
+            const incomingText = payload.message.content;
+            // An edit/update that arrives as a placeholder (it could not be decrypted
+            // on this device for this revision) must not replace plaintext already shown
+            // for the same revision, e.g. when the previous view came from the vault.
+            const keepPlaintext = isUndecryptablePlaceholder(incomingText)
+              && !isUndecryptablePlaceholder(item.text)
+              && !payload.message.deletedAt;
+            return { ...item, text: keepPlaintext ? item.text : incomingText, editedAt: payload.message.editedAt, deletedAt: payload.message.deletedAt, replyToMessageId: payload.message.replyToMessageId ?? item.replyToMessageId, replyToAuthor: payload.message.replyToAuthor ?? item.replyToAuthor, replyToContent: payload.message.replyToContent ?? item.replyToContent };
+          }));
           if (payload.event === 'message.deleted') setAttachmentsByMessage((current) => { const next = { ...current }; delete next[payload.message.id]; return next; });
+          // Attachment messages start as the plain "📎 name" row and are finalized by an
+          // E2EE metadata edit (OCATT1 marker with the file key). That edit arrives as
+          // message.updated, so refresh the attachment list and previews here; without
+          // this a sibling device that received only the update never fetched the key.
+          if (payload.event === 'message.updated' && payload.message.content.startsWith('📎 ') && !payload.message.deletedAt) void loadAttachmentsForMessage(payload.message.id);
           return;
         }
         if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id)) return;
@@ -934,7 +967,7 @@ export default function App() {
         }
         if (shouldNotify) {
           const senderName = belongsToCurrent ? (currentPeer?.displayName || currentPeer?.username || t('toast.newMessage')) : t('toast.newMessage');
-          const preview = payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : payload.message.content;
+          const preview = payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : e2eeDisplayText(payload.message.content);
           setNotifications((current) => [{
             id: payload.message.id,
             conversationId: payload.conversationId || conversationIdRef.current || '',
@@ -1166,24 +1199,39 @@ export default function App() {
   const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
     void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
   };
-  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>): Promise<boolean> => {
-    if (!voiceCall.call.callId || !peer?.id || !conversationId || !authUser) return false;
+  // Transport result for one remote-control signal. Remote input is sent as a
+  // stream of separate signed HTTP requests, so the server's rate limiter can
+  // temporarily answer 429 while a pointer is moving. That is a transient
+  // condition: the session must survive it and retry the same sequence number,
+  // otherwise remote control "drops out" after a few seconds of heavy use.
+  type RemoteSignalResult = { ok: boolean; rateLimited: boolean; message: string };
+  const sendRemoteSignalDetailed = async (signalType: string, remotePayload: Record<string, unknown>): Promise<RemoteSignalResult> => {
+    const callConversationId = voiceCall.call.conversationId || conversationId;
+    const callPeerId = voiceCall.call.peerId || peer?.id;
+    if (!voiceCall.call.callId || !callPeerId || !callConversationId || !authUser) return { ok: false, rateLimited: false, message: 'call.err.remoteNotActive' };
     try {
       if (signalType.startsWith('remote_')) {
         const body = JSON.stringify(remotePayload);
-        const canonical = `opencord-remote-v1|${voiceCall.call.callId}|${conversationId}|${authUser.id}|${signalType}|${body}`;
+        const canonical = `opencord-remote-v1|${voiceCall.call.callId}|${callConversationId}|${authUser.id}|${signalType}|${body}`;
         const signature = await invoke<string>('remote_sign_signal', { payload: canonical });
-        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: { body, signature } });
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId: callConversationId, targetUserId: callPeerId, signalType, payload: { body, signature } });
       } else {
-        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId, targetUserId: peer.id, signalType, payload: remotePayload });
+        await invoke('call_signal', { callId: voiceCall.call.callId, conversationId: callConversationId, targetUserId: callPeerId, signalType, payload: remotePayload });
       }
-      return true;
+      return { ok: true, rateLimited: false, message: '' };
     } catch (error) {
       const text = String(error);
-      if (text.includes('Слишком много')) notifyRemoteThrottled('call.err.signalRateLimited');
-      else announce(localizeCallError(text));
-      return false;
+      const rateLimited = text.includes('Слишком много') || text.includes('Too many requests') || text.includes('HTTP 429');
+      return { ok: false, rateLimited, message: text };
     }
+  };
+  const sendRemoteSignal = async (signalType: string, remotePayload: Record<string, unknown>): Promise<boolean> => {
+    const result = await sendRemoteSignalDetailed(signalType, remotePayload);
+    if (!result.ok) {
+      if (result.rateLimited) notifyRemoteThrottled('call.err.signalRateLimited');
+      else if (result.message !== 'call.err.remoteNotActive') announce(localizeCallError(result.message));
+    }
+    return result.ok;
   };
   sendRemoteSignalRef.current = sendRemoteSignal;
   const remoteScreenActive = remoteScreenSharing && voiceCall.remoteHasVideo;
@@ -1204,6 +1252,7 @@ export default function App() {
       await invoke('remote_input_grant', { callId: voiceCall.call.callId, permissions: remoteSelection });
       await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
       setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+      announce(t('call.remoteActiveHint'));
       logRemoteEvent('consent_granted', remoteSelection);
     } catch (error) { announce(localizeError(String(error))); }
   };
@@ -1225,24 +1274,57 @@ export default function App() {
   const drainRemoteInputQueue = async (epoch: number): Promise<void> => {
     if (remoteInputBusyRef.current) return;
     remoteInputBusyRef.current = true;
+    // Pacing: the server allows 1200 remote_input signals per 10 seconds per
+    // sender. Sending pointer moves as fast as the browser produces them
+    // (hundreds per second) used to trip the limiter and kill the session.
+    // ~80 events/s stays well below the limit and still feels smooth.
+    const MIN_SEND_INTERVAL_MS = 16;
+    let consecutiveFailures = 0;
+    let nextSendAt = 0;
+    const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
     try {
-      while (remoteInputQueueRef.current.length > 0 && remoteInputEpochRef.current === epoch && remotePhaseRef.current === 'active-controller') {
-        const action = remoteInputQueueRef.current.shift();
-        if (!action) break;
+      while (remoteInputEpochRef.current === epoch && remotePhaseRef.current === 'active-controller') {
+        const queue = remoteInputQueueRef.current;
+        if (queue.length === 0) break;
+        // While waiting for the limiter window to slide, stale pointer moves
+        // collapse into the newest one; clicks and keys keep their order.
+        while (queue.length > 1 && queue[0].kind === 'mouseMove' && queue[1].kind === 'mouseMove') queue.shift();
+        const wait = nextSendAt - Date.now();
+        if (wait > 0) { await sleep(wait); continue; }
+        const action = queue[0];
         const seq = remoteSeqRef.current;
-        const delivered = await sendRemoteSignal('remote_input', { seq, action });
-        if (!delivered) {
-          // Never leave a gap in the strictly ordered sequence: after a failed
-          // transport the controller must request a fresh session instead.
-          remoteInputEpochRef.current += 1;
-          remoteInputQueueRef.current = [];
-          remoteSeqRef.current = 0;
-          setRemotePhase('idle');
-          setRemoteGranted(null);
-          setRemoteIncoming(null);
-          break;
+        // Peek before consuming: the sequence number is only advanced after the
+        // signal actually reached the server, so a retry never leaves a gap.
+        const result = await sendRemoteSignalDetailed('remote_input', { seq, action });
+        if (remoteInputEpochRef.current !== epoch || remotePhaseRef.current !== 'active-controller') break;
+        if (!result.ok) {
+          consecutiveFailures += 1;
+          if (result.rateLimited) {
+            // Transient: the server window is full. Back off and retry the same
+            // event with the same seq instead of dropping the remote session.
+            nextSendAt = Date.now() + Math.min(2000, 250 * 2 ** Math.min(3, consecutiveFailures - 1));
+            continue;
+          }
+          if (consecutiveFailures >= 6) {
+            // The transport is definitively gone: close the session on both
+            // sides and tell the user why.
+            void sendRemoteSignalDetailed('remote_stop', {});
+            remoteInputEpochRef.current += 1;
+            remoteInputQueueRef.current = [];
+            remoteSeqRef.current = 0;
+            setRemotePhase('idle');
+            setRemoteGranted(null);
+            setRemoteIncoming(null);
+            announce(localizeCallError(result.message || 'call.err.remoteUnavailable'));
+            break;
+          }
+          nextSendAt = Date.now() + Math.min(2000, 250 * consecutiveFailures);
+          continue;
         }
+        consecutiveFailures = 0;
+        queue.shift();
         remoteSeqRef.current = seq + 1;
+        nextSendAt = Date.now() + MIN_SEND_INTERVAL_MS;
       }
     } finally {
       remoteInputBusyRef.current = false;
@@ -1256,7 +1338,10 @@ export default function App() {
     if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
     const queue = remoteInputQueueRef.current;
     const last = queue.length - 1;
-    if (action.kind === 'mouseMove' && last >= 0 && queue[last].kind === 'mouseMove') queue[last] = action;
+    // queue[0] may already be in flight (its seq was pinned), so only newer
+    // pending moves are coalesced — never the event that is being sent.
+    const oldestPending = remoteInputBusyRef.current ? 1 : 0;
+    if (action.kind === 'mouseMove' && last >= oldestPending && queue[last].kind === 'mouseMove') queue[last] = action;
     else queue.push(action);
     void drainRemoteInputQueue(remoteInputEpochRef.current);
   };
@@ -1343,6 +1428,10 @@ export default function App() {
   };
   const openFriendChat = async (userId: string) => {
     setFriendsError('');
+    // A call is pinned to its own conversation and peer. Opening another
+    // chat mid-call would leave the call stage showing the wrong contact
+    // and route the call controls to the wrong conversation.
+    if (voiceCall.call.status !== 'idle' && userId !== voiceCall.call.peerId) { announce(t('call.err.switchDuringCall')); return; }
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
       const mapped = conversation.messages.map((item) => ({
@@ -1530,7 +1619,7 @@ export default function App() {
     } catch (error) { announce(t('toast.reactionFailed', { error: String(error) })); }
   };
   const beginReply = (message: Message) => { setReplyTarget(message); setMessageMenu(null); requestAnimationFrame(() => inputRef.current?.focus()); };
-  const messagePreview = (message: Message) => messagePreviewText(message);
+  const messagePreview = (message: Message) => e2eeDisplayText(messagePreviewText(message));
   const clearClipboardImage = () => { if (!sendingClipboardImage) setClipboardImage(null); };
   const insertEmoji = (emoji: string) => {
     setDraft((current) => current + emoji);
@@ -1704,14 +1793,14 @@ export default function App() {
     const activeLast: Message | undefined = messages[messages.length - 1];
     const rows = (conversations ?? []).map((item) => {
       const isActive = item.conversationId === conversationId;
-      const preview = isActive && activeLast ? (activeLast.deletedAt ? t('chat.deleted') : activeLast.text) : conversationPreviewText(item.lastMessage);
+      const preview = isActive && activeLast ? (activeLast.deletedAt ? t('chat.deleted') : e2eeDisplayText(activeLast.text)) : conversationPreviewText(item.lastMessage);
       const stamp = isActive && activeLast ? activeLast.createdAt : (item.lastMessage?.createdAt ?? item.updatedAt ?? '');
       return { key: item.conversationId, peerId: item.peer.id, peer: item.peer, preview, stamp, time: stamp ? formatMessageTime(stamp) : '', isActive };
     });
     if (peer && !rows.some((row) => row.peerId === peer.id)) {
       rows.unshift({
         key: conversationId ?? 'current', peerId: peer.id, peer,
-        preview: activeLast ? (activeLast.deletedAt ? t('chat.deleted') : activeLast.text) : '',
+        preview: activeLast ? (activeLast.deletedAt ? t('chat.deleted') : e2eeDisplayText(activeLast.text)) : '',
         stamp: activeLast?.createdAt ?? '', time: activeLast?.time ?? '', isActive: true,
       });
     }
@@ -1932,7 +2021,7 @@ export default function App() {
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
           {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
-            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable')); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
@@ -1944,7 +2033,7 @@ export default function App() {
                 <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
-            })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{message.text}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
+            })}</div> : editingMessageId === message.id ? <form className="message-edit-form" onSubmit={(event) => { event.preventDefault(); void saveEdit(); }}><textarea value={editingDraft} autoFocus onChange={(event) => setEditingDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { setEditingMessageId(null); setEditingDraft(''); } }} /><div><button type="button" onClick={() => { setEditingMessageId(null); setEditingDraft(''); }}>{t('common.cancel')}</button><button type="submit" disabled={!editingDraft.trim()}>{t('chat.save')}</button></div></form> : <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`} onContextMenu={(event) => openMessageMenu(event, message)}>{e2eeDisplayText(message.text)}</div>}{message.reactions.length > 0 && <div className="message-reactions">{Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => { const item = acc[reaction.emoji] || { count: 0, mine: false }; item.count += 1; item.mine = item.mine || reaction.userId === authUser.id; acc[reaction.emoji] = item; return acc; }, {})).map(([emoji, data]) => <button key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => void toggleReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
               <div className={`message-hover-actions${dismissedHoverActionsFor === message.id ? ' message-hover-actions--dismissed' : ''}`}><button title={t('chat.reply')} aria-label={t('chat.reply')} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); beginReply(message); }}><Reply size={13}/></button>{['👍','❤️','😂'].map((emoji) => <button key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={(event) => { event.currentTarget.blur(); setDismissedHoverActionsFor(message.id); void toggleReaction(message, emoji); }}>{emoji}</button>)}</div>
               <div className="stream-meta"><time>{message.time}</time>{message.editedAt && !message.deletedAt && <span className="message-edited-label">{t('chat.edited')}</span>}{message.mine && !message.deletedAt && (message.pending ? <span className="message-receipt-state">{t('chat.pending')}</span> : <span className="message-receipt-state">{message.receipts.some((receipt) => receipt.readAt) ? t('chat.read') : message.receipts.some((receipt) => receipt.deliveredAt) ? t('chat.delivered') : t('chat.sent')}</span>)}</div></div>
           </article>)}</div>

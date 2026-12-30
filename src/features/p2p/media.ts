@@ -5,6 +5,7 @@
 import type { P2PIdentity } from './crypto';
 
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
+const P2P_SCREEN_MAX_BITRATE = 2_500_000;
 export type MediaSnapshot = { inVoice: boolean; sharing: boolean; micMuted: boolean; peers: MediaPeer[] };
 
 type Peer = {
@@ -16,6 +17,7 @@ type Peer = {
   streams: MediaStream[];
   pendingCandidates: RTCIceCandidateInit[];
   hasRemoteDescription: boolean;
+  senderCaps: Map<RTCRtpSender, { maxBitrate: number; detail: boolean }>;
 };
 
 export type MediaDeps = {
@@ -85,6 +87,7 @@ export class P2PMedia {
       pub, pc,
       polite: this.identity.pub > pub,
       makingOffer: false, ignoreOffer: false, streams: [], pendingCandidates: [], hasRemoteDescription: false,
+      senderCaps: new Map(),
     };
     this.peers.set(pub, peer);
     pc.onnegotiationneeded = () => {
@@ -93,6 +96,7 @@ export class P2PMedia {
           peer.makingOffer = true;
           await pc.setLocalDescription();
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: pub, description: pc.localDescription.toJSON() });
+          this.applySenderCaps(peer);
         } catch { if (!this.closed) this.onError('Не удалось согласовать медиасоединение с участником.'); }
         finally { peer.makingOffer = false; }
       })();
@@ -110,7 +114,9 @@ export class P2PMedia {
     };
     pc.onconnectionstatechange = () => { this.emit(); };
     if (this.micStream) for (const track of this.micStream.getTracks()) pc.addTrack(track, this.micStream);
-    if (this.screenStream) for (const track of this.screenStream.getTracks()) pc.addTrack(track, this.screenStream);
+    if (this.screenStream) for (const track of this.screenStream.getTracks()) {
+      this.capSender(peer, pc.addTrack(track, this.screenStream), P2P_SCREEN_MAX_BITRATE, track.kind === 'video');
+    }
     return peer;
   }
 
@@ -150,6 +156,7 @@ export class P2PMedia {
           await pc.setLocalDescription();
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: from, description: pc.localDescription.toJSON() });
         }
+        this.applySenderCaps(peer);
         for (const candidate of peer.pendingCandidates.splice(0)) { try { await pc.addIceCandidate(candidate); } catch { /* stale candidate */ } }
         this.emit();
       } catch { if (!this.closed) this.onError('Не удалось установить медиасоединение с участником.'); }
@@ -169,7 +176,7 @@ export class P2PMedia {
     if (!devices || typeof devices.getUserMedia !== 'function') throw new Error('Микрофон недоступен на этом устройстве.');
     let stream: MediaStream;
     try {
-      stream = await devices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      stream = await devices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }, video: false });
     } catch {
       throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
     }
@@ -218,22 +225,60 @@ export class P2PMedia {
     if (!devices || typeof devices.getDisplayMedia !== 'function') throw new Error('Демонстрация экрана недоступна на этом устройстве.');
     let stream: MediaStream;
     try {
-      stream = await devices.getDisplayMedia({ video: { frameRate: 15 }, audio: false });
+      // Detail-oriented capture for text/UI, capped at 1280 px on the long
+      // side: a community share is relayed to EVERY peer in a mesh, so a full
+      // native desktop resolution multiplied by the peer count saturated the
+      // upload and made both the share and the voice link stutter.
+      stream = await devices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 15 }, width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 } },
+        audio: false,
+      });
     } catch {
       throw new Error('Демонстрация экрана отменена или недоступна.');
     }
     if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
     this.screenStream = stream;
     const videoTrack = stream.getVideoTracks()[0];
-    if (videoTrack) videoTrack.addEventListener('ended', () => { if (this.screenStream === stream) this.stopScreen(); });
+    if (videoTrack) {
+      videoTrack.contentHint = 'detail';
+      videoTrack.addEventListener('ended', () => { if (this.screenStream === stream) this.stopScreen(); });
+    }
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
       const peer = this.ensurePeer(pub);
       for (const track of stream.getTracks()) {
-        if (!peer.pc.getSenders().some((sender) => sender.track === track)) peer.pc.addTrack(track, stream);
+        if (!peer.pc.getSenders().some((sender) => sender.track === track)) {
+          this.capSender(peer, peer.pc.addTrack(track, stream), P2P_SCREEN_MAX_BITRATE, track.kind === 'video' && videoTrack?.contentHint === 'detail');
+        }
       }
     }
     this.emit();
+  }
+
+  /// Caps one screen sender's bitrate (and keeps text sharp). Mesh upload is
+  /// shared by every peer, so without a cap a single 1080p share could starve
+  /// the voice track of the same connection. `setParameters` only accepts an
+  /// encoding cap once the connection has a local description, so the request
+  /// is remembered on the peer and applied again after each negotiation step.
+  private capSender(peer: Peer, sender: RTCRtpSender, maxBitrate: number, detail: boolean): void {
+    peer.senderCaps.set(sender, { maxBitrate, detail });
+    this.applySenderCaps(peer);
+  }
+
+  private applySenderCaps(peer: Peer): void {
+    if (peer.senderCaps.size === 0 || !peer.pc.localDescription) return;
+    for (const [sender, cap] of [...peer.senderCaps]) {
+      if (!peer.pc.getSenders().includes(sender)) { peer.senderCaps.delete(sender); continue; }
+      void (async () => {
+        try {
+          const parameters = sender.getParameters();
+          if (!parameters.encodings || parameters.encodings.length === 0) parameters.encodings = [{}];
+          parameters.encodings = parameters.encodings.map((encoding) => ({ ...encoding, maxBitrate: cap.maxBitrate, maxFramerate: 15 }));
+          if (cap.detail) (parameters as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-resolution';
+          await sender.setParameters(parameters);
+        } catch { /* Not negotiated yet, or an older WebView: retried on the next step. */ }
+      })();
+    }
   }
 
   stopScreen(): void {

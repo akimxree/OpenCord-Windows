@@ -1,5 +1,60 @@
 # Changelog / История изменений
 
+## [0.4.8] - 2026-12-30
+
+### Русский
+- Звонки: переключение на другую переписку или вкладку больше не завершает активный звонок. Звонок привязан к диалогу, в котором начат, а переключение чата показывает подсказку вместо разрыва связи. Обработчики сигналов больше не пересоздаются при смене вкладки.
+- Звонки: шумоподавление, эхоподавление и автоусиление снова применяются корректно. Ограничения микрофона задаются как `ideal`, поэтому WebView не отбрасывает весь набор; изменение настроек во время звонка применяется через `applyConstraints` с запасным пересозданием дорожки и не обрывает звонок.
+- Звонки: шумоподавление и автоусиление включены и в голосовых каналах сообществ (P2P): микрофон запрашивается с `echoCancellation`, `noiseSuppression` и `autoGainControl`.
+- Удалённое управление: серверный лимит `remote_input` увеличен до 3000 событий за 10 с на отправителя (один счётчик на пользователя — ключ по клиентскому `call_id` позволял обходить лимит и раздувать карту лимитера) вместо общего окна 1200; контроллер отправляет ввод с темпом ~60 событий/с и при временном 429 повторяет то же событие с тем же номером последовательности, с экспоненциальной паузой, вместо завершения сессии. Неустранимый обрыв (6 ошибок подряд) по-прежнему закрывает сессию с понятным сообщением.
+- Удалённое управление: подсказка «Доступ действует только в этом звонке. Остановить можно кнопкой «Остановить» или клавишей Delete.» теперь показывается обоим участникам при выдаче доступа и во время установки соединения, а не только после фактического начала управления.
+- Шифрование: исправлена рассинхронизация сессий между ПК и смартфоном. Устройство хранило только одну Double Ratchet-сессию на удалённое устройство, поэтому собственный исходящий ratchet перекрывал входящий, созданный первым сообщением собеседника, — последующие сообщения показывались заглушкой «Не удалось расшифровать сообщение». Теперь сессии различаются по роли (инициатор/ответчик), при расшифровке перебираются все кандидаты, а ответная сессия создаётся отдельно и не затирает исходящую.
+- Шифрование вложений: собственные другие устройства отправителя теперь получают событие о созданном вложении и его зашифрованную метаинформацию (OCATT1), поэтому файл расшифровывается на всех устройствах. Клиент обновляет список вложений при получении метаданных (`message.updated` с «📎»).
+- Вложения: зашифрованный файл (магия OCF1) без ключа на этом устройстве больше не отдаётся как «сырые» байты при предпросмотре и скачивании — вместо этого выводится понятная ошибка; файл не записывается на диск повреждённым.
+- Шифрование: журнал расшифрованных сообщений стал LRU (запись, которую видят снова, переходит в конец и не вытесняется), а обновление истории и редактирование сообщений никогда не заменяют уже показанный текст заглушкой. Заглушка остаётся только для действительно нерасшифровываемого содержимого.
+- История сообщений: клиент всегда передаёт `conversation_id` при загрузке истории, сервер принимает оба написания параметра (`conversation_id` и `conversationId`).
+- Интерфейс: заглушки шифрования («Не удалось расшифровать сообщение», «Зашифрованный ответ») переводятся в английской версии («Could not decrypt the message», «Encrypted reply»); добавлены английские переводы серверных ошибок.
+- Демонстрация экрана: адаптация качества быстрее реагирует на перегрузку — снижение по второму подряд «плохому» замеру (каждые 2 с), нижние ступени уменьшают и разрешение, и частоту кадров (30 → 24 → 20 → 15 FPS), а битрейт камеры ограничен по выбранному качеству, чтобы видео не «съедало» звук.
+- Демонстрация экрана в сообществах: сетчатая (mesh) передача ограничена 1280×720@15 с отдельным лимитом битрейта на каждого участника, режим `detail`; это снижает нагрузку на загрузку и лаги при демонстрации вместе с голосом.
+- Оптимизация: подпись и идентификатор устройства кэшируются в памяти (раньше каждый пакет удалённого ввода читал и расшифровывал файл с диска); опрос состояния удалённого видео 250 мс работает только при наличии видеодорожки; ping считается раз в 2.5 с и не считается в фоне; диагностика демонстрации экрана пишется не чаще раза в 15 с и не пишется при скрытом окне.
+- Проверка: typecheck, production-сборки, 56 Rust lib-тестов клиента на платформу (добавлены тесты ролей сессий и LRU-журнала), серверные тесты, Chromium UI-проверки обеих платформ, включая новые проверки: адаптация к CPU-лимиту, подсказка Delete, повтор при 429 и синхронизация E2EE.
+- Шифрование: сессии Double Ratchet теперь защищены одним общим мьютексом для отправки, расшифровки, сброса сессии и импорта истории. Раньше отправка и приём могли перезаписать друг другу обновление состояния ratchet и потерять ключ только что отправленного сообщения.
+- Шифрование: старые конверты OCE2E1 без тега роли теперь перебирают все сессии устройства (ответчик → без роли → инициатор), а не только одну найденную; запросы roster, identity и prekey bundle для расшифровки ограничены таймаутом 10 с, чтобы зависший сервер не блокировал все расшифровки.
+- Шифрование: при смене сервера дополнительно очищаются кэши в памяти — ключа подписи устройства, идентификатора устройства, сессий E2EE, журнала расшифрованных сообщений, roster и истории. Раньше клиент продолжал подписывать запросы старым ключом после удаления файла кэша.
+- Шифрование: повторное «касание» записи в журнале расшифрованных сообщений (LRU) теперь всегда помечает журнал на запись, поэтому порядок LRU сохраняется и после перезапуска.
+- Вложения: проверка магии OCF1 при скачивании накапливает первые 4 байта, даже если HTTP-чанк короче, — зашифрованный файл без ключа больше не может быть записан на диск как «скачанный» (Windows и Android).
+- Демонстрация в сообществах (P2P): лимит битрейта экранного отправителя до 2.5 Мбит/с и режим `maintain-resolution` применяются после согласования соединения (offer/answer), а не только для уже согласованных transceiver'ов, — ограничение работает и для участников, подключившихся позже.
+- Версия 0.4.8 проставлена в package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/tauri.conf.json, README, docs и docs/index.html.
+
+
+### English
+
+
+### English
+- Calls: switching to another conversation or tab no longer ends the active call. The call stays pinned to the conversation where it started, and switching chats shows a notice instead of dropping the connection. Signal handlers are no longer recreated on tab changes.
+- Calls: noise suppression, echo cancellation and auto gain are applied correctly again. Microphone constraints use `ideal` so the WebView no longer rejects the whole set; changing settings mid-call applies via `applyConstraints` with a track-recreation fallback and does not interrupt the call.
+- Calls: noise suppression and auto gain are also enabled in community (P2P) voice channels: the microphone is requested with `echoCancellation`, `noiseSuppression` and `autoGainControl`.
+- Remote control: the server `remote_input` limit is raised to 3000 events per 10 s per sender (one bucket per user — keying by the client-supplied `call_id` let callers bypass the limit and grow the limiter map) instead of the shared 1200 window; the controller paces input at ~60 events/s and on a transient 429 retries the same event with the same sequence number, with exponential backoff, instead of ending the session. A definitive failure (6 errors in a row) still closes the session with a clear message.
+- Remote control: the hint “Access lasts only for this call. Stop it with the Stop button or the Delete key.” is now shown to both peers when access is granted and while the connection is still being established, not only after input starts flowing.
+- Encryption: fixed the PC ↔ phone session desync. A device stored only one Double Ratchet session per remote device, so its own outgoing ratchet overwrote the incoming one created by the peer's first message — later messages showed the “Could not decrypt the message” placeholder. Sessions are now role-tagged (initiator/responder), decryption tries every candidate, and the responder session is created separately without overwriting the initiator one.
+- Attachment encryption: the sender's own other devices now receive the attachment-created event and its encrypted metadata (OCATT1), so the file decrypts on every device. The client refreshes the attachment list when the metadata arrives (`message.updated` carrying “📎”).
+- Attachments: an encrypted file (OCF1 magic) without its key on this device is no longer returned as raw bytes by preview or download — a clear error is shown instead and the file is never written to disk corrupted.
+- Encryption: the decrypted-message vault is now LRU (a record that is seen again moves to the end and is not evicted), and history refreshes or message edits never replace already visible text with a placeholder. The placeholder remains only for genuinely undecryptable content.
+- Message history: the client always sends `conversation_id` when loading history, and the server accepts both spellings of the parameter (`conversation_id` and `conversationId`).
+- UI: encryption placeholders (“Не удалось расшифровать сообщение”, “Зашифрованный ответ”) are translated in the English build (“Could not decrypt the message”, “Encrypted reply”), and English translations of backend errors were added.
+- Screen sharing: quality adaptation reacts faster under load — it steps down on the second consecutive bad sample (every 2 s), lower tiers reduce both resolution and frame rate (30 → 24 → 20 → 15 FPS), and camera bitrate is capped per quality so video cannot starve audio.
+- Community screen sharing: the mesh share is capped at 1280×720@15 with a per-peer bitrate limit and `detail` content hint, reducing upload load and lag while sharing with voice.
+- Optimization: the device signing key and device identity are cached in memory (previously every remote-input packet read and decrypted a file from disk); the 250 ms remote-video state poll runs only when a video track exists; ping is sampled every 2.5 s and skipped while hidden; screen-share diagnostics are emitted at most every 15 s and not while the window is hidden.
+- Verification: typecheck, production builds, 56 client Rust lib tests per platform (new tests for session roles and the LRU vault), server tests, Chromium UI checks on both platforms, including new checks for CPU-limit adaptation, the Delete hint, retry on 429 and E2EE sync.
+- Encryption: Double Ratchet sessions are protected by one shared mutex for sending, decryption, session reset and history import. Previously a send and a receive could overwrite each other's ratchet advance and lose the message key of a just-sent message.
+- Encryption: legacy OCE2E1 envelopes without a role tag now try every session record of the device (responder → untyped → initiator) instead of a single lookup; roster, identity and prekey-bundle requests made during decryption have a 10 s timeout so a stalled server cannot block all decryption.
+- Encryption: switching servers now also clears the in-memory caches (device signing key, device identity, E2EE sessions, decrypted vault, roster, history). Previously the client kept signing with the old key after the cache file had been deleted.
+- Encryption: re-touching a decrypted-vault (LRU) record now always marks the vault dirty, so the LRU order survives an app restart.
+- Attachments: the OCF1 magic check on download accumulates the first 4 bytes even when an HTTP chunk is shorter, so encrypted ciphertext without a key can no longer be written to disk as a downloaded file (Windows and Android).
+- Community (P2P) screen sharing: the 2.5 Mbps sender bitrate cap and `maintain-resolution` hint are applied after the connection is negotiated (offer/answer), not only for already negotiated transceivers — the cap now also works for participants who join later.
+- Version 0.4.8 is set in package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, src-tauri/tauri.conf.json, README, docs and docs/index.html.
+
+
 ## [0.4.7] - 2026-12-27
 
 ### Русский

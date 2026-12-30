@@ -57,6 +57,8 @@ pub struct SendMessageRequest {
 pub struct HistoryQuery {
     pub before: Option<DateTime<Utc>>,
     pub limit: Option<i64>,
+    /// Accepts both `conversation_id` and `conversationId` query spellings.
+    #[serde(alias = "conversationId")]
     pub conversation_id: Option<Uuid>,
 }
 

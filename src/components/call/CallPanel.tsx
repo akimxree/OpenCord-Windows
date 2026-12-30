@@ -177,7 +177,7 @@ export function CallPanel({
       </div>
     </header>
 
-    {status === 'connected' && <RemoteAssistStrip phase={remotePhase} granted={remoteGranted} incoming={remoteIncoming} uploading={remoteFileBusy} canRequest={remoteScreenActive} onRequest={onRemoteRequest} onStop={onRemoteStop} onSendFile={onRemoteSendFile} />}
+    {(status === 'connected' || status === 'connecting') && <RemoteAssistStrip phase={remotePhase} granted={remoteGranted} incoming={remoteIncoming} uploading={remoteFileBusy} canRequest={remoteScreenActive} onRequest={onRemoteRequest} onStop={onRemoteStop} onSendFile={onRemoteSendFile} />}
 
     <div className="video-call-scene">
       <div className="video-call-main-tile">

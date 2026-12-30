@@ -55,6 +55,11 @@ function mockTauri({ self, peer }) {
         case 'remote_verify_peer_signal': return true;
         case 'remote_input_execute': return true;
         case 'call_signal':
+          if (args.signalType === 'remote_input' && window.__remoteRateLimit > 0) {
+            window.__remoteRateLimit -= 1;
+            window.__remoteRateLimitHits = (window.__remoteRateLimitHits || 0) + 1;
+            throw 'Слишком много запросов. Попробуйте чуть позже.';
+          }
           await window.__sendCallSignal({ callId: args.callId, conversationId: args.conversationId, targetUserId: args.targetUserId, fromUserId: self.id, signalType: args.signalType, payload: args.payload });
           return null;
         case 'plugin:event|listen': {
@@ -79,11 +84,28 @@ function mockTauri({ self, peer }) {
 function stubDisplayMedia() {
   window.__displayCalls = [];
   window.__screenSenderParameters = [];
+  window.__allSenderParameters = [];
+  window.__forceCpuLimit = false;
   window.__peerConnections = [];
   const NativePeerConnection = window.RTCPeerConnection;
   window.RTCPeerConnection = new Proxy(NativePeerConnection, {
     construct(target, args) {
       const connection = Reflect.construct(target, args, target);
+      const nativeGetStats = connection.getStats.bind(connection);
+      connection.getStats = async (...statsArgs) => {
+        const report = await nativeGetStats(...statsArgs);
+        if (!window.__forceCpuLimit) return report;
+        // Simulate a loaded PC: the encoder reports a continuous CPU limit.
+        const augmented = new Map();
+        report.forEach((stat, id) => {
+          if (stat.type === 'outbound-rtp' && (stat.kind === 'video' || stat.mediaType === 'video')) {
+            augmented.set(id, { ...stat, qualityLimitationReason: 'cpu' });
+          } else {
+            augmented.set(id, stat);
+          }
+        });
+        return augmented;
+      };
       window.__peerConnections.push(connection);
       return connection;
     },
@@ -92,6 +114,9 @@ function stubDisplayMedia() {
   RTCRtpSender.prototype.setParameters = function(parameters) {
     if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 3_500_000 && encoding.maxFramerate === 30)) {
       window.__screenSenderParameters.push(structuredClone(parameters));
+    }
+    if (parameters?.encodings?.some((encoding) => (encoding.maxBitrate || 0) >= 1_000_000)) {
+      window.__allSenderParameters.push(structuredClone(parameters));
     }
     return originalSetParameters.call(this, parameters);
   };
@@ -238,6 +263,18 @@ try {
     && quality.maxBitrate >= 8_000_000 && quality.maxFramerate === 30,
     JSON.stringify(quality));
 
+  // A loaded PC must not keep a stuttering full-resolution share: once the
+  // encoder reports a CPU limitation the sender drops to the next tier
+  // (lower resolution AND frame rate) within a few seconds.
+  await a.evaluate(() => { window.__forceCpuLimit = true; });
+  await a.waitForFunction(() => window.__allSenderParameters.some((parameters) => parameters.encodings?.some((encoding) => encoding.maxFramerate === 24 && encoding.maxBitrate === 8_000_000)), null, { timeout: 12000 });
+  await a.evaluate(() => { window.__forceCpuLimit = false; });
+  const adapted = await a.evaluate(() => ({
+    last: window.__allSenderParameters.at(-1)?.encodings?.[0]?.maxFramerate,
+    label: document.querySelector('.call-quality-label')?.textContent || document.body.innerText.match(/\d{3,4}p · \d+ FPS/)?.[0] || '',
+  }));
+  check('a CPU-limited encoder steps the screen share down within seconds', adapted.last === 24, JSON.stringify(adapted));
+
   await b.locator('.video-call-expand').click();
   await b.locator('body.oc-call-expanded').waitFor({ timeout: 5000 });
   const expanded = await b.evaluate(() => {
@@ -264,6 +301,27 @@ try {
   await a.locator('.remote-consent .remote-control-btn').filter({ hasText: 'Разрешить выбранное' }).click();
   await b.locator('.remote-input-surface').waitFor({ timeout: 15000 });
   check('controller enters the remote-input surface after consent', true);
+
+  const hintText = await Promise.all([a, b].map((page) => page.locator('.call-remote-text small').innerText()));
+  check('both peers see the emergency-stop hint with the Delete key',
+    hintText.every((text) => /Delete/.test(text)) && hintText.every((text) => /Остановить/.test(text)), JSON.stringify(hintText));
+
+  // A transient server rate limit (HTTP 429) on remote_input must not end the
+  // remote session: the controller retries the same sequence number.
+  await b.evaluate(() => { window.__remoteRateLimit = 2; window.__remoteRateLimitHits = 0; });
+  const rateBox = await b.locator('.remote-input-surface').boundingBox();
+  await b.mouse.move(rateBox.x + rateBox.width * 0.35, rateBox.y + rateBox.height * 0.35);
+  await b.mouse.move(rateBox.x + rateBox.width * 0.55, rateBox.y + rateBox.height * 0.55);
+  await a.waitForFunction(() => window.__mockCalls.some((call) => call.cmd === 'remote_input_execute'), null, { timeout: 15000 });
+  const afterLimit = await Promise.all([a, b].map((page) => page.evaluate(() => ({
+    phase: document.querySelector('.call-remote-strip')?.className || '',
+    surface: Boolean(document.querySelector('.remote-input-surface')),
+    hint: document.querySelector('.call-remote-text small')?.textContent || '',
+  }))));
+  const limitHits = await b.evaluate(() => window.__remoteRateLimitHits || 0);
+  check('rate-limited input is retried instead of ending the session',
+    limitHits > 0 && afterLimit[0].phase.includes('is-active-owner') && afterLimit[1].phase.includes('is-active-controller')
+    && afterLimit[1].surface && afterLimit.every((item) => /Delete/.test(item.hint)), JSON.stringify({ limitHits, afterLimit }));
 
   const inspectRemoteLayout = async (width, height) => {
     await a.setViewportSize({ width, height });

@@ -1,4 +1,4 @@
-import { getLocale, t } from '../../localization';
+import { getLocale, t, localizeE2eeText } from '../../localization';
 
 /** Shared client-side chat/message types used by the main chat and in-call chat. */
 export type ApiMessage = {
@@ -106,5 +106,5 @@ export function formatMessageDate(value: string) {
 }
 
 export function messagePreviewText(message: Pick<Message, 'deletedAt' | 'text'>) {
-  return message.deletedAt ? t('chat.deleted') : message.text.slice(0, 120);
+  return message.deletedAt ? t('chat.deleted') : localizeE2eeText(message.text).slice(0, 120);
 }

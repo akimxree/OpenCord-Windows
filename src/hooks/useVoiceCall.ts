@@ -14,7 +14,14 @@ type CallSignalEvent = {
   payload: Record<string, unknown>;
 };
 type CallStatus = 'idle' | 'outgoing' | 'incoming' | 'connecting' | 'connected' | 'error';
-type CallState = { callId: string; status: CallStatus; error: string; media: CallMedia };
+type CallState = {
+  callId: string; status: CallStatus; error: string; media: CallMedia;
+  // The conversation and peer this call belongs to. The call stays pinned to
+  // them: opening another chat while a call is active (or changing audio
+  // settings) must not send `end` to the peer or tear the call down.
+  conversationId: string; peerId: string;
+};
+const IDLE_CALL: CallState = { callId: '', status: 'idle', error: '', media: 'audio', conversationId: '', peerId: '' };
 
 type Options = { peerId: string | undefined; conversationId: string | null };
 type DeviceChoices = { audioInputs: MediaDeviceInfo[]; audioOutputs: MediaDeviceInfo[]; videoInputs: MediaDeviceInfo[] };
@@ -65,11 +72,15 @@ const FALLBACK_ICE_SERVERS: RTCIceServer[] = [
 // never be used as the sole reason to downscale it.
 const SCREEN_SHARE_DEFAULT_LABEL = '1080p · 30 FPS';
 const SCREEN_SHARE_CAPTURE = { width: 2560, height: 1440, fps: 30 } as const;
+// Under an encoder/CPU limit the lower tiers shed frame rate as well as
+// pixels: a loaded machine spends most of its budget encoding frames, so
+// halving the frame rate at the bottom tier is what actually recovers both
+// the share and the voice link. The top tier stays at the full 30 FPS.
 const SCREEN_SHARE_TIERS = [
   { maxLongSide: 2560, fps: 30, bitrate: 12_000_000 },
-  { maxLongSide: 1920, fps: 30, bitrate: 8_000_000 },
-  { maxLongSide: 1600, fps: 30, bitrate: 5_500_000 },
-  { maxLongSide: 1280, fps: 30, bitrate: 3_500_000 },
+  { maxLongSide: 1920, fps: 24, bitrate: 8_000_000 },
+  { maxLongSide: 1600, fps: 20, bitrate: 5_500_000 },
+  { maxLongSide: 1280, fps: 15, bitrate: 3_500_000 },
 ] as const;
 
 function screenShareTier(level: number, sourceWidth: number, sourceHeight: number) {
@@ -116,7 +127,7 @@ async function loadIceServers(): Promise<RTCIceServer[]> {
 }
 
 export function useVoiceCall({ peerId, conversationId }: Options) {
-  const [call, setCall] = useState<CallState>({ callId: '', status: 'idle', error: '', media: 'audio' });
+  const [call, setCall] = useState<CallState>(IDLE_CALL);
   const [muted, setMuted] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(false);
@@ -154,6 +165,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const screenStatsTimerRef = useRef<number | null>(null);
   const screenSenderParametersRef = useRef<RTCRtpSendParameters | null>(null);
   const screenStatsPreviousRef = useRef<{ timestamp: number; bytesSent: number } | null>(null);
+  const screenDebugLoggedAtRef = useRef(0);
   const screenAudioSenderRef = useRef<RTCRtpSender | null>(null);
   const cameraVideoSenderRef = useRef<RTCRtpSender | null>(null);
   const screenAudioContextRef = useRef<AudioContext | null>(null);
@@ -178,6 +190,19 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const reconnectingRef = useRef(false);
+  // Latest options from the caller. The active call itself is pinned to the
+  // conversation/peer recorded in `call`, so switching chats never re-routes
+  // signalling or tears the call down; these refs are only used for new
+  // invites and for the call-event listener to keep receiving its own signals.
+  const currentConversationIdRef = useRef(conversationId);
+  currentConversationIdRef.current = conversationId;
+  const currentPeerIdRef = useRef(peerId);
+  currentPeerIdRef.current = peerId;
+  // Signalling target of the active call (empty while idle).
+  const callConversationIdRef = useRef('');
+  const callPeerIdRef = useRef('');
+  callConversationIdRef.current = call.conversationId || (call.status !== 'idle' ? callConversationIdRef.current : '');
+  callPeerIdRef.current = call.peerId || (call.status !== 'idle' ? callPeerIdRef.current : '');
   callRef.current = call;
 
   useEffect(() => {
@@ -194,13 +219,18 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (mountedRef.current) setCall((current) => ({ ...current, status, error }));
   };
 
+  // Stable for the lifetime of the hook: uses the conversation the call was
+  // started in (recorded in the call state/refs), never the conversation that
+  // happens to be open in the UI right now. Otherwise the listener effect
+  // below re-ran on every chat switch and sent `end` to the peer.
   const sendSignal = useCallback(async (
     targetUserId: string, callId: string, signalType: CallSignalType,
     payload: Record<string, unknown> = {},
   ) => {
-    if (!conversationId) throw new Error('Диалог ещё не готов.');
-    await invoke('call_signal', { callId, conversationId, targetUserId, signalType, payload });
-  }, [conversationId]);
+    const targetConversation = callConversationIdRef.current || currentConversationIdRef.current;
+    if (!targetConversation) throw new Error('Диалог ещё не готов.');
+    await invoke('call_signal', { callId, conversationId: targetConversation, targetUserId, signalType, payload });
+  }, []);
 
   const closeMedia = useCallback(() => {
     if (reconnectTimerRef.current !== null) window.clearTimeout(reconnectTimerRef.current);
@@ -253,17 +283,37 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     });
   }, []);
 
-  const audioConstraints = useCallback((): MediaTrackConstraints => ({
-    ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}),
-    echoCancellation: audioProcessing.echoCancellation,
-    noiseSuppression: audioProcessing.noiseSuppression,
-    autoGainControl: audioProcessing.autoGainControl,
-  }), [audioInputId, audioProcessing]);
+  // Capture settings are read through refs so `acquireMedia` and
+  // `createPeerConnection` keep a stable identity. Previously they changed on
+  // every echo/noise/gain toggle and device change, which re-ran the call
+  // listener effect (its cleanup sent `end` and closed the media) and dropped
+  // the active call as soon as a setting in Audio & Video settings was touched.
+  const audioInputIdRef = useRef(audioInputId);
+  audioInputIdRef.current = audioInputId;
+  const audioProcessingRef = useRef(audioProcessing);
+  audioProcessingRef.current = audioProcessing;
+  const videoInputIdRef = useRef(videoInputId);
+  videoInputIdRef.current = videoInputId;
+  const videoQualityRef = useRef(videoQuality);
+  videoQualityRef.current = videoQuality;
+
+  const audioConstraints = useCallback((): MediaTrackConstraints => {
+    const processing = audioProcessingRef.current;
+    const inputId = audioInputIdRef.current;
+    return {
+      ...(inputId ? { deviceId: { exact: inputId } } : {}),
+      echoCancellation: { ideal: processing.echoCancellation },
+      noiseSuppression: { ideal: processing.noiseSuppression },
+      autoGainControl: { ideal: processing.autoGainControl },
+    };
+  }, []);
 
   const videoConstraints = useCallback((): MediaTrackConstraints => {
-    const size = videoQuality === '1080p' ? [1920, 1080] : videoQuality === '480p' ? [640, 480] : [1280, 720];
-    return { ...(videoInputId ? { deviceId: { exact: videoInputId } } : {}), width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } };
-  }, [videoInputId, videoQuality]);
+    const quality = videoQualityRef.current;
+    const inputId = videoInputIdRef.current;
+    const size = quality === '1080p' ? [1920, 1080] : quality === '480p' ? [640, 480] : [1280, 720];
+    return { ...(inputId ? { deviceId: { exact: inputId } } : {}), width: { ideal: size[0] }, height: { ideal: size[1] }, frameRate: { ideal: 30, max: 30 } };
+  }, []);
 
   const acquireMedia = useCallback(async (media: CallMedia) => {
     if (localStreamRef.current) return localStreamRef.current;
@@ -287,6 +337,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   const createPeerConnection = useCallback(async (callId: string) => {
     if (peerConnectionRef.current) return peerConnectionRef.current;
+    const peerId = callPeerIdRef.current;
     // Every call starts as an audio call. A reserved video transceiver lets
     // either side add or remove its camera later without a second call mode.
     const stream = await acquireMedia('audio');
@@ -380,17 +431,19 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
     };
     return pc;
-  }, [acquireMedia, peerId, sendSignal]);
+  }, [acquireMedia, sendSignal]);
 
   const finishCall = useCallback(async (signalType?: 'end' | 'reject') => {
     const current = callRef.current;
     if (callSoundsEnabled && current.status !== 'idle') playCallTone(signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolume);
-    if (signalType && current.callId && peerId) {
-      try { await sendSignal(peerId, current.callId, signalType); } catch { /* Local teardown must still complete. */ }
+    if (signalType && current.callId && current.peerId) {
+      try { await sendSignal(current.peerId, current.callId, signalType); } catch { /* Local teardown must still complete. */ }
     }
+    callConversationIdRef.current = '';
+    callPeerIdRef.current = '';
     closeMedia();
-    if (mountedRef.current) setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
-  }, [callSoundsEnabled, callSoundsVolume, closeMedia, peerId, sendSignal]);
+    if (mountedRef.current) setCall(IDLE_CALL);
+  }, [callSoundsEnabled, callSoundsVolume, closeMedia, sendSignal]);
 
   const start = useCallback(async () => {
     if (!peerId || !conversationId || callRef.current.status !== 'idle') return;
@@ -402,20 +455,25 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setRemoteHasVideo(false);
     setCameraError('');
     // Unified call model: always negotiate audio first; camera is optional.
-    setCall({ callId, status: 'connecting', error: '', media: 'audio' });
+    callConversationIdRef.current = conversationId;
+    callPeerIdRef.current = peerId;
+    setCall({ callId, status: 'connecting', error: '', media: 'audio', conversationId, peerId });
     try {
       await acquireMedia('audio');
       await sendSignal(peerId, callId, 'invite', { media: 'audio', unified: true });
       setStatus('outgoing');
     } catch (error) {
+      callConversationIdRef.current = '';
+      callPeerIdRef.current = '';
       closeMedia();
-      setCall({ callId: '', status: 'error', error: error instanceof Error ? error.message : String(error), media: 'audio' });
+      setCall({ callId: '', status: 'error', error: error instanceof Error ? error.message : String(error), media: 'audio', conversationId: '', peerId: '' });
     }
   }, [acquireMedia, closeMedia, conversationId, peerId, sendSignal]);
 
   const accept = useCallback(async () => {
     const current = callRef.current;
-    if (!current.callId || !peerId) return;
+    const targetPeer = current.peerId || callPeerIdRef.current || currentPeerIdRef.current;
+    if (!current.callId || !targetPeer) return;
     if (callSoundsEnabled) playCallTone('accepted', callSoundsVolume);
     try {
       // Legacy video invites are accepted as a unified call too: the remote
@@ -423,13 +481,13 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       await acquireMedia('audio');
       await createPeerConnection(current.callId);
       setStatus('connecting');
-      await sendSignal(peerId, current.callId, 'accept');
+      await sendSignal(targetPeer, current.callId, 'accept');
     } catch (error) {
       // Let the caller stop ringing even when local media acquisition failed.
-      if (current.callId) await sendSignal(peerId, current.callId, 'reject').catch(() => undefined);
+      if (current.callId) await sendSignal(targetPeer, current.callId, 'reject').catch(() => undefined);
       setStatus('error', error instanceof Error ? error.message : String(error));
     }
-  }, [acquireMedia, callSoundsEnabled, callSoundsVolume, createPeerConnection, peerId, sendSignal]);
+  }, [acquireMedia, callSoundsEnabled, callSoundsVolume, createPeerConnection, sendSignal]);
 
   const replaceMediaTrack = useCallback(async (kind: 'audio' | 'video', constraints: MediaTrackConstraints) => {
     const current = localStreamRef.current;
@@ -517,12 +575,42 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, []);
 
   const updateAudioProcessing = useCallback(async (key: keyof AudioProcessing, value: boolean) => {
-    const next = { ...audioProcessing, [key]: value };
+    const next = { ...audioProcessingRef.current, [key]: value };
+    audioProcessingRef.current = next;
     setAudioProcessing(next);
-    if (localStreamRef.current?.getAudioTracks().length) {
-      await replaceMediaTrack('audio', { ...(audioInputId ? { deviceId: { exact: audioInputId } } : {}), echoCancellation: next.echoCancellation, noiseSuppression: next.noiseSuppression, autoGainControl: next.autoGainControl });
+    const track = localStreamRef.current?.getAudioTracks()[0];
+    if (!track) return;
+    // Apply the change to the live capture track in place. Reacquiring the
+    // microphone with a new track briefly interrupted the call audio and could
+    // fall back to different device defaults; the browser applies the
+    // constraints to the running audio pipeline instead.
+    try {
+      await track.applyConstraints({
+        echoCancellation: { ideal: next.echoCancellation },
+        noiseSuppression: { ideal: next.noiseSuppression },
+        autoGainControl: { ideal: next.autoGainControl },
+      });
+      // Some WebViews ignore applyConstraints on audio. Verify what the track
+      // actually reports and only reacquire when the state did not change.
+      const applied = track.getSettings() as MediaTrackSettings & { echoCancellation?: boolean; noiseSuppression?: boolean; autoGainControl?: boolean };
+      const target = key === 'echoCancellation' ? next.echoCancellation : key === 'noiseSuppression' ? next.noiseSuppression : next.autoGainControl;
+      if (typeof applied[key] === 'boolean' && applied[key] !== target && !track.muted) {
+        await replaceMediaTrack('audio', {
+          ...(audioInputIdRef.current ? { deviceId: { exact: audioInputIdRef.current } } : {}),
+          echoCancellation: { ideal: next.echoCancellation },
+          noiseSuppression: { ideal: next.noiseSuppression },
+          autoGainControl: { ideal: next.autoGainControl },
+        });
+      }
+    } catch {
+      await replaceMediaTrack('audio', {
+        ...(audioInputIdRef.current ? { deviceId: { exact: audioInputIdRef.current } } : {}),
+        echoCancellation: { ideal: next.echoCancellation },
+        noiseSuppression: { ideal: next.noiseSuppression },
+        autoGainControl: { ideal: next.autoGainControl },
+      }).catch(() => undefined);
     }
-  }, [audioInputId, audioProcessing, replaceMediaTrack]);
+  }, [replaceMediaTrack]);
 
   const changeVideoQuality = useCallback(async (quality: VideoQuality) => {
     setVideoQuality(quality);
@@ -552,8 +640,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     if (!current) return;
     const publishVideoState = (camera: boolean) => {
       const callId = callRef.current.callId;
-      if (callId && peerId) {
-        void sendSignal(peerId, callId, 'screen_state', {
+      const targetPeer = callRef.current.peerId || callPeerIdRef.current;
+      if (callId && targetPeer) {
+        void sendSignal(targetPeer, callId, 'screen_state', {
           sharing: Boolean(screenStreamRef.current),
           camera,
         }).catch(() => undefined);
@@ -584,6 +673,22 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (!screenStreamRef.current) {
         if (cameraVideoSenderRef.current) await cameraVideoSenderRef.current.replaceTrack(track);
         else if (peerConnectionRef.current) peerConnectionRef.current.addTrack(track, current);
+        // Camera bitrate is capped per quality so the video track cannot
+        // starve the audio track (or the encoder thread) on a loaded PC; the
+        // share path sets its own, much higher parameters on top of this.
+        const cameraSender = cameraVideoSenderRef.current;
+        if (cameraSender) {
+          const cap = videoQualityRef.current === '1080p' ? 4_000_000 : videoQualityRef.current === '480p' ? 1_000_000 : 2_500_000;
+          try {
+            const parameters = cameraSender.getParameters();
+            parameters.encodings = (parameters.encodings?.length ? parameters.encodings : [{}]).map((encoding) => ({ ...encoding, maxBitrate: cap, maxFramerate: 30 }));
+            await cameraSender.setParameters(parameters);
+          } catch { /* keep encoder defaults */ }
+        }
+      }
+      if (!screenStreamRef.current) {
+        // Smooth motion suits a camera; the screen-share path sets 'detail'.
+        try { track.contentHint = 'motion'; } catch { /* readonly in some WebViews */ }
       }
       setCameraEnabled(true);
       setCameraError('');
@@ -599,7 +704,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       setCameraError(error instanceof Error ? error.message : String(error));
     }
-  }, [cameraEnabled, peerId, refreshDevices, sendSignal, videoConstraints]);
+  }, [cameraEnabled, refreshDevices, sendSignal, videoConstraints]);
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;
@@ -630,10 +735,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     setScreenAudioWarning('');
     setScreenQualityLabel(SCREEN_SHARE_DEFAULT_LABEL);
     setScreenSharing(false);
-    if (callRef.current.callId && peerId) {
+    const sharePeer = callRef.current.peerId || callPeerIdRef.current;
+    if (callRef.current.callId && sharePeer) {
       // Soft presence signal: lets the remote controller auto-stop when the
       // owner ends the share (it does not grant or execute anything).
-      void sendSignal(peerId, callRef.current.callId, 'screen_state', {
+      void sendSignal(sharePeer, callRef.current.callId, 'screen_state', {
         sharing: false,
         camera: cameraEnabledRef.current,
       }).catch(() => undefined);
@@ -642,7 +748,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       localVideoRef.current.srcObject = localStreamRef.current;
       void localVideoRef.current.play().catch(() => undefined);
     }
-  }, [peerId, sendSignal]);
+  }, [sendSignal]);
 
   const startScreenShare = useCallback(async () => {
     if (callRef.current.status !== 'connected') {
@@ -747,8 +853,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       displayTrack.onended = () => { void stopScreenShare(); };
       setScreenSharing(true);
-      if (callRef.current.callId && peerId) {
-        void sendSignal(peerId, callRef.current.callId, 'screen_state', { sharing: true }).catch(() => undefined);
+      const sharePeer = callRef.current.peerId || callPeerIdRef.current;
+      if (callRef.current.callId && sharePeer) {
+        void sendSignal(sharePeer, callRef.current.callId, 'screen_state', { sharing: true }).catch(() => undefined);
       }
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = displayStream;
@@ -811,9 +918,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
             screenBadSamplesRef.current = Math.max(0, screenBadSamplesRef.current - 1);
             screenGoodSamplesRef.current = 0;
           }
+          // React on the second consecutive bad sample (the first sample
+          // after a tier change is skewed by the switch itself): under a
+          // loaded PC the encoder reports `cpu` continuously, and waiting
+          // for a third sample meant several seconds of stutter and a
+          // growing sender queue before the resolution came down.
           let nextLevel = screenQualityLevelRef.current;
-          if (screenBadSamplesRef.current >= 3 && nextLevel < SCREEN_SHARE_TIERS.length - 1) nextLevel += 1;
-          else if (screenGoodSamplesRef.current >= 8 && nextLevel > 0) nextLevel -= 1;
+          if (screenBadSamplesRef.current >= 2 && nextLevel < SCREEN_SHARE_TIERS.length - 1) nextLevel += 1;
+          else if (screenGoodSamplesRef.current >= 10 && nextLevel > 0) nextLevel -= 1;
           if (nextLevel !== screenQualityLevelRef.current && !screenAdaptationBusyRef.current) {
             screenAdaptationBusyRef.current = true;
             screenQualityLevelRef.current = nextLevel;
@@ -840,6 +952,13 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           const elapsedSeconds = previous ? (outbound.timestamp - previous.timestamp) / 1000 : 0;
           const bitrateKbps = previous && elapsedSeconds > 0 ? Math.max(0, (bytesSent - previous.bytesSent) * 8 / elapsedSeconds / 1000) : 0;
           screenStatsPreviousRef.current = { timestamp: outbound.timestamp, bytesSent };
+          // Diagnostics are never worth CPU on a loaded machine: skip the
+          // report entirely while the document is hidden, and emit at most
+          // one line per 15 seconds otherwise.
+          if (typeof document !== 'undefined' && document.hidden) return;
+          const now = Date.now();
+          if (now - screenDebugLoggedAtRef.current < 15_000) return;
+          screenDebugLoggedAtRef.current = now;
           const localCandidate = selectedPair ? report.get(selectedPair.localCandidateId) as ScreenCandidateStats | undefined : undefined;
           const remoteCandidate = selectedPair ? report.get(selectedPair.remoteCandidateId) as ScreenCandidateStats | undefined : undefined;
           console.debug('[OpenCord screen-share]', {
@@ -854,7 +973,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
             rttMs: selectedPair?.currentRoundTripTime != null ? Math.round(selectedPair.currentRoundTripTime * 1000) : null,
           });
         }).catch((error) => console.debug('OpenCord screen-share stats unavailable.', error));
-      }, 3000);
+      }, 2000);
     } catch (error) {
       const previous = screenSenderParametersRef.current;
       if (previous) {
@@ -879,7 +998,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       throw error;
     }
-  }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, peerId, sendSignal]);
+  }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, sendSignal]);
 
 
   useEffect(() => {
@@ -910,10 +1029,12 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     mountedRef.current = true;
     let unlisten: (() => void) | undefined;
     void listen<CallSignalEvent>('call-event', ({ payload }) => {
-      if (payload.event !== 'call.signal' || payload.conversationId !== conversationId) return;
-      if (peerId && payload.fromUserId !== peerId) return;
+      if (payload.event !== 'call.signal') return;
       const current = callRef.current;
       if (payload.signalType === 'invite') {
+        // An invitation is only relevant for the chat that is open right now.
+        if (payload.conversationId !== currentConversationIdRef.current) return;
+        if (currentPeerIdRef.current && payload.fromUserId !== currentPeerIdRef.current) return;
         if (current.status !== 'idle') {
           void sendSignal(payload.fromUserId, payload.callId, 'reject', { reason: 'busy' });
           return;
@@ -922,9 +1043,16 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         const media: CallMedia = invitePayload.media === 'video' ? 'video' : 'audio';
         remoteCandidatesRef.current = [];
         reconnectAttemptsRef.current = 0;
-        setCall({ callId: payload.callId, status: 'incoming', error: '', media });
+        callConversationIdRef.current = payload.conversationId;
+        callPeerIdRef.current = payload.fromUserId;
+        setCall({ callId: payload.callId, status: 'incoming', error: '', media, conversationId: payload.conversationId, peerId: payload.fromUserId });
         return;
       }
+      // A signal for the active call is accepted even if the user has opened
+      // another chat in the meantime: the call stays pinned to its own
+      // conversation and peer.
+      if (current.conversationId && payload.conversationId !== current.conversationId) return;
+      if (current.peerId && payload.fromUserId !== current.peerId) return;
       if (!current.callId || payload.callId !== current.callId) return;
       if (payload.signalType === 'screen_state') {
         const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
@@ -948,15 +1076,17 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               const connection = await createPeerConnection(payload.callId);
               const offer = await connection.createOffer();
               await connection.setLocalDescription(offer);
-              await sendSignal(payload.fromUserId, payload.callId, 'offer', { type: offer.type, sdp: offer.sdp });
+              await sendSignal(current.peerId || payload.fromUserId, payload.callId, 'offer', { type: offer.type, sdp: offer.sdp });
               if (connection.connectionState !== 'connected') setStatus('connecting');
               break;
             }
             case 'reject':
             case 'end':
               if (callSoundsEnabledRef.current) playCallTone(payload.signalType === 'reject' ? 'rejected' : 'ended', callSoundsVolumeRef.current);
+              callConversationIdRef.current = '';
+              callPeerIdRef.current = '';
               closeMedia();
-              setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
+              setCall(IDLE_CALL);
               break;
             case 'offer': {
               const connection = pc ?? await createPeerConnection(payload.callId);
@@ -969,7 +1099,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
               await flushRemoteCandidates(connection);
               const answer = await connection.createAnswer();
               await connection.setLocalDescription(answer);
-              await sendSignal(payload.fromUserId, payload.callId, 'answer', { type: answer.type, sdp: answer.sdp });
+              await sendSignal(current.peerId || payload.fromUserId, payload.callId, 'answer', { type: answer.type, sdp: answer.sdp });
               // Connection can become ready while the answer signal is in flight.
               // Do not overwrite the connected state with a stale connecting one.
               if (connection.connectionState !== 'connected') setStatus('connecting');
@@ -1003,16 +1133,19 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       unlisten?.();
       const current = callRef.current;
       if (current.status !== 'idle') {
-        if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+        if (current.callId && current.peerId) void sendSignal(current.peerId, current.callId, 'end').catch(() => undefined);
         closeMedia();
-        // Reset even when the peer/conversation changes without a component
-        // unmount (logout, switching a private conversation, etc.).
-        setCall({ callId: '', status: 'idle', error: '', media: 'audio' });
-        callRef.current = { callId: '', status: 'idle', error: '', media: 'audio' };
+        callConversationIdRef.current = '';
+        callPeerIdRef.current = '';
+        callRef.current = IDLE_CALL;
+        setCall(IDLE_CALL);
       }
       mountedRef.current = false;
     };
-  }, [closeMedia, conversationId, createPeerConnection, flushRemoteCandidates, peerId, sendSignal]);
+    // The listener is registered once per mount. It reads the pinned call and
+    // the latest options through refs, so changing conversation, switching
+    // chats or changing audio settings never tears the active call down.
+  }, [closeMedia, createPeerConnection, flushRemoteCandidates, sendSignal]);
 
   useEffect(() => {
     if (remoteAudioRef.current) {
@@ -1071,7 +1204,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     // negotiated receiver track. Some WebView/WebRTC builds also omit the
     // corresponding `mute` event, so poll the track state as a bounded
     // fallback to remove the stale remote image and its Expand action.
-    const stateTimer = window.setInterval(updateFromTrack, 250);
+    // No video track at all (an audio-only call): nothing to poll, and
+    // polling would only re-render the app four times a second.
+    const stateTimer = tracks.length ? window.setInterval(updateFromTrack, 250) : null;
     tracks.forEach((track) => {
       track.addEventListener('mute', updateFromTrack);
       track.addEventListener('unmute', updateFromTrack);
@@ -1106,7 +1241,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     };
     watchFrames();
     return () => {
-      window.clearInterval(stateTimer);
+      if (stateTimer !== null) window.clearInterval(stateTimer);
       tracks.forEach((track) => {
         track.removeEventListener('mute', updateFromTrack);
         track.removeEventListener('unmute', updateFromTrack);
@@ -1158,12 +1293,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const timer = window.setTimeout(() => {
       const current = callRef.current;
       if (current.status !== 'outgoing') return;
-      if (current.callId && peerId) void sendSignal(peerId, current.callId, 'end').catch(() => undefined);
+      if (current.callId && current.peerId) void sendSignal(current.peerId, current.callId, 'end').catch(() => undefined);
+      callConversationIdRef.current = '';
+      callPeerIdRef.current = '';
       closeMedia();
-      if (mountedRef.current) setCall({ callId: '', status: 'error', error: 'Собеседник не ответил. Вызов отменён.', media: 'audio' });
+      if (mountedRef.current) setCall({ callId: '', status: 'error', error: 'Собеседник не ответил. Вызов отменён.', media: 'audio', conversationId: '', peerId: '' });
     }, 45_000);
     return () => window.clearTimeout(timer);
-  }, [call.status, closeMedia, peerId, sendSignal]);
+  }, [call.status, closeMedia, sendSignal]);
 
   // Live round-trip latency of the selected ICE candidate pair.  The value
   // comes from WebRTC's own STUN connectivity checks, so it is available for
@@ -1197,7 +1334,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
     };
     void sample();
-    const timer = window.setInterval(() => void sample(), 2000);
+    const timer = window.setInterval(() => { if (typeof document === 'undefined' || !document.hidden) void sample(); }, 2500);
     return () => { cancelled = true; window.clearInterval(timer); };
   }, [call.status]);
 

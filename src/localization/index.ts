@@ -161,6 +161,8 @@ const ru = {
   'chat.delivered': 'Доставлено',
   'chat.sent': 'Отправлено',
   'chat.deleted': 'Сообщение удалено',
+  'chat.undecryptable': '🔒 Не удалось расшифровать сообщение',
+  'chat.encryptedReply': '🔒 Зашифрованный ответ',
   'chat.edited': 'изменено',
   'chat.loading': 'Загружаем историю…',
   'chat.empty': 'Сообщений пока нет. Напишите первое — звонок не прервётся.',
@@ -263,6 +265,7 @@ const ru = {
   'call.err.remoteSequence': 'События удалённого ввода пришли не по порядку и были отклонены.',
   'call.err.remoteNotActive': 'Сеанс удалённого управления не активен.',
   'call.err.remoteUnavailable': 'Удалённое управление недоступно в текущем состоянии звонка.',
+  'call.err.switchDuringCall': 'Сначала завершите звонок или смените собеседника после его окончания.',
   'callChat.aria': 'Переписка с {name} во время звонка',
   'callChat.title': 'Переписка · {name}',
   'callChat.callContinues': 'Звонок продолжается',
@@ -658,6 +661,8 @@ const en: Record<MessageKey, string> = {
   'chat.delivered': 'Delivered',
   'chat.sent': 'Sent',
   'chat.deleted': 'Message deleted',
+  'chat.undecryptable': '🔒 Could not decrypt the message',
+  'chat.encryptedReply': '🔒 Encrypted reply',
   'chat.edited': 'edited',
   'chat.loading': 'Loading history…',
   'chat.empty': 'No messages yet. Write the first one — the call will continue.',
@@ -760,6 +765,7 @@ const en: Record<MessageKey, string> = {
   'call.err.remoteSequence': 'Remote input events arrived out of order and were rejected.',
   'call.err.remoteNotActive': 'The remote-control session is not active.',
   'call.err.remoteUnavailable': 'Remote control is not available in the current call state.',
+  'call.err.switchDuringCall': 'Finish the current call before opening another conversation.',
   'callChat.aria': 'Chat with {name} during the call',
   'callChat.title': 'Chat · {name}',
   'callChat.callContinues': 'Call continues',
@@ -1044,6 +1050,38 @@ export function tHtml(key: MessageKey): { __html: string } {
   return { __html: t(key) };
 }
 
+// The Rust backend stores E2EE failure placeholders as Russian product text
+// (they are also persisted in the local plaintext vault and history cache, so
+// they cannot simply be renamed). The UI maps them to localized captions at
+// render time, which keeps the English client free of Russian text while old
+// cached values stay recognized.
+const E2EE_UNDECRYPTABLE_FORMS = ['🔒 Не удалось расшифровать сообщение', '🔐 Не удалось расшифровать сообщение', '__E2EE_UNDECRYPTABLE__'];
+const E2EE_REPLY_FORMS = ['🔒 Зашифрованный ответ', '🔐 Зашифрованный ответ', '__E2EE_ENCRYPTED_REPLY__'];
+
+/** True for any stored/runtime form of the "could not decrypt" placeholder. */
+export function isE2eeUndecryptableText(text: string): boolean {
+  const trimmed = text.trim();
+  return E2EE_UNDECRYPTABLE_FORMS.includes(trimmed);
+}
+
+/** True for any stored/runtime form of the encrypted-reply placeholder. */
+export function isE2eeReplyPlaceholderText(text: string): boolean {
+  const trimmed = text.trim();
+  return E2EE_REPLY_FORMS.includes(trimmed);
+}
+
+/** Caption for an E2EE placeholder string; other text is returned unchanged. */
+export function e2eeDisplayText(text: string): string {
+  if (isE2eeUndecryptableText(text)) return t('chat.undecryptable');
+  if (isE2eeReplyPlaceholderText(text)) return t('chat.encryptedReply');
+  return text;
+}
+
+/** Localized E2EE display text followed by localization of backend errors. */
+export function localizeE2eeText(text: string): string {
+  return e2eeDisplayText(text);
+}
+
 /** Maps common backend/Tauri error strings (which are Russian in Rust) for English UI. */
 const EN_BACKEND_ERRORS: Record<string, string> = {
   'Неверный логин или пароль.': 'Incorrect username or password.',
@@ -1100,6 +1138,86 @@ const EN_BACKEND_ERRORS: Record<string, string> = {
   'Сервер обновлений временно недоступен. Попробуйте позже.': 'The update server is temporarily unavailable. Please try again later.',
   'Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord. Попросите его войти в новую версию клиента и повторите отправку.': 'Your contact has not registered an E2EE device in the updated OpenCord yet. Ask them to sign in with the new client version and try again.',
   'У собеседника ещё нет активного E2EE-устройства с ключами. Код безопасности станет доступен после его входа в обновлённый клиент.': 'Your contact has no active E2EE device with keys yet. The safety number will become available after they sign in with the updated client.',
+  'Не удалось расшифровать вложение: проверьте целостность файла.': 'Could not decrypt the attachment: the file may be corrupted.',
+  'Некорректный зашифрованный файл.': 'The encrypted file is invalid.',
+  'Не удалось создать ключ вложения.': 'Could not create the attachment key.',
+  'Не удалось сохранить E2EE-метаданные вложения.': 'Could not save the attachment E2EE metadata.',
+  'Не удалось создать nonce вложения.': 'Could not create the attachment nonce.',
+  'Не удалось определить имя файла.': 'Could not determine the file name.',
+  'Файл слишком большой для E2EE-вложения (лимит 100 MiB).': 'The file is too large for an E2EE attachment (100 MiB limit).',
+  'Файл превышает ограничение OpenCord в 100 MiB.': 'The file exceeds the OpenCord limit of 100 MiB.',
+  'Не удалось расшифровать пакет истории для этого устройства.': 'Could not decrypt the history package for this device.',
+  'Не удалось загрузить зашифрованный пакет истории.': 'Could not load the encrypted history package.',
+  'Не удалось получить зашифрованный пакет истории.': 'Could not fetch the encrypted history package.',
+  'Не удалось подготовить пакет истории.': 'Could not prepare the history package.',
+  'Пакет истории повреждён или подменён.': 'The history package is corrupted or was tampered with.',
+  'Пакет истории повреждён.': 'The history package is corrupted.',
+  'Подпись пакета истории повреждена.': 'The history package signature is damaged.',
+  'Формат пакета истории не поддерживается.': 'The history package format is not supported.',
+  'Версия пакета истории не поддерживается.': 'The history package version is not supported.',
+  'Ключ безопасности собеседника изменился. Отправка остановлена; проверьте safety number.': 'The contact’s safety key changed. Sending was stopped; verify the safety number.',
+  'Подпись prekey bundle собеседника недействительна.': 'The contact’s prekey bundle signature is invalid.',
+  'Не удалось получить ключи собеседника для E2EE.': 'Could not fetch the contact’s E2EE keys.',
+  'Не удалось получить список устройств собеседника для E2EE.': 'Could not fetch the contact’s E2EE device list.',
+  'Не удалось получить ключи идентичности собеседника.': 'Could not fetch the contact’s identity keys.',
+  'Не удалось получить prekey bundle собеседника.': 'Could not fetch the contact’s prekey bundle.',
+  'Сервер вернул некорректный prekey bundle.': 'The server returned an invalid prekey bundle.',
+  'Некорректный base64 в prekey bundle.': 'Invalid base64 in the prekey bundle.',
+  'Некорректный ключ E2EE.': 'The E2EE key is invalid.',
+  'Некорректная длина ключа E2EE.': 'The E2EE key length is invalid.',
+  'Некорректный E2EE-конверт.': 'The E2EE envelope is invalid.',
+  'Не удалось создать ключ содержимого E2EE.': 'Could not create the E2EE content key.',
+  'Не удалось создать E2EE-nonce.': 'Could not create the E2EE nonce.',
+  'Не найдено ни одного устройства для E2EE.': 'No device was found for E2EE.',
+  'Слишком много устройств в переписке для одного E2EE-сообщения. Сократите текст.': 'Too many devices in this chat for one E2EE message. Shorten the text.',
+  'Для E2EE-сообщения максимум 6500 символов (конверт не должен превышать лимит сервера 10000).': 'An E2EE message is limited to 6500 characters (the envelope must stay within the server limit of 10000).',
+  'Собеседник ещё не зарегистрировал E2EE-устройство в обновлённом OpenCord.': 'Your contact has not registered an E2EE device in the updated OpenCord yet.',
+  'Не удалось определить уникальный ID текущего E2EE-устройства.': 'Could not determine the unique ID of the current E2EE device.',
+  'Не удалось определить переписку для E2EE-редактирования.': 'Could not resolve the conversation for E2EE editing.',
+  'Сервер вернул некорректный ответ после E2EE-вложения.': 'The server returned an invalid response after the E2EE attachment.',
+  'Сервер вернул некорректный список устройств для E2EE.': 'The server returned an invalid E2EE device list.',
+  'Некорректный ключ безопасности.': 'The safety key is invalid.',
+  'Ключ устройства повреждён.': 'The device key is corrupted.',
+  'Ключ устройства непригоден.': 'The device key is not usable.',
+  'Подпись исходного устройства недействительна.': 'The source device signature is invalid.',
+  'Не удалось получить свой профиль для safety number.': 'Could not load your profile for the safety number.',
+  'Не удалось создать эфемерный ключ X3DH.': 'Could not create the X3DH ephemeral key.',
+  'Не удалось создать X25519 identity key.': 'Could not create the X25519 identity key.',
+  'Не удалось создать prekey.': 'Could not create a prekey.',
+  'Не удалось создать one-time prekey.': 'Could not create a one-time prekey.',
+  'Не удалось создать новый signed prekey.': 'Could not create a new signed prekey.',
+  'Не удалось создать ключ устройства.': 'Could not create the device key.',
+  'Не удалось опубликовать prekeys.': 'Could not publish prekeys.',
+  'Не удалось создать ключ переноса.': 'Could not create the transfer key.',
+  'Не удалось создать nonce переноса.': 'Could not create the transfer nonce.',
+  'Не удалось прочитать выбранный файл.': 'Could not read the selected file.',
+  'Не удалось получить содержимое файла.': 'Could not get the file contents.',
+  'Не удалось получить список вложений.': 'Could not load the attachment list.',
+  'Сервер вернул некорректный список вложений.': 'The server returned an invalid attachment list.',
+  'Пустые файлы нельзя отправлять.': 'Empty files cannot be sent.',
+  'Не удалось прочитать файл для предпросмотра.': 'Could not read the file for preview.',
+  'Предпросмотр доступен только для изображений и видео.': 'Preview is available only for images and video.',
+  'Не удалось сохранить файл в выбранное место.': 'Could not save the file to the selected location.',
+  'Сообщение должно содержать от 1 до 10 000 символов.': 'A message must contain between 1 and 10,000 characters.',
+  'Слишком много сообщений в одном пакете отметок.': 'Too many messages in one receipts batch.',
+  'One-time prekey не найден.': 'The one-time prekey was not found.',
+  'Signed prekey не найден.': 'The signed prekey was not found.',
+  'Поддерживаются только изображения PNG, JPEG, WebP, GIF и BMP.': 'Only PNG, JPEG, WebP, GIF and BMP images are supported.',
+  'Содержимое файла не соответствует заявленному формату изображения.': 'The file content does not match the declared image format.',
+  'Изображение из буфера обмена пустое.': 'The clipboard image is empty.',
+  'Изображение превышает лимит 25 МиБ.': 'The image exceeds the 25 MiB limit.',
+  'Изображение из буфера обмена повреждено и не может быть декодировано.': 'The clipboard image is corrupted and cannot be decoded.',
+  'Не удалось подключиться к серверу сообщений.': 'Could not connect to the message server.',
+  'Не удалось отправить сигнал звонка. Проверьте соединение.': 'Could not send the call signal. Check your connection.',
+  'Некорректная подпись remote-сигнала.': 'The remote-control signal signature is invalid.',
+  'Не удалось загрузить журнал удалённого управления.': 'Could not load the remote-control audit log.',
+  'Не удалось загрузить профиль собеседника.': 'Could not load the contact’s profile.',
+  'Не удалось обновить активный диалог.': 'Could not refresh the active conversation.',
+  'Не удалось удалить реакцию. Проверьте соединение.': 'Could not remove the reaction. Check your connection.',
+  'Не удалось сохранить настройку push-уведомлений.': 'Could not save the push notification setting.',
+  'Не удалось зарегистрировать push-токен.': 'Could not register the push token.',
+  'Не удалось удалить push-токен.': 'Could not remove the push token.',
+  'Некорректный FCM-токен.': 'The FCM token is invalid.',
 };
 
 export function localizeError(raw: string): string {

@@ -39,8 +39,15 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     if input.signal_type == "sticker" && !state.sticker_limiter.try_acquire(&sender_id.to_string()) {
         return Err(AppError::TooManyRequests);
     }
-    if input.signal_type == "remote_input" && !state.remote_input_limiter.try_acquire(&sender_id.to_string()) {
-        return Err(AppError::TooManyRequests);
+    if input.signal_type == "remote_input" {
+        // One bucket per authenticated sender: keying by a client-supplied
+        // call_id let a caller rotate the id to get a fresh budget every time
+        // and grow the limiter map without bound. The budget is sized for a
+        // paced input stream (the client sends at most one signal per 16 ms
+        // and backs off on 429), so a long session does not run dry.
+        if !state.remote_input_limiter.try_acquire(&sender_id.to_string()) {
+            return Err(AppError::TooManyRequests);
+        }
     }
 
     let valid: bool = sqlx::query_scalar(
