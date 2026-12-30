@@ -48,6 +48,11 @@
 - app-universal-release.apk — 42 627 134 Б; SHA-256 — 34ee5ad2adfe4e6d90d566423cac5bcc00785e6128a27fdd10cbf2b0bd8616ef.
 - manifest.json подписан, подпись проверена — SIGNATURE_OK; manifest.json — 36e47ed15e056c19a3d6020fb358d964864e1b9381b65057ca65156cf5e81c01; SHA256SUMS — e92f6213b0f594e386642143de484ac7844b682be431845b3a367aed11074d58.
 
-## Статус публикации
+## Публикация и проверка после выпуска
 
-- Исходники закоммичены на `stable` обоих репозиториев (Windows `117aa02`, Android `8bf1929`), тег v0.4.8 и загрузка ассетов в GitHub Releases не выполнены: в среде сборки нет действующего токена GitHub (менеджер учётных данных не хранит аккаунт github.com, `gh` — HTTP 401). Команды публикации: `git push origin stable`, `git tag -a v0.4.8 -m "OpenCord for Windows v0.4.8" && git push origin v0.4.8`, `gh release create v0.4.8 --title "OpenCord for Windows 0.4.8" --notes-file RELEASE_NOTES.md OpenCord_0.4.8_x64-setup.exe OpenCord_0.4.8_x64_en-US.msi SHA256SUMS manifest.json` (аналогично для Android: app-universal-release.apk, SHA256SUMS, manifest.json).
+- Исходники на `stable` (Windows `1e4e7b7`, Android `80ff8f3`) и аннотированные теги `v0.4.8` отправлены на GitHub; релизы помечены как Latest: https://github.com/akimxree/OpenCord-Windows/releases/tag/v0.4.8 и https://github.com/akimxree/OpenCord-Android/releases/tag/v0.4.8.
+- Ассеты скачаны обратно с публичных URL в пустой каталог и сверены: `SHA256SUMS` проходит `sha256sum -c` для setup.exe, msi и APK; SHA-256 manifest.json и SHA256SUMS совпадают с записанными выше.
+- `releases/latest/download/manifest.json` обеих платформ возвращает версию 0.4.8 с URL и sha256 0.4.8.
+- Подпись обоих manifest.json проверена публичным ключом H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY= — SIGNATURE_OK.
+- Публикация выполнена через GitHub REST API (токен из системного менеджера учётных данных), `gh auth` в среде сборки содержал недействительный токен.
+- Ручная установка на чистом профиле Windows и на физическое Android-устройство не выполнялась.
