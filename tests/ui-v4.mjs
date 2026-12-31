@@ -180,8 +180,8 @@ async function run() {
       await page.locator('.rail-item[aria-label="Notifications"]').click();
       await page.waitForSelector('.notifications-view');
       assert.ok(await page.locator('.notifications-view').isVisible());
-      assert.equal(await page.locator('.notif-item').count(), 3);
-      assert.equal(await page.locator('.notif-item--unread').count(), 3, 'opening the feed does not silently drop unread marks');
+      assert.equal(await page.locator('.notif-item').count(), 4, 'three incoming messages and the existing friend request');
+      assert.equal(await page.locator('.notif-item--unread').count(), 4, 'opening the feed does not silently drop unread marks');
       assert.equal(await page.locator('.notif-row .notif-switch').count(), 3);
       assert.equal(await page.locator('.notif-categories [role=switch]').count(), 4);
       await page.screenshot({ path: path.join(SHOTS, 'pc-1440-notifications.png') });
@@ -355,7 +355,7 @@ async function run() {
       await page.waitForSelector('.notifications-view');
       assert.equal(await page.locator('.oc-workspace').getAttribute('data-android-screen'), 'notifications');
       assert.ok(await page.locator('.notifications-view').isVisible());
-      assert.equal(await page.locator('.notif-item').count(), 3);
+      assert.equal(await page.locator('.notif-item').count(), 4, 'three incoming messages and the existing friend request');
       const layoutColumns = await page.locator('.notifications-layout').evaluate((el) => getComputedStyle(el).gridTemplateColumns);
       assert.ok(layoutColumns.split(' ').length === 1, `Android notifications stack in one column (${layoutColumns})`);
       await page.screenshot({ path: path.join(SHOTS, 'android-390-notifications.png') });
