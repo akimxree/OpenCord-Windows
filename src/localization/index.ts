@@ -6,6 +6,10 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'gallery.title':'Вложения чата',
+  'gallery.browse':'Просмотреть все',
+  'chat.pinUnavailable':'Закреплённое сообщение недоступно',
+  'chat.pinLoading':'Загрузка закреплённого сообщения…',
   'chat.clearRecoveryHint': 'После очистки непрочитанная цепочка ключей может мешать расшифровке новых сообщений. Сверьте код безопасности с собеседником. Если проблема останется, сбросьте E2EE-сессию вручную. Сброс может сделать другие старые сообщения нечитаемыми.',
   'chat.clearCachePending': 'Сервер подтвердил очистку. Локальный кэш будет повторно очищен при синхронизации.',
   'chat.clearChoose': 'Выберите, у кого очистить историю переписки с {name}.',
@@ -323,6 +327,8 @@ const ru = {
   'callChat.close': 'Закрыть переписку',
   'callChat.closeTitle': 'Закрыть переписку (звонок продолжится)',
   'settings.title': 'Аудио и видео',
+  'settings.liveCallHint': 'Настройки применяются к текущему звонку, не прерывая его.',
+  'settings.cameraCallHint': 'Проверка камеры недоступна во время звонка. Выбор камеры применяется к звонку.',
   'settings.subtitle': 'Настрой устройства перед звонком.',
   'settings.close': 'Закрыть',
   'settings.audioInput': 'Ввод звука',
@@ -557,6 +563,10 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'gallery.title':'Chat attachments',
+  'gallery.browse':'Browse all',
+  'chat.pinUnavailable':'Pinned message unavailable',
+  'chat.pinLoading':'Loading pinned message…',
   'chat.clearRecoveryHint': 'After clearing history, an unread key-chain gap may prevent new messages from decrypting. Compare the safety code with the other participant. If needed, reset the E2EE session manually; this may render other old messages unreadable.',
   'chat.clearCachePending': 'History was cleared on the server. Local cache cleanup will retry on synchronization.',
   'chat.clearChoose': 'Choose whose conversation history with {name} to clear.',
@@ -874,6 +884,8 @@ const en: Record<MessageKey, string> = {
   'callChat.close': 'Close chat',
   'callChat.closeTitle': 'Close chat (the call will continue)',
   'settings.title': 'Audio & video',
+  'settings.liveCallHint': 'Settings apply to the current call without disconnecting.',
+  'settings.cameraCallHint': 'Camera testing is unavailable during a call. Camera selection applies to the call.',
   'settings.subtitle': 'Set up your devices before the call.',
   'settings.close': 'Close',
   'settings.audioInput': 'Audio input',

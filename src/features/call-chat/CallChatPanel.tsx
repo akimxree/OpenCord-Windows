@@ -1,3 +1,4 @@
+import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
@@ -99,8 +100,8 @@ export function CallChatPanel({
                     {preview && isImage
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
-                        ? <video className="attachment-video-preview" src={preview} controls preload="metadata" />
-                        : preview && isAudio ? <audio className="attachment-audio-preview" src={preview} controls preload="metadata"/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                        ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename}/>
+                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;

@@ -1349,6 +1349,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [call.status]);
 
   return {
+    activeMicTrack:localStreamRef.current?.getAudioTracks()[0]??null,
     call, busyInvite, dismissBusyInvite: () => setBusyInvite(null), muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,

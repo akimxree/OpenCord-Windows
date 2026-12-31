@@ -1,5 +1,22 @@
 # Changelog / История изменений
 
+## [0.5.2] - candidate
+
+### Русский
+- Настройки активного звонка открываются в полноразмерном оформленном окне; переписка больше не перекрывает панель управления.
+- Закреплённые сообщения находятся над историей, включая ранее не загруженные; доступно снятие закрепления.
+- Галерея всех вложений переписки с постраничной загрузкой, фильтрами, предпросмотром и скачиванием. Недоступные зашифрованные вложения отображаются безопасно.
+- Собственные элементы воспроизведения голосовых и видеосообщений; запись видео до 720p/30 кадров/с при поддержке устройства.
+- Проверка и исправление адаптивной геометрии, элементов управления, формы входа и оформления при минимальном размере окна.
+
+### English
+- Open live call settings without disconnecting the call; compact call chat no longer obscures the dock.
+- Keep pins above the scrolling timeline, including older pinned-message previews and explicit unpin actions.
+- Paginated chat attachment gallery with media/files filters, on-demand preview and download; missing encryption keys show a safe unavailable state.
+- Application-owned audio/video playback controls and increased video capture target up to 720p/30 fps when supported.
+- Desktop-wide visual fixes at compact and expanded sizes, including authentication scroll, focus, buttons and picker styling.
+
+
 ## [0.5.1] - candidate
 
 ### Русский

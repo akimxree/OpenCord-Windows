@@ -246,8 +246,9 @@ try {
     (await b.locator('.sticker-palette, .sticker-overlay').count()) === 0);
   await b.locator('.call-control--options').click();
   check('sticker option is removed from call settings',
-    (await b.locator('.call-options-popover').getByText('Принимать стикеры', { exact: false }).count()) === 0);
-  await b.locator('.call-control--options').click();
+    (await b.locator('.oc-dialog--av').getByText('Принимать стикеры', { exact: false }).count()) === 0);
+  await b.locator('.oc-dialog--av .oc-dialog__close').click();
+  check('live call remains active after closing audio/video settings',await b.locator('.video-call-panel').isVisible());
 
   await a.locator('.call-control[title="Демонстрация экрана"]').click();
   await b.locator('.video-call-expand').waitFor({ timeout: 25000 });
