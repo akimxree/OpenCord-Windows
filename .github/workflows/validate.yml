@@ -92,7 +92,7 @@ jobs:
         run: |
           $env:OPENCORD_API_BASE = 'http://127.0.0.1:9'
           $exe = (Resolve-Path src-tauri/target/release/opencord.exe).Path
-          $process = Start-Process -FilePath $exe -WindowStyle Hidden -PassThru
+          $process = Start-Process -FilePath $exe -WindowStyle Normal -PassThru
           try {
             $initialized = $false
             for ($attempt=0; $attempt -lt 30; $attempt++) {

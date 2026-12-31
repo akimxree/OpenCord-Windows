@@ -1,5 +1,21 @@
 # Changelog / История изменений
 
+## [0.5.1] - candidate
+
+### Русский
+- Добавлено контекстное меню чата: удаление у себя или у обоих после явного подтверждения. Удалённый чат скрывается до нового сообщения; список друзей не меняется.
+- Исправлено переключение чатов: запоздалый ответ больше не возвращает предыдущую переписку.
+- Закреплённые сообщения отображаются над прокручиваемой историей; устаревшие ответы не отменяют закрепление.
+- Компактная панель ввода в звонке; закрытие боковой переписки возвращает к участнику звонка, не прерывая звонок.
+- Обновлены кнопки QR в стиле OpenCord; сканирование действительного QR отправляет заявку точному аккаунту, без автоматического принятия другой стороной.
+
+### English
+- Conversation context menu supports confirmed personal or mutual deletion. Removed chats stay hidden until new activity; friendships are preserved.
+- Delayed conversation and preference responses no longer overwrite the latest selected chat or successful pin.
+- Pinned messages stay above scrolling history; compact call-chat composer and reliable return to the call peer.
+- QR buttons use existing OpenCord styling and valid OpenCord profile scans initiate a friend request for the exact account (no automatic peer acceptance).
+
+
 ## [0.4.8] - 2026-12-30
 
 ### Русский

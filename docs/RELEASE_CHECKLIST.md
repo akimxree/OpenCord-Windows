@@ -1,3 +1,22 @@
+# OpenCord Windows 0.5.1 release candidate checklist
+
+- [x] Client package, lock, Tauri and Cargo version metadata all agree on 0.5.1.
+- [x] TypeScript typecheck and Vite production build.
+- [x] Previous 0.5.0 browser smoke and clear-both suite: 16 scenarios passed.
+- [x] 0.5.1 focused browser regressions: 7 scenarios passed.
+- [x] Two-peer Chromium WebRTC call/share suite: 39 assertions passed, including narrow conversation composer and call-peer return.
+- [ ] Independent authenticated backend PostgreSQL/WebSocket regression results and production deployment review.
+- [ ] Windows Actions native Rust tests, release build, isolated native app launch, installer version/architecture and checksum artifact verification.
+- [ ] Clean physical Windows profile installation/uninstall and calls; actual installed user profile was not altered.
+- [ ] Original Ed25519 key signs the final exact EXE hash and release manifest; validate signature with pinned public key.
+- [ ] Publish approved GitHub assets and verify downloaded public bytes. Authenticode unsigned, as before.
+
+See [VALIDATION_0.5.1.md](VALIDATION_0.5.1.md) for what the browser tests exercise. This checklist is a candidate status, not a publication record.
+
+---
+
+## Historical 0.4.8 record
+
 # OpenCord release checklist — 0.4.8 (переключение вкладок во время звонка, аудиообработка, удалённое управление, E2EE-синхронизация и оптимизация демонстрации)
 
 Дата: 2026-12-30. Версия 0.4.8 (поднята с 0.4.7). Установленные клиенты 0.4.7 получат обновление по manifest.json соответствующей платформы.
