@@ -154,6 +154,7 @@ public/                  Static icons and web assets
 | [Architecture](docs/ARCHITECTURE.md) | Components, data flow, storage, E2EE and deployment topology |
 | [Security model](docs/SECURITY_MODEL.md) | Threat model, key handling, metadata exposure and limitations |
 | [Development guide](docs/DEVELOPMENT.md) | Tooling, project layout, coding workflow, tests and debugging |
+| [Midnight design system](docs/DESIGN_SYSTEM.md) | Shared palette, interaction, accessibility, assets and visual validation |
 | [Self-hosting](docs/SELF_HOST.md) | One-command deployment, secrets, invites, HTTPS, TURN, FCM and backups |
 | [Release engineering](docs/RELEASING.md) | Versioning, signing, update manifests, GitHub releases and verification |
 | [FAQ](docs/FAQ.md) | Common product, privacy and operational questions |
