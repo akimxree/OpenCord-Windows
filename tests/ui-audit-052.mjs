@@ -98,7 +98,34 @@ async function shot(page,label){
 }
 async function close(page){await page.locator('.oc-dialog__close').last().click();}
 try{
- for(const [w,h,locale] of [[960,640,'ru'],[1284,755,'en'],[1920,1080,'en']].filter(v=>!process.env.OPENCORD_AUDIT_WIDTH||v[0]===Number(process.env.OPENCORD_AUDIT_WIDTH))){
+
+ // Regression checks for reported Windows 0.5.2 layouts, including exact viewport sizes.
+ const layoutErrors=[];
+ for(const [w,h,locale] of [[960,640,'ru'],[1085,775,'ru'],[1466,815,'ru'],[1920,1080,'en']]){
+  const context=await browser.newContext({viewport:{width:w,height:h},permissions:['microphone','camera'],reducedMotion:'reduce'});
+  const page=await context.newPage();await page.addInitScript(mockTauri);await page.addInitScript(locale=>{localStorage.setItem('opencord.locale',locale);localStorage.setItem('opencord.notifyPromptDismissed','1');localStorage.setItem('opencord.call.chatWidth','416');},locale);
+  await page.goto(URL+'?platform=desktop');await page.locator('.stream-message').first().waitFor();
+  await page.locator('.rail-item').filter({has:page.locator('svg.lucide-users')}).click();await page.locator('.friends-view').waitFor();
+  const search=await page.locator('.friends-search-panel').boundingBox(),qr=await page.locator('.friends-qr-actions').boundingBox(),first=await page.locator('.friends-qr-actions button').first().boundingBox(),last=await page.locator('.friends-qr-actions button').last().boundingBox();
+  const qrOK=Math.abs(search.x-qr.x)<=2&&Math.abs(qr.x-first.x)<=2&&Math.abs(first.width-last.width)<=2&&Math.abs(first.height-last.height)<=2&&Math.abs(first.y-last.y)<=2&&last.x+last.width<=search.x+search.width+2;
+  console.log('QR layout', w, JSON.stringify({search,qr,first,last,ok:qrOK}));if(!qrOK)layoutErrors.push('QR symmetry and alignment at '+w);
+  await shot(page,w+'-regression-qr');await page.locator('.friends-qr-actions button').first().click();await page.locator('.friend-qr').waitFor();await close(page);await page.locator('.friends-qr-actions button').last().click();await page.getByRole('dialog').waitFor();await close(page);
+  await page.locator('.friends-view .feature-close').click();await page.locator('.stage-actions .stage-action').first().click();await page.locator('.video-call-panel').waitFor();await page.locator('.call-control--chat').click();await page.locator('.call-chat-panel').waitFor();
+  const resize=page.locator('.call-chat-resizer');
+  for(const size of ['default','Home','End']){
+   if(size!=='default'){await resize.focus();await resize.press(size);}
+   await page.waitForTimeout(100);
+   const p=await page.locator('.call-chat-panel').boundingBox(),z=await page.locator('.call-chat-panel .composer-zone').boundingBox(),s=await page.locator('.call-chat-panel .composer-shell').boundingBox(),t=await page.locator('.call-chat-panel textarea').boundingBox(),send=await page.locator('.call-chat-panel .composer-send').boundingBox(),tools=await page.locator('.call-chat-panel .composer-tools').boundingBox();
+   const ok=Math.abs(z.width-p.width)<=4&&Math.abs(z.x-p.x)<=2&&s.width>=p.width-26&&t.width>=Math.min(105,p.width-65)&&t.x>=s.x-1&&send.x+send.width<=s.x+s.width+1&&t.x+t.width<=send.x+1&&tools.x>=s.x-1&&tools.x+tools.width<=s.x+s.width+1&&s.y+s.height<=p.y+p.height+1&&(p.width>=392?(Math.abs(t.y-send.y)<=2&&tools.x+tools.width<=t.x+1&&s.height<=58):(tools.y+tools.height<=t.y+1&&s.height<=92));
+   console.log('Call composer layout',w,size,JSON.stringify({p,z,s,t,send,tools,ok}));if(!ok)layoutErrors.push('call composer at '+w+' '+size);
+   await page.locator('.call-chat-panel textarea').fill('Regression message');assert(await page.locator('.call-chat-panel .composer-send').isEnabled());await page.locator('.call-chat-panel textarea').fill('');
+   await shot(page,w+'-regression-call-'+size);
+  }
+  await context.close();
+ }
+ assert.deepEqual(layoutErrors,[],'Reported layout regressions');
+
+ for(const [w,h,locale] of (process.env.OPENCORD_LAYOUT_ONLY ? [] : [[960,640,'ru'],[1284,755,'en'],[1920,1080,'en']]).filter(v=>!process.env.OPENCORD_AUDIT_WIDTH||v[0]===Number(process.env.OPENCORD_AUDIT_WIDTH))){
   const context=await browser.newContext({viewport:{width:w,height:h},permissions:['microphone','camera'],reducedMotion:'reduce'});
   const page=await context.newPage();await page.addInitScript(mockTauri);await page.addInitScript(()=>{const get=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);const Recorder=window.MediaRecorder;window.mediaAudit={requests:[],streams:[],recorder:[]};navigator.mediaDevices.getUserMedia=async constraints=>{window.mediaAudit.requests.push(constraints);const stream=await get(constraints);window.mediaAudit.streams.push(stream);return stream;};window.MediaRecorder=class extends Recorder{constructor(stream,options){super(stream,options);window.mediaAudit.recorder.push(options);}};});await page.addInitScript(locale=>{localStorage.setItem('opencord.locale',locale);localStorage.setItem('opencord.notifyPromptDismissed','1');},locale);
   const label=w+'-'+locale;

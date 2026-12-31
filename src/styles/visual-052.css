@@ -87,3 +87,50 @@ input[type=range]:disabled{opacity:.45;cursor:not-allowed;}
 input[type=range]::-moz-range-track{height:4px;border:1px solid #444651;border-radius:999px;background:#282c35;}
 input[type=range]::-moz-range-thumb{width:13px;height:13px;border:1px solid #ffb18e;border-radius:50%;background:#ff8956;}
 input[type=range]:focus-visible::-moz-range-thumb{outline:2px solid #ffc19e;outline-offset:3px;}
+
+/* Desktop in-call composer: the old width:auto + align-self:center shrink-wrapped
+   the input to 267px regardless of the resizable panel's available width. */
+.oc-runtime--desktop .call-chat-panel {container: oc-call-chat / inline-size;}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel > .composer-zone {
+  width:100%;max-width:100%;min-width:0;align-self:stretch;flex:none;
+  margin:0 !important;padding:8px 10px 10px !important;box-sizing:border-box;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-shell {
+  display:grid;grid-template-columns:minmax(0,1fr) 36px;grid-template-areas:"tools tools" "input send";
+  align-items:center;width:100%;max-width:100% !important;min-width:0;
+  min-height:0 !important;gap:4px !important;padding:5px 6px !important;border-radius:16px !important;
+  box-sizing:border-box;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-tools {
+  grid-area:tools;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:2px;min-width:0;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-tool {
+  width:32px !important;height:32px !important;flex:none;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-shell textarea {
+  grid-area:input;display:block;width:100%;min-width:0;min-height:36px !important;
+  padding:7px 4px !important;resize:none;font-size:13px !important;line-height:20px;box-sizing:border-box;
+}
+.oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-send {
+  grid-area:send;width:36px !important;min-width:36px !important;height:36px !important;
+}
+@container oc-call-chat (min-width:390px) {
+  .oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-shell {
+    grid-template-columns:auto minmax(0,1fr) 36px;grid-template-areas:"tools input send";
+  }
+  .oc-workspace.oc-runtime--desktop .conversation-stage .call-chat-panel .composer-tools {flex-wrap:nowrap;}
+}
+
+/* QR actions share the search panel's inline inset and equal button measures. */
+.oc-runtime--desktop .friends-view .friends-qr-actions {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-self:stretch;
+  width:auto;max-width:400px;margin:8px 24px 0;gap:8px;min-width:0;flex:none;
+}
+.oc-runtime--desktop .friends-view .friends-qr-actions .friend-action {
+  justify-content:center;min-width:0;height:40px;padding:8px 10px;box-sizing:border-box;
+  font-size:12px;line-height:1.2;white-space:normal;text-align:center;
+}
+.oc-runtime--desktop .friends-view .friends-qr-actions .friend-action svg {flex:none;}
+@media (max-width:720px) {
+  .oc-runtime--desktop .friends-view .friends-qr-actions {margin-inline:14px;}
+}
