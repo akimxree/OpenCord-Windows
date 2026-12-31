@@ -1,0 +1,62 @@
+name: Build migration-compatible OpenCord 0.5.0 rollback image
+on:
+  push:
+    branches: ['stem/opencord-0.5.1-rollback']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build production Docker image from exact source
+        run: |
+          set -euxo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t opencord-backend:stem-0.5.0-compatible-051 .
+          docker image inspect opencord-backend:stem-0.5.0-compatible-051 --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+      - name: Test production image against disposable PostgreSQL 17
+        run: |
+          set -euo pipefail
+          docker network create oc051qa
+          docker run -d --name oc051pg --network oc051qa -p 127.0.0.1:55439:5432 -e POSTGRES_DB=opencord_qa -e POSTGRES_USER=opencord_qa -e POSTGRES_PASSWORD=local_test_only postgres:17-alpine
+          for i in $(seq 1 60); do
+            if docker exec oc051pg pg_isready -U opencord_qa -d opencord_qa; then break; fi
+            sleep 1
+          done
+          docker run -d --name oc051api --network oc051qa -p 127.0.0.1:55430:3000 -e DATABASE_URL=postgres://opencord_qa:local_test_only@oc051pg:5432/opencord_qa -e OPENCORD_REGISTRATION_MODE=open opencord-backend:stem-0.5.0-compatible-051
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:55430/health/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:55430/health/ready
+          python3 -m pip install websockets
+          if ! command -v psql >/dev/null; then sudo apt-get update && sudo apt-get install -y postgresql-client; fi
+          python3 server/tests/qa_preferences.py
+          curl -fsS http://127.0.0.1:55430/ | grep -q '0.5.0'
+          docker exec oc051pg psql -U opencord_qa -d opencord_qa -Atc "SELECT count(*) FROM information_schema.columns WHERE table_name='conversation_members' AND column_name='hidden_at'" | grep -qx 1
+      - name: Clean disposable services
+        if: always()
+        run: |
+          docker rm -f oc051api oc051pg || true
+          docker network rm oc051qa || true
+      - name: Save tested image and content digest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oc-server-image"
+          cd "$RUNNER_TEMP/oc-server-image"
+          docker save opencord-backend:stem-0.5.0-compatible-051 | gzip -1 > opencord-server-0.5.0-rollback.tar.gz
+          sha256sum opencord-server-0.5.0-rollback.tar.gz > SHA256SUMS
+          docker image inspect opencord-backend:stem-0.5.0-compatible-051 --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' > IMAGE_ID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCord-server-0.5.0-rollback-${{ github.sha }}
+          path: ${{ runner.temp }}/oc-server-image/
+          if-no-files-found: error
+          retention-days: 7
