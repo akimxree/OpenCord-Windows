@@ -2,6 +2,9 @@
 import {chromium} from 'playwright-core';
 import assert from 'node:assert/strict';
 import QRCode from 'qrcode';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 const URL=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';
 const executablePath=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const now=Date.now(), iso=age=>new Date(now-age*60000).toISOString();
@@ -42,7 +45,8 @@ function mock(data){
       }
     }};
 }
-const browser=await chromium.launch({executablePath,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
+const fakeDir=fs.mkdtempSync(path.join(os.tmpdir(),'opencord-recording-050-'));const cameraFile=path.join(fakeDir,'camera-720p30.y4m');const fd=fs.openSync(cameraFile,'w');try{fs.writeSync(fd,'YUV4MPEG2 W1280 H720 F30:1 Ip A1:1 C420jpeg\n');const frame=Buffer.alloc(1280*720*3/2,128);for(let n=0;n<10;n++){for(let y=0;y<720;y++)for(let x=0;x<1280;x++)frame[y*1280+x]=36+(((x+n*7)^(y*5))%180);fs.writeSync(fd,'FRAME\n');fs.writeSync(fd,frame);}}finally{fs.closeSync(fd);}
+const browser=await chromium.launch({executablePath,headless:true,args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream','--use-file-for-fake-video-capture='+cameraFile]});
 try {
   const page=await browser.newPage({viewport:{width:1280,height:860},permissions:['microphone','camera']});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
@@ -72,10 +76,12 @@ try {
   await page.getByRole('dialog').getByRole('button',{name:'Записать'}).click();
   await page.getByRole('dialog').getByRole('button',{name:'Остановить'}).waitFor();await page.waitForTimeout(1000);
   await page.getByRole('dialog').getByRole('button',{name:'Остановить'}).click();
-  await page.getByRole('dialog').locator('audio').waitFor();
+  await page.getByRole('dialog').locator('.oc-media-player--audio').waitFor();
+  assert.equal(await page.getByRole('dialog').locator('audio[controls]').count(),0);
   assert.equal(await page.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='attachments_upload_recorded').length),0);
   await page.getByRole('dialog').getByRole('button',{name:'Отправить'}).click();
-  await page.locator('audio.attachment-audio-preview').waitFor();
+  await page.locator('.oc-media-player.attachment-audio-preview').waitFor();
+  assert.equal(await page.locator('.attachment-audio-preview audio[controls]').count(),0);
   assert.ok(await page.evaluate(()=>window.__testCalls.some(x=>x.cmd==='attachments_upload_recorded'&&x.args.mimeType==='audio/webm'&&x.args.dataBase64.length>100)));
   console.log('PASS voice record-preview-explicit-send');
   await page.getByRole('button',{name:'Видеосообщение',exact:true}).click();
@@ -84,7 +90,8 @@ try {
   await page.waitForFunction(()=>{const v=document.querySelector('[role=dialog] video');return v?.videoWidth>0&&v.readyState>=2;},null,{timeout:15000}).catch(async e=>{console.error('video capture',await page.getByRole('dialog').innerText());throw e;});await page.waitForTimeout(2000);
   await page.getByRole('dialog').getByRole('button',{name:'Остановить'}).click();
   await page.getByRole('dialog').getByRole('button',{name:'Отправить'}).waitFor({timeout:15000}).catch(async e=>{console.error('video preview',await page.getByRole('dialog').innerText());throw e;});
-  await page.getByRole('dialog').locator('video[controls]').waitFor();
+  await page.getByRole('dialog').locator('.oc-media-player--video video').waitFor();
+  assert.equal(await page.getByRole('dialog').locator('video[controls]').count(),0);
   assert.equal(await page.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='attachments_upload_recorded').length),1);
   await page.getByRole('dialog').getByRole('button',{name:'Отправить'}).click();
   await page.locator('.attachment-video-preview').waitFor();
@@ -121,4 +128,4 @@ try {
   await authPage.getByText(/Попробуйте снова через/).waitFor();
   assert.equal(await authPage.getByRole('button',{name:'Регистрация',exact:true}).isDisabled(),true);
   console.log('PASS registration rules + server Retry-After countdown');
-} finally {await browser.close();}
+} finally {await browser.close();fs.rmSync(cameraFile,{force:true});fs.rmdirSync(fakeDir);}

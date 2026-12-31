@@ -76,3 +76,14 @@ body:not(.oc-call-expanded) .call-stage-main {flex:1 1 0;container-type:inline-s
 /* Player frame includes controls; never clip them with the old video-only height cap. */
 .oc-workspace.oc-runtime--desktop .conversation-stage .oc-media-player.attachment-video-preview,.call-chat-panel .oc-media-player.attachment-video-preview{height:auto;max-height:none;object-fit:initial;overflow:hidden;}
 .oc-media-player.attachment-audio-preview{grid-column:1/-1;}
+
+/* Native range semantics, app-owned appearance in every OpenCord surface. */
+input[type=range]{appearance:none;-webkit-appearance:none;background:transparent;cursor:pointer;}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border:1px solid #444651;border-radius:999px;background:#282c35;box-sizing:border-box;}
+input[type=range]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:15px;height:15px;margin-top:-5.5px;border:1px solid #ffb18e;border-radius:50%;background:#ff8956;box-shadow:0 1px 5px #0008;}
+input[type=range]:hover:not(:disabled)::-webkit-slider-thumb{background:#ffab82;}
+input[type=range]:focus-visible::-webkit-slider-thumb{outline:2px solid #ffc19e;outline-offset:3px;}
+input[type=range]:disabled{opacity:.45;cursor:not-allowed;}
+input[type=range]::-moz-range-track{height:4px;border:1px solid #444651;border-radius:999px;background:#282c35;}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border:1px solid #ffb18e;border-radius:50%;background:#ff8956;}
+input[type=range]:focus-visible::-moz-range-thumb{outline:2px solid #ffc19e;outline-offset:3px;}
