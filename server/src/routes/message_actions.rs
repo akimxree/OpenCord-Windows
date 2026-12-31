@@ -95,7 +95,7 @@ async fn message_context(
     let row = sqlx::query(
         "SELECT m.conversation_id, m.sender_id FROM messages m \
          JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 \
-         WHERE m.id=$1 AND m.deleted_at IS NULL"
+         WHERE m.id=$1 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)"
     )
     .bind(message_id)
     .bind(user_id)

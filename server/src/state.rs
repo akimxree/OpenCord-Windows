@@ -25,6 +25,7 @@ pub struct AppState {
     pub upload_limiter: Arc<RateLimiter>,
     pub sticker_limiter: Arc<RateLimiter>,
     pub remote_input_limiter: Arc<RateLimiter>,
+    pub remote_gate: Arc<crate::remote_gate::RemoteGate>,
     pub password_limiter: Arc<RateLimiter>,
     pub friend_request_limiter: Arc<RateLimiter>,
     pub registration_limiter: Arc<RateLimiter>,
@@ -120,9 +121,10 @@ impl AppState {
             // window (300/s). The client paces its input stream to one signal
             // per 16 ms, so a normal session stays well below this guard.
             remote_input_limiter: Arc::new(RateLimiter::new(3000, Duration::from_secs(10))),
+            remote_gate: Arc::new(crate::remote_gate::RemoteGate::default()),
             password_limiter: Arc::new(RateLimiter::new(5, Duration::from_secs(300))),
             friend_request_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(60))),
-            registration_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(3600))),
+            registration_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(3600))),
             guild_sync_locks: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         }
     }

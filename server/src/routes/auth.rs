@@ -30,7 +30,7 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
     let limiter_key = input.username.trim().to_lowercase();
     if !state.login_limiter.try_acquire(&limiter_key) {
         tracing::warn!("login rate limit reached for a username");
-        return Err(AppError::TooManyRequests);
+        return Err(AppError::RateLimited(state.login_limiter.retry_after_seconds(&limiter_key)));
     }
     let row = sqlx::query("SELECT id, username, display_name, bio, show_bio, show_avatar, show_banner, show_last_seen, is_admin, password_hash, status_preference AS status FROM users WHERE lower(username) = lower($1)")
         .bind(input.username.trim()).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "login query failed"); AppError::Internal })?;
@@ -59,16 +59,24 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
 #[serde(rename_all = "camelCase")]
 pub struct RegisterRequest { pub username: String, pub password: String, pub display_name: String, #[serde(default)] pub invite_code: Option<String>, #[serde(default)] pub bootstrap_token: Option<String> }
 
+fn valid_registration_username(value: &str) -> bool {
+    (3..=32).contains(&value.len()) && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && value.bytes().all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, b'_' | b'.' | b'-'))
+}
+
+fn valid_registration_password(value: &str) -> bool {
+    (12..=128).contains(&value.len()) && value.bytes().all(|ch| ch.is_ascii_graphic() || ch == b' ')
+}
+
 pub async fn register(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<RegisterRequest>) -> Result<Json<LoginResponse>, AppError> {
-    if !state.registration_limiter.try_acquire("registration:global") { return Err(AppError::TooManyRequests); }
+    if !state.registration_limiter.try_acquire("registration:global") { return Err(AppError::RateLimited(state.registration_limiter.retry_after_seconds("registration:global"))); }
     let username = input.username.trim().to_string();
     let display_name = input.display_name.trim().to_string();
-    if username.chars().count() < 3 || username.chars().count() > 32
-        || !username.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '-') {
+    if !valid_registration_username(&username) {
         return Err(AppError::BadRequest);
     }
     if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) { return Err(AppError::BadRequest); }
-    if input.password.chars().count() < 12 || input.password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    if !valid_registration_password(&input.password) { return Err(AppError::BadRequest); }
     let hashed = hash_password(&input.password).map_err(|_| AppError::Internal)?;
     let user_id = Uuid::new_v4();
     let mode = super::selfhost::registration_mode();
@@ -351,4 +359,19 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result
         .map_err(|error| { tracing::error!(error = %error, "session revocation failed"); AppError::Internal })?;
     if !revoked { return Err(AppError::Unauthorized); }
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod registration_validation_tests {
+    use super::{valid_registration_username,valid_registration_password};
+    #[test]
+    fn username_is_lowercase_ascii_and_starts_with_letter() {
+        for value in ["alice", "a_1.b-c", "abc"] { assert!(valid_registration_username(value)); }
+        for value in ["Alice", "1alice", "_alice", "аlice", "ab", "a lice"] { assert!(!valid_registration_username(value)); }
+    }
+    #[test]
+    fn password_accepts_printable_ascii_without_case_requirement() {
+        for value in ["0123456789!?", "ABCDEF123456","abcd EF12345"] { assert!(valid_registration_password(value)); }
+        for value in ["short","русскийpassword", "abcdefghijkl\n"] { assert!(!valid_registration_password(value)); }
+    }
 }

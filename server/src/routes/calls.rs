@@ -64,17 +64,12 @@ const ALLOWED: &[&str] = &["invite", "accept", "reject", "end", "offer", "answer
     ).bind(sender_id).bind(input.target_user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
     if blocked { return Err(AppError::BadRequest); }
 
+    if !state.remote_gate.allows(input.conversation_id, input.call_id, sender_id, input.target_user_id, &input.signal_type, &input.payload) {
+        return Err(AppError::Forbidden);
+    }
     if input.signal_type.starts_with("remote_") {
-        // Every remote-control signal is audited server-side, including each
-        // remote_input command (only the action itself is stored; the signed
-        // envelope is reduced to its payload, capped to keep rows small).
-        let payload_text = match input.signal_type.as_str() {
-            "remote_input" | "remote_input_drop" => {
-                let compact = serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string());
-                if compact.len() > 512 { compact.chars().take(512).collect() } else { compact }
-            }
-            _ => serde_json::to_string(&input.payload).unwrap_or_else(|_| "{}".to_string()),
-        };
+        // Audit event metadata, never raw keystrokes, positions or signed input.
+        let payload_text = "{}".to_string();
         if let Err(error) = sqlx::query("INSERT INTO remote_audit_events (id,actor_id,peer_id,call_id,conversation_id,signal_type,payload) VALUES ($1,$2,$3,$4,$5,$6,$7)")
             .bind(Uuid::new_v4()).bind(sender_id).bind(input.target_user_id).bind(input.call_id).bind(input.conversation_id).bind(&input.signal_type).bind(payload_text)
             .execute(&state.db).await
@@ -180,7 +175,7 @@ pub struct RemoteAuditDto {
 
 pub async fn remote_audit(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<RemoteAuditDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let rows = sqlx::query("SELECT id,actor_id,peer_id,call_id,conversation_id,signal_type,payload,created_at FROM remote_audit_events WHERE actor_id=$1 OR peer_id=$1 ORDER BY created_at DESC LIMIT 100")
+    let rows = sqlx::query("SELECT id,actor_id,peer_id,call_id,conversation_id,signal_type,CASE WHEN signal_type IN ('remote_input','remote_input_drop') THEN '{}' ELSE payload END AS payload,created_at FROM remote_audit_events WHERE actor_id=$1 OR peer_id=$1 ORDER BY created_at DESC LIMIT 100")
         .bind(user_id).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
     let events = rows.iter().map(|row| Ok(RemoteAuditDto {
         id: row.try_get("id").map_err(|_| AppError::Internal)?,

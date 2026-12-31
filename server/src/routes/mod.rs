@@ -20,3 +20,5 @@ pub mod activity;
 
 pub mod guilds;
 pub mod selfhost;
+
+pub mod conversation_preferences;

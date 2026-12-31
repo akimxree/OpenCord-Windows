@@ -262,11 +262,11 @@ async fn direct_conversation_impl(
     let rows = sqlx::query(
         "SELECT id, sender_id, content, created_at, edited_at, deleted_at, reply_to_message_id, reply_to_author, reply_to_content FROM ( \
             SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, \
-                   (SELECT u.display_name FROM messages original JOIN users u ON u.id=original.sender_id WHERE original.id=m.reply_to_message_id) AS reply_to_author, \
-                   (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id=m.reply_to_message_id) AS reply_to_content \
-            FROM messages m WHERE m.conversation_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT 50 \
+                   (SELECT u.display_name FROM messages original JOIN users u ON u.id=original.sender_id WHERE original.id=m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_author, \
+                   (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id=m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_content \
+            FROM messages m JOIN conversation_members cv ON cv.conversation_id=m.conversation_id AND cv.user_id=$2 WHERE m.conversation_id=$1 AND (cv.cleared_at IS NULL OR m.created_at>cv.cleared_at) ORDER BY m.created_at DESC, m.id DESC LIMIT 50 \
          ) recent ORDER BY created_at ASC, id ASC"
-    ).bind(conversation_id).fetch_all(&state.db).await
+    ).bind(conversation_id).bind(user_id).fetch_all(&state.db).await
         .map_err(|e| { tracing::error!(error = %e, "message history query failed"); AppError::Internal })?;
     let mut messages = rows.into_iter().map(|row| Ok(MessageDto {
         id: row.try_get("id").map_err(|_| AppError::Internal)?,
@@ -314,10 +314,10 @@ pub async fn conversation_by_id(
     };
     let rows = sqlx::query(
         "SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, \
-         (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, \
-         (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content \
-         FROM messages m WHERE m.conversation_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT 50"
-    ).bind(conversation_id).fetch_all(&state.db).await
+         (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_author, \
+         (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_content \
+         FROM messages m JOIN conversation_members cv ON cv.conversation_id=m.conversation_id AND cv.user_id=$2 WHERE m.conversation_id = $1 AND (cv.cleared_at IS NULL OR m.created_at>cv.cleared_at) ORDER BY m.created_at DESC, m.id DESC LIMIT 50"
+    ).bind(conversation_id).bind(user_id).fetch_all(&state.db).await
     .map_err(|e| { tracing::error!(error = %e, "conversation history lookup failed"); AppError::Internal })?;
     let mut messages = rows.into_iter().map(|row| Ok(MessageDto {
         id: row.try_get("id").map_err(|_| AppError::Internal)?,
@@ -344,6 +344,9 @@ pub struct ConversationSummaryDto {
     pub peer: PeerDto,
     pub last_message: Option<MessageDto>,
     pub updated_at: DateTime<Utc>,
+    pub pinned: bool,
+    pub cleared_at: Option<DateTime<Utc>>,
+    pub pinned_message_ids: Vec<Uuid>,
 }
 
 /// Inbox list: every direct conversation of the caller with the peer and the
@@ -355,7 +358,8 @@ pub async fn list_conversations(
 ) -> Result<Json<Vec<ConversationSummaryDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let rows = sqlx::query(
-        "SELECT c.id AS conversation_id, c.updated_at, \
+        "SELECT c.id AS conversation_id, c.updated_at, mine.pinned, mine.cleared_at, \
+                ARRAY(SELECT p.message_id FROM personal_message_pins p JOIN messages mp ON mp.id=p.message_id WHERE p.user_id=mine.user_id AND mp.conversation_id=c.id AND mp.deleted_at IS NULL AND (mine.cleared_at IS NULL OR mp.created_at>mine.cleared_at) ORDER BY p.created_at DESC, p.message_id) AS pinned_message_ids, \
                 u.id AS peer_id, u.username AS peer_username, u.display_name AS peer_display_name, u.status AS peer_status, \
                 lm.id AS last_id, lm.sender_id AS last_sender_id, lm.content AS last_content, lm.created_at AS last_created_at, \
                 lm.edited_at AS last_edited_at, lm.deleted_at AS last_deleted_at, lm.reply_to_message_id AS last_reply_to_message_id \
@@ -365,11 +369,11 @@ pub async fn list_conversations(
          JOIN users u ON u.id = other.user_id \
          LEFT JOIN LATERAL ( \
              SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id \
-             FROM messages m WHERE m.conversation_id = c.id \
+             FROM messages m WHERE m.conversation_id = c.id AND (mine.cleared_at IS NULL OR m.created_at>mine.cleared_at) \
              ORDER BY m.created_at DESC, m.id DESC LIMIT 1 \
          ) lm ON true \
          WHERE c.type = 'direct' \
-         ORDER BY COALESCE(lm.created_at, c.updated_at) DESC \
+         ORDER BY mine.pinned DESC, COALESCE(lm.created_at, c.updated_at) DESC \
          LIMIT 200"
     )
     .bind(user_id)
@@ -404,7 +408,12 @@ pub async fn list_conversations(
             }),
             None => None,
         };
-        items.push(ConversationSummaryDto { conversation_id, peer, last_message, updated_at });
+        items.push(ConversationSummaryDto {
+            conversation_id, peer, last_message, updated_at,
+            pinned: row.try_get("pinned").map_err(|_| AppError::Internal)?,
+            cleared_at: row.try_get("cleared_at").map_err(|_| AppError::Internal)?,
+            pinned_message_ids: row.try_get("pinned_message_ids").map_err(|_| AppError::Internal)?,
+        });
     }
     Ok(Json(items))
 }
@@ -439,11 +448,11 @@ pub async fn history(
     };
 
     let rows = if let Some(before) = query.before {
-        sqlx::query("SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content FROM messages m WHERE m.conversation_id = $1 AND m.created_at < $2 ORDER BY m.created_at DESC, m.id DESC LIMIT $3")
-            .bind(conversation_id).bind(before).bind(limit).fetch_all(&state.db).await
+        sqlx::query("SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_author, (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_content FROM messages m JOIN conversation_members cv ON cv.conversation_id=m.conversation_id AND cv.user_id=$4 WHERE m.conversation_id = $1 AND m.created_at < $2 AND (cv.cleared_at IS NULL OR m.created_at>cv.cleared_at) ORDER BY m.created_at DESC, m.id DESC LIMIT $3")
+            .bind(conversation_id).bind(before).bind(limit).bind(user_id).fetch_all(&state.db).await
     } else {
-        sqlx::query("SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id) AS reply_to_author, (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id) AS reply_to_content FROM messages m WHERE m.conversation_id = $1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2")
-            .bind(conversation_id).bind(limit).fetch_all(&state.db).await
+        sqlx::query("SELECT m.id, m.sender_id, m.content, m.created_at, m.edited_at, m.deleted_at, m.reply_to_message_id, (SELECT u.display_name FROM messages original JOIN users u ON u.id = original.sender_id WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_author, (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id = m.reply_to_message_id AND (cv.cleared_at IS NULL OR original.created_at>cv.cleared_at)) AS reply_to_content FROM messages m JOIN conversation_members cv ON cv.conversation_id=m.conversation_id AND cv.user_id=$3 WHERE m.conversation_id = $1 AND (cv.cleared_at IS NULL OR m.created_at>cv.cleared_at) ORDER BY m.created_at DESC, m.id DESC LIMIT $2")
+            .bind(conversation_id).bind(limit).bind(user_id).fetch_all(&state.db).await
     }.map_err(|e| { tracing::error!(error = %e, "history query failed"); AppError::Internal })?;
 
     let mut messages = rows.into_iter().map(|row| Ok(MessageDto {
@@ -514,9 +523,9 @@ pub async fn send(
 
     if let Some(reply_id) = input.reply_to_message_id {
         let reply_is_valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2 AND deleted_at IS NULL)"
+            "SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))"
         )
-        .bind(reply_id).bind(input.conversation_id)
+        .bind(reply_id).bind(input.conversation_id).bind(user_id)
         .fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
         if !reply_is_valid { return Err(AppError::BadRequest); }
     }

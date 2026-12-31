@@ -34,6 +34,16 @@ impl RateLimiter {
         true
     }
 
+    /// Seconds until another attempt is allowed, rounded up.
+    pub fn retry_after_seconds(&self, key: &str) -> u64 {
+        let now = Instant::now();
+        let buckets = self.buckets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(queue) = buckets.get(key) else { return 1; };
+        let Some(oldest) = queue.front() else { return 1; };
+        let remaining = self.window.saturating_sub(now.saturating_duration_since(*oldest));
+        remaining.as_secs().saturating_add(u64::from(remaining.subsec_nanos() > 0)).max(1)
+    }
+
     /// Clears the key after a successful login so a legitimate user is not
     /// penalized for earlier failed attempts.
     pub fn reset(&self, key: &str) {
@@ -52,6 +62,7 @@ mod tests {
         assert!(limiter.try_acquire("alice"));
         assert!(limiter.try_acquire("alice"));
         assert!(!limiter.try_acquire("alice"));
+        assert!((1..=60).contains(&limiter.retry_after_seconds("alice")));
         assert!(limiter.try_acquire("bob"));
         limiter.reset("alice");
         assert!(limiter.try_acquire("alice"));

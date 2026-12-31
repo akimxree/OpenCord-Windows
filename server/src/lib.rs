@@ -4,6 +4,7 @@ pub mod db;
 pub mod error;
 pub mod guild_config;
 pub mod rate_limit;
+pub mod remote_gate;
 pub mod routes;
 pub mod state;
 
@@ -42,6 +43,9 @@ pub fn app(state: AppState) -> Router {
         .route("/push/preferences", post(routes::push::set_preferences))
         .route("/messages/direct", get(routes::messages::direct_conversation).post(routes::messages::create_direct_conversation))
         .route("/messages/conversations/{id}", get(routes::messages::conversation_by_id))
+        .route("/messages/conversations/{id}/preferences", get(routes::conversation_preferences::get).patch(routes::conversation_preferences::set))
+        .route("/messages/conversations/{id}/clear", post(routes::conversation_preferences::clear))
+        .route("/messages/{id}/pin", axum::routing::put(routes::conversation_preferences::pin_message))
         .route("/messages/conversations", get(routes::messages::list_conversations))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))
         .route("/messages/{id}", axum::routing::put(routes::messages::edit).delete(routes::messages::delete))
