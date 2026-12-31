@@ -6,7 +6,7 @@ import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { getLocale, useLocale } from '../../localization';
 import { loadRooms, saveRooms } from './communityStore';
-import { validReceipt, makeControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
+import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
 import './p2p.css';
 
 const tr=(ru:string,en:string):string=>getLocale()==='ru'?ru:en;
@@ -319,14 +319,50 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   });
 
   const deleteRoom=(roomId:string)=>operation(async scope=>{
-    const active=sessionRef.current;
+    const active=sessionRef.current,record=roomsRef.current.find(room=>room.roomId===roomId);
+    let sent=0,unavailable=0;
+    if(record?.role==='host'&&record.hostState&&identity){
+      // Only members with an authenticated account binding are DM targets.
+      // Manual-code-only members remain reachable by the live data channel.
+      const mappings=record.hostState.memberAccounts.filter(([pub,id])=>pub!==record.devicePub&&id!==accountId&&!record.hostState!.banned.includes(pub));
+      const recipients=[...new Set(mappings.map(([,id])=>id))];
+      unavailable=record.hostState.memberRoles.filter(([pub])=>pub!==record.devicePub&&!mappings.some(([member])=>member===pub)).length;
+      for(const target of recipients){
+        if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
+        try{await sendControl(await makeDeletionControl(identity,accountId,target,roomId),scope);sent++;}
+        catch{unavailable++;}
+      }
+    }
+    if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
     if(active?.invite.roomId===roomId){
-      if(active.role==='host')await active.deleteOwnedCommunity();
+      if(active.role==='host'&&sessionRef.current===active)await active.deleteOwnedCommunity();
       resetRoom();
     }
     await updateRegistry(scope,current=>current.filter(room=>room.roomId!==roomId));
-    setDeleteId(null);setStatus(tr("Сообщество удалено с этого устройства.","Community removed from this device."));
+    setDeleteId(null);
+    const result=tr("Сообщество удалено с этого устройства.","Community removed from this device.");
+    setStatus(record?.role==='host'?result+' '+tr(`Уведомления отправлены: ${sent}; без подтверждённого канала: ${unavailable}. Участники получат удаление после доставки.`,`Notices sent: ${sent}; without a confirmed channel: ${unavailable}. Members receive the deletion when delivered.`):result);
   });
+
+  // Signed permanent owner deletion is separate from the short-lived RTC
+  // exchange. Never remove an owner record, an unrelated room, or a guest
+  // record based on a server plaintext, a bearer invite, or a third party.
+  useEffect(()=>{
+    if(!identity||!storageReady||busyRef.current)return;
+    const candidate=controls.find(receipt=>validReceipt(receipt,accountId)&&receipt.control.kind==='delete'&&receipt.control.targetId===accountId
+      &&!processed.current.has(receipt.messageId)&&!attempted.current.has(receipt.messageId)&&roomsRef.current.some(room=>room.role==='guest'&&room.roomId===receipt.control.roomId));
+    if(!candidate)return;
+    attempted.current.add(candidate.messageId);
+    void operation(async scope=>{
+      const c=candidate.control,record=roomsRef.current.find(room=>room.role==='guest'&&room.roomId===c.roomId);
+      if(!record?.hostAccountId||!await verifyDeletionControl(identity,c,record.invite.hostPub,record.hostAccountId,accountId,record.roomId))return;
+      if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
+      if(sessionRef.current?.invite.roomId===c.roomId)resetRoom();
+      await updateRegistry(scope,current=>current.filter(room=>room.roomId!==c.roomId));
+      processed.current.add(candidate.messageId);
+      setStatus(tr("Владелец удалил сообщество.","The owner deleted the community."));
+    });
+  },[controls,storageReady,identity,busy,rooms,retryVersion]);
 
   const liveReceipts=controls.filter(receipt=>validReceipt(receipt,accountId)&&receipt.control.expiresAt>Date.now());
   const incomingInvites=liveReceipts.filter(receipt=>receipt.control.kind==='invite'&&receipt.control.senderId!==accountId&&receipt.control.targetId===accountId
@@ -781,7 +817,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           </div>
         )}
         {mode!=='home'&&activeRoomId&&<div className="p2p-room-footer"><span>{sessionRef.current?.invite.title}</span><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-active" disabled={busy} onClick={()=>setDeleteId(activeRoomId)}>{mode==='host'?tr("Удалить сообщество","Delete community"):tr("Покинуть сообщество","Leave community")}</button></div>}
-        {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("Сохранённая история и данные сообщества будут удалены. Если вы владелец, подключённые участники получат уведомление; офлайн-участники не смогут подключиться без владельца.","Saved history and community data will be removed. If you own the room, connected members will be notified; offline members cannot connect without the owner.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
+        {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("История и данные будут удалены. Владелец уведомляет подключённых участников и подтверждённые аккаунты. Офлайн-участники получат уведомление после доставки; другие могут удалить локальную копию вручную.","Saved history and community data will be removed. Owner deletion is sent to connected members and verified accounts; offline members receive it when the notice is delivered. Manual-only or unreachable members may still need to remove their local copy.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
         {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
         {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" onClick={()=>{attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
         {error && <div className="auth-error" role="alert">{error}</div>}

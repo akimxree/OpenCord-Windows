@@ -1,4 +1,4 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine};
 use ring::{rand::SystemRandom, signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519}};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -245,12 +245,13 @@ pub(crate) struct P2PControl {
 }
 
 pub(crate) fn valid_control(control:&P2PControl)->bool {
-    control.v==1 && matches!(control.kind.as_str(),"invite"|"offer"|"answer")
+    control.v==1 && matches!(control.kind.as_str(),"invite"|"offer"|"answer"|"delete")
         && hex_id(&control.room_id,24) && hex_id(&control.exchange_id,24)
         && valid_id(&control.sender_id)&&valid_id(&control.target_id)&&control.sender_id!=control.target_id
         && (0..=MAX_SAFE_INT).contains(&control.expires_at)
         && control.code.starts_with("ocp2p1:")&&control.code.len()>7
         && control.code[7..].bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'-'|b'_'))
+        && (control.kind!="delete"||URL_SAFE_NO_PAD.decode(&control.code[7..]).is_ok_and(|sig|sig.len()==64))
         && serde_json::to_vec(control).is_ok_and(|json|json.len()+CONTROL_PREFIX.len()<=MAX_CONTROL_BYTES)
 }
 
@@ -321,7 +322,7 @@ pub(crate) async fn admit_control_receipt(
         // Prefer evicting expired handshake traffic first; preserve recent
         // authenticated invite metadata/card proof as long as possible.
         let now=now_millis();
-        let evict=rows.iter().position(|r|r.receipt.control.kind!="invite"&&r.receipt.control.expires_at<=now)
+        let evict=rows.iter().position(|r|!matches!(r.receipt.control.kind.as_str(),"invite"|"delete")&&r.receipt.control.expires_at<=now)
             .or_else(||rows.iter().position(|r|r.receipt.control.expires_at<=now)).unwrap_or(0);
         rows.remove(evict);
     }
@@ -363,7 +364,7 @@ pub(crate) async fn p2p_controls_load(app:AppHandle,account_id:String)->Result<V
     let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     let scope=checked_scope(&account_id)?;
     let now=now_millis();
-    let rows=load_receipts(&app,&scope).await?.into_iter().filter(|r|r.receipt.control.kind=="invite"||r.receipt.control.expires_at>now).map(|r|r.receipt).collect();
+    let rows=load_receipts(&app,&scope).await?.into_iter().filter(|r|matches!(r.receipt.control.kind.as_str(),"invite"|"delete")||r.receipt.control.expires_at>now).map(|r|r.receipt).collect();
     verify_cache_session(&scope)?;
     Ok(rows)
 }
@@ -482,5 +483,14 @@ mod tests{
         assert!(!receipt_valid(&scope,&receipt));
         receipt.receipt.control.target_id="alice".into();receipt.receipt.control.expires_at=when+86_400_000;
         assert!(!receipt_valid(&scope,&receipt));
+        // A deletion proof is a compact owner signature, not a bearer invite.
+        receipt.receipt.control.kind="delete".into();
+        receipt.receipt.control.expires_at=when+60_000;
+        assert!(!receipt_valid(&scope,&receipt)); // malformed short signature
+        receipt.receipt.control.code=format!("ocp2p1:{}",URL_SAFE_NO_PAD.encode([0u8;64]));
+        assert!(receipt_valid(&scope,&receipt)); // valid wire/provenance; owner key verified in room UI
+        assert!(receipt.receipt.control.expires_at<now_millis());
+        // Offline delivery uses original server creation time, not current time.
+        assert!(receipt_valid(&scope,&receipt));
     }
 }

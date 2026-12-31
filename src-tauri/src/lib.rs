@@ -3023,6 +3023,7 @@ fn p2p_control_caption(control: &p2p::P2PControl) -> String {
         "invite" => "[Community invitation]".into(),
         "offer" => "[Community connection request]".into(),
         "answer" => "[Community connection response]".into(),
+        "delete" => "[Community deletion notice]".into(),
         _ => "[Community control message]".into(),
     }
 }
