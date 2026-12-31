@@ -6,8 +6,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
-$version = '0.5.3'
 $package = Get-Content package.json -Raw | ConvertFrom-Json
+$version = [string]$package.version
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a semantic release version in package.json' }
 $npmLock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
 $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
 $cargo = Get-Content src-tauri/Cargo.toml -Raw
