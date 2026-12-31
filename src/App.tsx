@@ -149,7 +149,8 @@ function WindowChrome() {
 export default function App() {
   const locale = useLocale();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
-  const authUserIdRef=useRef<string|null>(null); authUserIdRef.current=authUser?.id??null;
+  const authUserIdRef=useRef<string|null>(null); const authEpochRef=useRef(0);
+  if(authUserIdRef.current!==(authUser?.id??null)){authUserIdRef.current=authUser?.id??null;authEpochRef.current++;}
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -302,6 +303,7 @@ export default function App() {
   const [communityMounted, setCommunityMounted] = useState(false);
   const [windowFocused, setWindowFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [friendsOverview, setFriendsOverview] = useState<FriendsOverview | null>(null);
+  const friendsLoadSeq=useRef(0);const friendsSearchSeq=useRef(0);
   const [friendsQuery, setFriendsQuery] = useState('');
   const [friendsResults, setFriendsResults] = useState<FriendUser[]>([]);
   const [friendsError, setFriendsError] = useState('');
@@ -547,7 +549,7 @@ export default function App() {
   useEffect(() => {
     const userId = authUser?.id;
     if (!userId || !peer || !conversationId) return;
-    const cachePeer = peer;
+    const epoch=authEpochRef.current;const cachePeer = peer;
     const cacheConversationId = conversationId;
     const cacheMessages = messages;
     const timer = window.setTimeout(() => {
@@ -566,7 +568,7 @@ export default function App() {
           replyToContent: item.replyToContent ?? null,
         })),
       };
-      void invoke('local_history_save', { cache }).catch(() => {});
+      if(authUserIdRef.current===userId&&authEpochRef.current===epoch)void invoke('local_history_save', { cache, ownerId:userId }).catch(() => {});
     }, 500);
     return () => window.clearTimeout(timer);
   }, [authUser?.id, peer, conversationId, messages]);
@@ -711,9 +713,10 @@ export default function App() {
     outboxLoadedRef.current = false;
     if (!authUser) { outboxRef.current = []; setOutbox([]); return; }
     let active = true;
-    invoke<OutboxEntry[]>('local_outbox_load')
+    const account=authUser.id,epoch=authEpochRef.current;
+    invoke<OutboxEntry[]>('local_outbox_load',{ownerId:account})
       .then((entries) => {
-        if (!active) return;
+        if (!active||authUserIdRef.current!==account||authEpochRef.current!==epoch) return;
         const valid = (entries ?? []).filter((entry) => entry && entry.clientId && entry.content && entry.conversationId);
         outboxRef.current = valid;
         outboxLoadedRef.current = true;
@@ -721,13 +724,14 @@ export default function App() {
         if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid.filter(entry => entry.conversationId === conversationIdRef.current)));
         if (wsConnectedRef.current) flushOutboxRef.current();
       })
-      .catch(() => { outboxLoadedRef.current = true; });
+      .catch(() => { if(active&&authUserIdRef.current===account&&authEpochRef.current===epoch)outboxLoadedRef.current=false; });
     return () => { active = false; };
   }, [authUser?.id]);
   useEffect(() => {
     if (!authUser || !outboxLoadedRef.current) return;
+    const ownerId=authUser.id,epoch=authEpochRef.current;
     const timer = window.setTimeout(() => {
-      void invoke('local_outbox_save', { entries: outbox }).catch(() => {});
+      if(authUserIdRef.current===ownerId&&authEpochRef.current===epoch)void invoke('local_outbox_save', { entries: outbox, ownerId }).catch(() => {});
     }, 200);
     return () => window.clearTimeout(timer);
   }, [outbox, authUser?.id]);
@@ -832,7 +836,7 @@ export default function App() {
       setPeer(null);
       setConversationId(null);
       setConversations(null);
-      setConversationPreferences({}); preferencesRef.current = {}; chatDraftsRef.current={}; conversationOpenSeq.current += 1; setClearConfirm(null); clearedMessageIdsRef.current.clear();
+      friendsLoadSeq.current++;friendsSearchSeq.current++;setActiveView('chat');setFriendsOverview(null);setFriendsResults([]);setFriendsQuery('');setFriendsError('');setFriendsLoading(false);setConversationPreferences({}); preferencesRef.current = {}; chatDraftsRef.current={}; setDraft('');setReplyTarget(null);setAttachmentsByMessage({});setAttachmentPreviews({});attachmentPreviewsRef.current={};setSelectedPreview(null);setConversations(null); conversationOpenSeq.current += 1; setClearConfirm(null); clearedMessageIdsRef.current.clear();
       conversationsRef.current = null;
       messageIdsRef.current.clear();
       readReportedRef.current.clear();
@@ -864,7 +868,7 @@ export default function App() {
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
         setHasMoreHistory(conversation.messages.length >= 50);
-        void invoke('local_history_save', { cache: conversation }).catch(() => {});
+        void invoke('local_history_save', { cache: conversation, ownerId:authUser.id }).catch(() => {});
         setMessages((current) => mergeOutboxMessages(current, outboxRef.current.filter(entry => entry.conversationId === conversation.conversationId)));
         const focused = document.visibilityState === 'visible' && document.hasFocus();
         const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
@@ -889,7 +893,7 @@ export default function App() {
         // Server is unreachable: fall back to the last locally cached copy of
         // this conversation (attachments/receipts will refresh after reconnect).
         try {
-          const cached = await invoke<DirectConversation | null>('local_history_load');
+          const cached = await invoke<DirectConversation | null>('local_history_load',{ownerId:authUser.id});
           if (!current()) return;
           if (!cached) { setMessagesError(String(error)); return; }
           try{const epoch=preferenceEpoch.current;const prefs=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:cached.conversationId});if(current()&&epoch===preferenceEpoch.current&&!preferenceBusy.current)rememberPreferences(cached.conversationId,prefs);}catch{}
@@ -904,7 +908,7 @@ export default function App() {
             replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent, reactions: item.reactions ?? [], receipts: item.receipts ?? [],
           }));
           messageIdsRef.current = new Set(mapped.map((item) => item.id));
-          setMessages(mapped);
+          setMessages(mergeOutboxMessages(mapped,outboxRef.current.filter(entry=>entry.conversationId===cached.conversationId)));
           setHasMoreHistory(cached.messages.length >= 50);
           setMessagesError('');
         } catch { if (current()) setMessagesError(String(error)); }
@@ -1262,6 +1266,7 @@ export default function App() {
     setAuthBusy(true);
     setAuthError('');
     try {
+      if(authUser&&outboxLoadedRef.current)await invoke('local_outbox_save',{entries:outboxRef.current,ownerId:authUser.id});
       await invoke('auth_logout');
       setAuthUser(null);
       setPassword('');
@@ -1303,14 +1308,17 @@ export default function App() {
   };
   const flushOutbox = async () => {
     if (!authUser || !wsConnectedRef.current || outboxBusyRef.current || outboxRef.current.length === 0) return;
+    const account=authUser.id,epoch=authEpochRef.current;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;
     outboxBusyRef.current = true;
     try {
       for (const entry of [...outboxRef.current]) {
+        if(!current())return;
         try {
-          const sent = await invoke<ApiMessage>('messages_send', { conversationId: entry.conversationId, content: entry.content, replyToMessageId: entry.replyToMessageId ?? null, clientId: entry.clientId });
+          const sent = await invoke<ApiMessage>('messages_send', { conversationId: entry.conversationId, content: entry.content, replyToMessageId: entry.replyToMessageId ?? null, clientId: entry.clientId, ownerId:account });
+          if(!current())return;
           messageIdsRef.current.delete(entry.clientId);
           messageIdsRef.current.add(sent.id);
-          setMessages((current) => {
+          if(conversationIdRef.current===entry.conversationId)setMessages((current) => {
             const withoutPending = current.filter((item) => item.id !== entry.clientId);
             if (withoutPending.some((item) => item.id === sent.id)) return withoutPending;
             return [...withoutPending, { id: sent.id, text: sent.content, time: formatMessageTime(sent.createdAt), mine: true, createdAt: sent.createdAt, editedAt: sent.editedAt, deletedAt: sent.deletedAt, replyToMessageId: sent.replyToMessageId, replyToAuthor: sent.replyToAuthor ?? entry.replyToAuthor ?? null, replyToContent: sent.replyToContent ?? entry.replyToContent ?? null, reactions: sent.reactions ?? [], receipts: sent.receipts ?? [] }].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -1319,7 +1327,7 @@ export default function App() {
           outboxRef.current = remaining;
           setOutbox(remaining);
         } catch (error) {
-          if (!isOfflineError(error)) setMessagesError(String(error));
+          if(current()&&!isOfflineError(error)) setMessagesError(String(error));
           break;
         }
       }
@@ -1521,20 +1529,21 @@ export default function App() {
     finally { setAvatarUploading(false); }
   };
   const saveProfile = async () => {
-    if (!authUser) return;
+    if (!authUser) return;const account=authUser.id,epoch=authEpochRef.current;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;
     const name = profileDraft.trim();
     const bio = profileBioDraft.trim();
     const privacyChanged = showBioDraft !== (authUser.showBio ?? true) || showAvatarDraft !== (authUser.showAvatar ?? true) || showBannerDraft !== (authUser.showBanner ?? true) || showLastSeenDraft !== (authUser.showLastSeen ?? true);
     if (!name || (name === authUser.displayName && bio === (authUser.bio ?? '') && !privacyChanged)) return;
     setProfileSaving(true); setProfileError('');
-    try { const updated = await invoke<NonNullable<typeof authUser>>('profile_update', { displayName: name, bio, showBio: showBioDraft, showAvatar: showAvatarDraft, showBanner: showBannerDraft, showLastSeen: showLastSeenDraft }); setAuthUser(updated); setProfileDraft(updated.displayName); setProfileBioDraft(updated.bio ?? ''); setShowBioDraft(updated.showBio ?? true); setShowAvatarDraft(updated.showAvatar ?? true); setShowBannerDraft(updated.showBanner ?? true); setShowLastSeenDraft(updated.showLastSeen ?? true); }
-    catch (error) { setProfileError(localizeError(String(error))); }
-    finally { setProfileSaving(false); }
+    try { const updated = await invoke<NonNullable<typeof authUser>>('profile_update', { displayName: name, bio, showBio: showBioDraft, showAvatar: showAvatarDraft, showBanner: showBannerDraft, showLastSeen: showLastSeenDraft }); if(!current()||updated.id!==account)return;setAuthUser(updated); setProfileDraft(updated.displayName); setProfileBioDraft(updated.bio ?? ''); setShowBioDraft(updated.showBio ?? true); setShowAvatarDraft(updated.showAvatar ?? true); setShowBannerDraft(updated.showBanner ?? true); setShowLastSeenDraft(updated.showLastSeen ?? true); }
+    catch (error) { if(current())setProfileError(localizeError(String(error))); }
+    finally { if(current())setProfileSaving(false); }
   };
   const loadFriends = async () => {
+    const account=authUserIdRef.current,epoch=authEpochRef.current,seq=++friendsLoadSeq.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch&&friendsLoadSeq.current===seq;
     setFriendsError('');
-    try { const overview = await invoke<FriendsOverview>('friends_overview'); setFriendsOverview(overview); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
-    catch (error) { setFriendsError(localizeError(String(error))); }
+    try { const overview = await invoke<FriendsOverview>('friends_overview'); if(!current())return;setFriendsOverview(overview); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
+    catch (error) { if(current())setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
   // Presence events arrive for every user; patch the visible lists in place so
@@ -1593,18 +1602,19 @@ export default function App() {
     finally{setClearBusy(false);preferenceBusy.current=false;preferenceEpoch.current++;}
   };
   const openFriends = async () => {
+    const account=authUserIdRef.current,epoch=authEpochRef.current;
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
     setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
-    await loadFriends(); setFriendsLoading(false);
+    await loadFriends();if(authUserIdRef.current===account&&authEpochRef.current===epoch)setFriendsLoading(false);
   };
   const searchFriends = async () => {
-    const query = friendsQuery.trim(); if (!query) return;
+    const query = friendsQuery.trim(); if (!query) return;const account=authUserIdRef.current,epoch=authEpochRef.current,seq=++friendsSearchSeq.current;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch&&friendsSearchSeq.current===seq;
     setFriendsLoading(true); setFriendsError('');
-    try { setFriendsResults(await invoke<FriendUser[]>('friends_search', { query })); }
-    catch (error) { setFriendsError(localizeError(String(error))); }
-    finally { setFriendsLoading(false); }
+    try {const results=await invoke<FriendUser[]>('friends_search',{query});if(current())setFriendsResults(results);}
+    catch(error){if(current())setFriendsError(localizeError(String(error)));}
+    finally{if(current())setFriendsLoading(false);}
   };
-  const addQrFriend=async(username:string)=>{const account=authUser?.id;if(!account)return;if(username===authUser?.username){setFriendsError(t('qr.self'));return;}setFriendsLoading(true);setFriendsError('');try{const results=await invoke<FriendUser[]>('friends_search',{query:username});if(authUserIdRef.current!==account)return;const exact=results.find(user=>user.username===username);if(!exact)throw Error(t('qr.notFound'));await invoke('friends_request',{userId:exact.id});if(authUserIdRef.current===account){await loadFriends();announce(t('qr.requestSent'));}}catch(error){if(authUserIdRef.current===account)setFriendsError(localizeError(String(error)));}finally{if(authUserIdRef.current===account)setFriendsLoading(false);}};
+  const addQrFriend=async(username:string)=>{const account=authUser?.id,epoch=authEpochRef.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;if(username===authUser?.username){setFriendsError(t('qr.self'));return;}setFriendsLoading(true);setFriendsError('');try{const results=await invoke<FriendUser[]>('friends_search',{query:username});if(!current())return;const exact=results.find(user=>user.username===username);if(!exact)throw Error(t('qr.notFound'));await invoke('friends_request',{userId:exact.id,ownerId:account});if(current()){await loadFriends();announce(t('qr.requestSent'));}}catch(error){if(current())setFriendsError(localizeError(String(error)));}finally{if(current())setFriendsLoading(false);}};
   const openFriendChat = async (userId: string, closeCallChat=false) => {
     if(sending||uploading||sendingClipboardImage||clearBusy){announce(t('media.uploadBusy'));return;}
     const request=++conversationOpenSeq.current;
@@ -1646,7 +1656,7 @@ export default function App() {
       setInboxOpen(false);
       setAttachmentsByMessage({});
       setAttachmentPreviews({});
-      void invoke('local_history_save', { cache: conversation }).catch(() => {});
+      void invoke('local_history_save', { cache: conversation, ownerId:authUser.id }).catch(() => {});
       const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
       const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
       if (incomingIds.length) {
@@ -1661,7 +1671,7 @@ export default function App() {
   const friendAction = async (command: string, userId: string) => {
     setFriendsError('');
     if (command === 'open_direct') { void openFriendChat(userId); return; }
-    try { await invoke(command, { userId }); await loadFriends(); if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
+    const account=authUserIdRef.current,epoch=authEpochRef.current;try { await invoke(command, { userId,ownerId:account });if(authUserIdRef.current!==account||authEpochRef.current!==epoch)return;await loadFriends();if(authUserIdRef.current!==account||authEpochRef.current!==epoch)return; if (command === 'friends_request' || command === 'friends_block') setFriendsResults((current) => current.filter((item) => item.id !== userId)); }
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
   const openPeerProfile = async () => {
@@ -1675,7 +1685,8 @@ export default function App() {
     if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
     if (!text && clipboardImage) { await sendClipboardImage(); return; }
-    if (!text || !conversationId) return;
+    if (!text || !conversationId || !authUser) return;
+    const account=authUser.id,epoch=authEpochRef.current;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;
     setSending(true);
     setMessagesError('');
     const replyId = replyTarget?.id ?? null;
@@ -1687,7 +1698,8 @@ export default function App() {
     }
     const clientId = pendingSendRef.current.clientId;
     try {
-      const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId });
+      const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId, ownerId:account });
+      if(!current())return;
       messageIdsRef.current.add(sent.id);
       setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
         id: sent.id,
@@ -1702,6 +1714,7 @@ export default function App() {
       playSound('messageOutgoing');
       requestAnimationFrame(() => { inputRef.current?.focus(); });
     } catch (error) {
+      if(!current())return;
       if (isOfflineError(error)) {
         // Offline queue: persist the logical message keyed by clientId and show
         // it as pending; it will be retried idempotently after reconnect.

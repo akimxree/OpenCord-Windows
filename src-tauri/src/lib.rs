@@ -262,6 +262,49 @@ fn is_malformed_credential(_error: &keyring::Error) -> bool {
 
 static SESSION_TOKEN_CACHE: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 
+const CACHE_SESSION_MARKER: &str = "account-cache-session.json";
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct AccountCacheSession { user_id: String, origin: String, token_sha256: String }
+static ACCOUNT_CACHE_SESSION: OnceLock<Mutex<Option<AccountCacheSession>>> = OnceLock::new();
+fn cache_session_set(value: Option<AccountCacheSession>) {
+    if let Ok(mut guard) = ACCOUNT_CACHE_SESSION.get_or_init(||Mutex::new(None)).lock() { *guard=value; }
+}
+fn account_cache_scope(base: &str, user_id: &str) -> Result<String, String> {
+    if user_id.is_empty() { return Err("Local account identity missing.".into()); }
+    let origin=reqwest::Url::parse(base).map_err(|_|"Invalid cache origin.".to_string())?.origin().ascii_serialization();
+    Ok(transfer_sha256_hex(format!("{origin}\n{user_id}").as_bytes()))
+}
+impl AccountCacheSession {
+    fn new(base:&str, user_id:&str, token:&str)->Result<Self,String>{
+        let origin=reqwest::Url::parse(base).map_err(|_|"Invalid cache origin.".to_string())?.origin().ascii_serialization();
+        if user_id.is_empty(){return Err("Local account identity missing.".into());}
+        Ok(Self{user_id:user_id.to_string(),origin,token_sha256:transfer_sha256_hex(token.as_bytes())})
+    }
+    fn matches(&self,base:&str,token:&str)->bool {
+        Self::new(base,&self.user_id,token).is_ok_and(|candidate|candidate==*self)
+    }
+    fn file(&self,kind:&str)->Result<String,String>{
+        Ok(format!("{kind}-{}.json",account_cache_scope(&self.origin,&self.user_id)?))
+    }
+}
+fn current_cache_session(owner_id:Option<&str>)->Result<AccountCacheSession,String>{
+    let session=ACCOUNT_CACHE_SESSION.get_or_init(||Mutex::new(None)).lock().map_err(|_|"Cache session unavailable.".to_string())?.clone().ok_or_else(||"Verified local cache account unavailable.".to_string())?;
+    if owner_id.is_some_and(|id|id!=session.user_id)||!session.matches(&api_base()?,&read_session_token()?){return Err("Current account changed.".into());}
+    Ok(session)
+}
+fn verify_cache_session(expected:&AccountCacheSession)->Result<(),String>{
+    if current_cache_session(Some(&expected.user_id))?!=*expected{return Err("Current account changed.".into());} Ok(())
+}
+async fn bind_cache_session(app:&tauri::AppHandle,user:&UserDto,base:&str,token:&str)->Result<(),String>{
+    if api_base()?!=base||read_session_token()?!=token{return Err("Current account changed.".into());}
+    let session=AccountCacheSession::new(base,&user.id,token)?;
+    storage::save_json(app,"user-cache.json",user).await?;
+    storage::save_json(app,CACHE_SESSION_MARKER,&session).await?;
+    if api_base()?!=base||read_session_token()?!=token{return Err("Current account changed.".into());}
+    cache_session_set(Some(session)); history_cache_clear(); Ok(())
+}
+
 fn remember_session_token(token: &str) {
     if let Ok(mut cache) = SESSION_TOKEN_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         *cache = Some(token.to_string());
@@ -269,6 +312,7 @@ fn remember_session_token(token: &str) {
 }
 
 fn forget_session_token() {
+    cache_session_set(None);history_cache_clear();
     if let Ok(mut cache) = SESSION_TOKEN_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         *cache = None;
     }
@@ -315,16 +359,17 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
         .await
         .map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
 
+    let auth_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if crate::api_base()?!=api_base{return Err("Current server changed.".into());}
     token_entry()?
         .set_password(&login.token)
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
     remember_session_token(&login.token);
-    let _ = migrate_local_cache(&app).await;
-    history_cache_clear();
+    cache_session_set(None);history_cache_clear();
     sessions_cache_clear(); decrypted_plaintext_clear();
     roster_cache_clear();
-
-    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    bind_cache_session(&app,&login.user,&api_base,&login.token).await?;
+    let _=migrate_local_cache(&app).await;drop(auth_guard);
     let _ = prekeys_publish_inner(&app).await;
     Ok(login.user)
 }
@@ -370,15 +415,14 @@ async fn auth_register(app: tauri::AppHandle, username: String, password: String
         });
     }
     let login: LoginResponse = response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+    let auth_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if crate::api_base()?!=api_base{return Err("Current server changed.".into());}
     token_entry()?
         .set_password(&login.token)
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
-    remember_session_token(&login.token);
-    let _ = migrate_local_cache(&app).await;
-    history_cache_clear();
-    sessions_cache_clear(); decrypted_plaintext_clear();
-    roster_cache_clear();
-    let _ = storage::save_json(&app, "user-cache.json", &login.user).await;
+    remember_session_token(&login.token);cache_session_set(None);history_cache_clear();
+    sessions_cache_clear();decrypted_plaintext_clear();roster_cache_clear();
+    bind_cache_session(&app,&login.user,&api_base,&login.token).await?;let _=migrate_local_cache(&app).await;drop(auth_guard);
     let _ = prekeys_publish_inner(&app).await;
     Ok(login.user)
 }
@@ -422,8 +466,7 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         }
         Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
     };
-    remember_session_token(&token);
-    let _ = migrate_local_cache(&app).await;
+    remember_session_token(&token);cache_session_set(None);history_cache_clear();
 
     let response = http_client()
         .get(format!("{api_base}/auth/me"))
@@ -440,15 +483,18 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
             // Offline start: the session token exists in Windows Credential
             // Manager, so fall back to the last cached profile. Server-side
             // data (history/outbox) comes from the local caches separately.
-            return match storage::load_json::<UserDto>(&app, "user-cache.json").await {
-                Ok(Some(cached)) => Ok(Some(cached)),
+            let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+            let marker=storage::load_json::<AccountCacheSession>(&app,CACHE_SESSION_MARKER).await?.filter(|session|session.matches(&api_base,&token));
+            return match (marker,storage::load_json::<UserDto>(&app,"user-cache.json").await) {
+                (Some(session),Ok(Some(cached))) if session.user_id==cached.id && crate::api_base()?==api_base && read_session_token()?==token => {cache_session_set(Some(session));Ok(Some(cached))},
                 _ => Err("Сервер OpenCord недоступен. Проверь, запущен ли сервер.".to_string()),
             };
         }
     };
 
+    if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        let _ = entry.delete_credential();
+        let _ = entry.delete_credential();forget_session_token();
         return Ok(None);
     }
     if !response.status().is_success() {
@@ -459,7 +505,8 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         .json::<UserDto>()
         .await
         .map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
-    let _ = storage::save_json(&app, "user-cache.json", &user).await;
+    let auth_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    bind_cache_session(&app,&user,&api_base,&token).await?;let _=migrate_local_cache(&app).await;drop(auth_guard);
     let _ = prekeys_publish_inner(&app).await;
     Ok(Some(user))
 }
@@ -471,16 +518,16 @@ async fn profile_update(app: tauri::AppHandle, display_name: String, bio: Option
         return Err("Имя должно содержать от 1 до 64 символов.".to_string());
     }
     let api_base = api_base()?;
-    let token = read_session_token()?;
+    let token=read_session_token()?;let scope=current_cache_session(None)?;if !scope.matches(&api_base,&token){return Err("Current account changed.".into());}
     let response = http_client().patch(format!("{api_base}/auth/profile"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .json(&serde_json::json!({ "displayName": name, "bio": bio, "showBio": show_bio, "showAvatar": show_avatar, "showBanner": show_banner, "showLastSeen": show_last_seen }))
         .send().await
         .map_err(|_| "Не удалось обновить профиль. Проверьте соединение.".to_string())?;
-    if !response.status().is_success() { return Err(api_error(response.status())); }
+    verify_cache_session(&scope)?;if !response.status().is_success() { return Err(api_error(response.status())); }
     let user: UserDto = response.json().await.map_err(|_| "Сервер вернул некорректный профиль.".to_string())?;
-    let _ = storage::save_json(&app, "user-cache.json", &user).await;
-    Ok(user)
+    let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;if user.id!=scope.user_id{return Err("Current account changed.".into());}
+    storage::save_json(&app,"user-cache.json",&user).await?;verify_cache_session(&scope)?;Ok(user)
 }
 
 #[tauri::command]
@@ -562,13 +609,14 @@ struct FriendUserDto { id: String, username: String, display_name: String, statu
 #[serde(rename_all = "camelCase")]
 struct FriendsOverviewDto { friends: Vec<FriendUserDto>, incoming: Vec<FriendUserDto>, outgoing: Vec<FriendUserDto>, #[serde(default)] blocked: Vec<FriendUserDto> }
 
-async fn friend_post(path: String, body: Option<serde_json::Value>) -> Result<(), String> {
+async fn friend_post(path: String, body: Option<serde_json::Value>,owner_id:Option<&str>) -> Result<(), String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let mut request = http_client().post(format!("{api_base}{path}")).bearer_auth(token);
+    let scope=current_cache_session(owner_id)?;verify_cache_session(&scope)?;if !scope.matches(&api_base,&token){return Err("Current account changed.".into());}
+    let mut request = http_client().post(format!("{api_base}{path}")).bearer_auth(&token);
     if let Some(body) = body { request = request.json(&body); }
     let response = request.send().await.map_err(|_| "Не удалось отправить запрос дружбы. Проверьте соединение.".to_string())?;
-    if !response.status().is_success() { return Err(api_error(response.status())); }
+    verify_cache_session(&scope)?;if !response.status().is_success() { return Err(api_error(response.status())); }
     Ok(())
 }
 
@@ -576,29 +624,33 @@ async fn friend_post(path: String, body: Option<serde_json::Value>) -> Result<()
 async fn friends_overview() -> Result<FriendsOverviewDto, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = http_client().get(format!("{api_base}/friends")).bearer_auth(token).send().await
+    let response = http_client().get(format!("{api_base}/friends")).bearer_auth(&token).send().await
         .map_err(|_| "Не удалось получить список друзей.".to_string())?;
+    if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}
     if !response.status().is_success() { return Err(api_error(response.status())); }
-    response.json().await.map_err(|_| "Сервер вернул некорректный список друзей.".to_string())
+    let result=response.json().await.map_err(|_| "Сервер вернул некорректный список друзей.".to_string())?;
+    if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}Ok(result)
 }
 
 #[tauri::command]
 async fn friends_search(query: String) -> Result<Vec<FriendUserDto>, String> {
     let api_base = api_base()?;
     let token = read_session_token()?;
-    let response = http_client().get(format!("{api_base}/users/search")).query(&[("q", query)]).bearer_auth(token).send().await
+    let response = http_client().get(format!("{api_base}/users/search")).query(&[("q", query)]).bearer_auth(&token).send().await
         .map_err(|_| "Не удалось выполнить поиск пользователей.".to_string())?;
+    if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}
     if !response.status().is_success() { return Err(api_error(response.status())); }
-    response.json().await.map_err(|_| "Сервер вернул некорректные результаты поиска.".to_string())
+    let result=response.json().await.map_err(|_| "Сервер вернул некорректные результаты поиска.".to_string())?;
+    if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}Ok(result)
 }
 
-#[tauri::command] async fn friends_request(user_id: String) -> Result<(), String> { friend_post("/friends/request".to_string(), Some(serde_json::json!({ "user_id": user_id }))).await }
-#[tauri::command] async fn friends_accept(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/accept"), None).await }
-#[tauri::command] async fn friends_decline(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/decline"), None).await }
-#[tauri::command] async fn friends_cancel(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/cancel"), None).await }
-#[tauri::command] async fn friends_remove(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/remove"), None).await }
-#[tauri::command] async fn friends_block(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/block"), None).await }
-#[tauri::command] async fn friends_unblock(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/unblock"), None).await }
+#[tauri::command] async fn friends_request(user_id: String,owner_id:Option<String>) -> Result<(), String> { friend_post("/friends/request".to_string(), Some(serde_json::json!({ "user_id": user_id })),owner_id.as_deref()).await }
+#[tauri::command] async fn friends_accept(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/accept"), None,None).await }
+#[tauri::command] async fn friends_decline(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/decline"), None,None).await }
+#[tauri::command] async fn friends_cancel(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/cancel"), None,None).await }
+#[tauri::command] async fn friends_remove(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/remove"), None,None).await }
+#[tauri::command] async fn friends_block(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/block"), None,None).await }
+#[tauri::command] async fn friends_unblock(user_id: String) -> Result<(), String> { friend_post(format!("/friends/{user_id}/unblock"), None,None).await }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -636,7 +688,7 @@ async fn auth_logout() -> Result<(), String> {
     let entry = token_entry()?;
     let token = match entry.get_password() {
         Ok(token) => token,
-        Err(keyring::Error::NoEntry) => return Ok(()),
+        Err(keyring::Error::NoEntry) => {forget_session_token();return Ok(());},
         Err(error) if is_malformed_credential(&error) => {
             let _ = entry.delete_credential();
             forget_session_token();
@@ -656,6 +708,8 @@ async fn auth_logout() -> Result<(), String> {
         return Err(format!("Не удалось завершить сессию: HTTP {}", response.status()));
     }
 
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if crate::api_base()?!=api_base||read_session_token()?!=token{return Err("Current account changed.".into());}
     entry.delete_credential()
         .map_err(|error| format!("Сессия завершена на сервере, но не удалось удалить локальный токен: {error}"))?;
     forget_session_token();
@@ -731,20 +785,22 @@ struct ConversationSummaryDto {
 }
 
 #[tauri::command]
-async fn local_history_save(app: tauri::AppHandle, mut cache: DirectConversationDto) -> Result<(), String> {
-    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+async fn local_history_save(app: tauri::AppHandle, mut cache: DirectConversationDto, owner_id:String) -> Result<(), String> {
+    let scope=current_cache_session(Some(&owner_id))?;
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
+    if cache.messages.iter().any(|message|message.sender_id!=scope.user_id&&message.sender_id!=cache.peer.id){return Err("History account mismatch.".into());}
     if let Some(boundary)=known_clear_boundary(&app,&cache.conversation_id).await? {cache.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
-    storage::save_json(&app, "history-cache.json", &cache).await?;
-    history_cache_set(Some(cache));
+    save_scoped_history(&app,&scope,&cache).await?;
     Ok(())
 }
 
 #[tauri::command]
-async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
-    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+async fn local_history_load(app: tauri::AppHandle, owner_id:String) -> Result<Option<DirectConversationDto>, String> {
+    let scope=current_cache_session(Some(&owner_id))?;
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
     let mut conversation = history_cache_get(&app).await?;
     if let Some(cached) = conversation.as_mut() { if let Some(boundary)=known_clear_boundary(&app,&cached.conversation_id).await? {cached.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));} sanitize_conversation_for_ui(cached); }
-    Ok(conversation)
+    verify_cache_session(&scope)?;Ok(conversation)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -764,6 +820,9 @@ struct OutboxEntryDto {
 
 #[tauri::command]
 async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
+    let scope=current_cache_session(None)?;let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
+    let scoped=[scope.file("history-cache")?,scope.file("outbox")?,scope.file("cache-schema")?];
+    storage::clear_cache(&app,&scoped.iter().map(String::as_str).collect::<Vec<_>>()).await?;
     history_cache_clear();
     sessions_cache_clear(); decrypted_plaintext_clear();
     roster_cache_clear();
@@ -779,15 +838,16 @@ async fn local_cache_flush(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>) -> Result<(), String> {
-    storage::save_json(&app, "outbox.json", &entries).await
+async fn local_outbox_save(app: tauri::AppHandle, entries: Vec<OutboxEntryDto>,owner_id:String) -> Result<(), String> {
+    let scope=current_cache_session(Some(&owner_id))?;let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
+    storage::save_json(&app,&scope.file("outbox")?,&entries).await?;verify_cache_session(&scope)
 }
 
 #[tauri::command]
-async fn local_outbox_load(app: tauri::AppHandle) -> Result<Vec<OutboxEntryDto>, String> {
-    let mut entries = storage::load_json::<Vec<OutboxEntryDto>>(&app, "outbox.json").await?.unwrap_or_default();
-    sanitize_outbox_for_ui(&mut entries);
-    Ok(entries)
+async fn local_outbox_load(app: tauri::AppHandle,owner_id:String) -> Result<Vec<OutboxEntryDto>, String> {
+    let scope=current_cache_session(Some(&owner_id))?;let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
+    let mut entries = storage::load_json::<Vec<OutboxEntryDto>>(&app,&scope.file("outbox")?).await?.unwrap_or_default();
+    sanitize_outbox_for_ui(&mut entries);verify_cache_session(&scope)?;Ok(entries)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1686,7 +1746,8 @@ async fn history_transfer_start(app: tauri::AppHandle, target_device_id: String)
     let start: HistoryTransferStartDto = response.json().await
         .map_err(|_| "Сервер вернул некорректные данные переноса.".to_string())?;
 
-    let mut history = history_cache_get(&app).await?;
+    let scope=current_cache_session(None)?;if !scope.matches(&api,&token){return Err("Current account changed.".into());}
+    let mut history = history_cache_get(&app).await?;verify_cache_session(&scope)?;
     if let Some(cache) = history.as_mut() { sanitize_conversation_for_ui(cache); }
     let payload = HistoryTransferPayload {
         schema_version: 1,
@@ -1791,13 +1852,13 @@ async fn history_transfer_import(app: tauri::AppHandle, transfer_id: String, cod
         .map_err(|_| "Формат пакета истории не поддерживается.".to_string())?;
     if payload.schema_version != 1 { return Err("Версия пакета истории не поддерживается.".to_string()); }
 
-    let local_history = history_cache_get(&app).await?;
+    let transfer_scope=current_cache_session(None)?;if !transfer_scope.matches(&api,&token){return Err("Current account changed.".into());}
+    let local_history = history_cache_get(&app).await?;verify_cache_session(&transfer_scope)?;
     let mut imported_messages = 0usize;
     if let Some(mut incoming) = payload.history.take() {
         sanitize_conversation_for_ui(&mut incoming);
         let (merged, count) = merge_imported_history(local_history, incoming);
-        storage::save_json(&app, "history-cache.json", &merged).await?;
-        history_cache_set(Some(merged));
+        let scope=current_cache_session(None)?;if !scope.matches(&api,&token){return Err("Current account changed.".into());}save_scoped_history(&app,&scope,&merged).await?;
         imported_messages = count;
     }
 
@@ -2118,30 +2179,26 @@ struct LocalCacheMeta {
 
 /// Process-local decrypted history cache. A decrypt batch performs one disk
 /// load and reuses this value for every message and reply preview.
-static HISTORY_CACHE: OnceLock<Mutex<Option<Option<DirectConversationDto>>>> = OnceLock::new();
-
-fn history_cache_set(conversation: Option<DirectConversationDto>) {
-    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        *cache = Some(conversation);
-    }
-}
+static HISTORY_CACHE: OnceLock<Mutex<Option<(AccountCacheSession, Option<DirectConversationDto>)>>> = OnceLock::new();
 
 fn history_cache_clear() {
-    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        *cache = None;
-    }
+    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cache=None; }
 }
-
+async fn save_scoped_history(app:&tauri::AppHandle,scope:&AccountCacheSession,history:&DirectConversationDto)->Result<(),String>{
+    verify_cache_session(scope)?;
+    storage::save_json(app,&scope.file("history-cache")?,history).await?;
+    verify_cache_session(scope)?;
+    if let Ok(mut cache)=HISTORY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cache=Some((scope.clone(),Some(history.clone())));}
+    Ok(())
+}
 async fn history_cache_get(app: &tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
-    if let Ok(cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        if let Some(loaded) = cache.as_ref() {
-            return Ok(loaded.clone());
-        }
+    let scope=current_cache_session(None)?;
+    if let Ok(cache)=HISTORY_CACHE.get_or_init(||Mutex::new(None)).lock(){
+        if let Some((owner,history))=cache.as_ref(){if owner==&scope{return Ok(history.clone());}}
     }
-    let loaded = storage::load_json::<DirectConversationDto>(app, "history-cache.json").await?;
-    if let Ok(mut cache) = HISTORY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
-        *cache = Some(loaded.clone());
-    }
+    let loaded=storage::load_json::<DirectConversationDto>(app,&scope.file("history-cache")?).await?;
+    verify_cache_session(&scope)?;
+    if let Ok(mut cache)=HISTORY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cache=Some((scope,loaded.clone()));}
     Ok(loaded)
 }
 
@@ -2190,22 +2247,22 @@ fn migrate_outbox_cache(entries: &mut [OutboxEntryDto], history: Option<&DirectC
 }
 
 async fn migrate_local_cache(app: &tauri::AppHandle) -> Result<(), String> {
-    let meta = storage::load_json::<LocalCacheMeta>(app, "cache-schema.json").await.unwrap_or(None);
+    let scope=current_cache_session(None)?;let schema=scope.file("cache-schema")?;let outbox_file=scope.file("outbox")?;
+    let meta = storage::load_json::<LocalCacheMeta>(app,&schema).await.unwrap_or(None);
     if meta.map(|value| value.schema_version).unwrap_or(0) >= LOCAL_CACHE_SCHEMA_VERSION {
         return Ok(());
     }
     let mut history = history_cache_get(app).await.unwrap_or(None);
     if migrate_history_cache(&mut history) {
         if let Some(cache) = history.as_ref() {
-            storage::save_json(app, "history-cache.json", cache).await?;
+            save_scoped_history(app,&scope,cache).await?;
         }
-        history_cache_set(history.clone());
     }
-    let mut outbox = storage::load_json::<Vec<OutboxEntryDto>>(app, "outbox.json").await.unwrap_or(None).unwrap_or_default();
+    let mut outbox = storage::load_json::<Vec<OutboxEntryDto>>(app,&outbox_file).await.unwrap_or(None).unwrap_or_default();
     if migrate_outbox_cache(&mut outbox, history.as_ref()) {
-        storage::save_json(app, "outbox.json", &outbox).await?;
+        verify_cache_session(&scope)?;storage::save_json(app,&outbox_file,&outbox).await?;
     }
-    storage::save_json(app, "cache-schema.json", &LocalCacheMeta { schema_version: LOCAL_CACHE_SCHEMA_VERSION }).await
+    verify_cache_session(&scope)?;storage::save_json(app,&schema,&LocalCacheMeta { schema_version: LOCAL_CACHE_SCHEMA_VERSION }).await
 }
 
 /// Process-local session store. Mutations are flushed once at command
@@ -2973,11 +3030,14 @@ async fn cached_message_text(
 }
 
 async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
+    let scope=current_cache_session(None)?;decrypt_message_content_scoped(app,conversation_id,message,&scope).await
+}
+async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto,scope:&AccountCacheSession) -> Result<(), String> {
     // Decryption mutates the single-use Double Ratchet state, and several
     // commands (history, inbox preview, websocket events) may ask for the
     // same message concurrently. Serialize the whole read-decrypt-remember
     // step so the next caller always finds the cached plaintext.
-    let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;verify_cache_session(scope)?;
     let encrypted = (message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || message.content.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX))
         || message.content.starts_with(e2ee::ENVELOPE_PREFIX);
 
@@ -3394,7 +3454,7 @@ async fn cached_reply_text(app: &tauri::AppHandle, reply_id: Option<&str>) -> Op
 #[tauri::command]
 async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Result<DirectConversationDto, String> {
     let api_base = api_base()?;
-    let token = read_session_token()?;
+    let token = read_session_token()?;let scope=current_cache_session(None)?;if !scope.matches(&api_base,&token){return Err("Current account changed.".into());}
     let mut request = http_client()
         .get(format!("{api_base}/messages/direct"))
         .bearer_auth(&token);
@@ -3404,7 +3464,7 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
     let response = request
         .send().await
         .map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
-    if !response.status().is_success() {
+    verify_cache_session(&scope)?;if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
     let mut conversation: DirectConversationDto = response.json().await
@@ -3413,10 +3473,10 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
     let conversation_id = conversation.conversation_id.clone();
     if let Some(boundary)=known_clear_boundary(&app,&conversation_id).await? {conversation.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
     for message in &mut conversation.messages {
-        let _ = decrypt_message_content(&app, &conversation_id, message).await;
+        decrypt_message_content_scoped(&app, &conversation_id, message,&scope).await?;
     }
     flush_e2ee_sessions(&app).await?;
-    Ok(conversation)
+    verify_cache_session(&scope)?;Ok(conversation)
 }
 
 /// Inbox list: every direct conversation with its peer and the latest
@@ -3487,10 +3547,9 @@ fn message_after_boundary(created_at: &str, cleared_at: &str) -> bool {
 }
 
 const CLEAR_HISTORY_CUTOFFS:&str="clear-history-cutoffs.json";
-async fn boundary_key(app:&tauri::AppHandle, conversation_id:&str)->Result<String,String>{
-    let account=storage::load_json::<UserDto>(app,"user-cache.json").await?.ok_or_else(||"Local account identity missing.".to_string())?;
-    if account.id.is_empty(){return Err("Local account identity missing.".into());}
-    Ok(format!("{}\n{}\n{}",api_base()?,account.id,conversation_id))
+async fn boundary_key(_app:&tauri::AppHandle, conversation_id:&str)->Result<String,String>{
+    let account=current_cache_session(None)?;
+    Ok(format!("{}\n{}\n{}",api_base()?,account.user_id,conversation_id))
 }
 async fn known_clear_boundary(app:&tauri::AppHandle,conversation_id:&str)->Result<Option<String>,String>{
     let Some(records)=storage::load_json::<std::collections::HashMap<String,String>>(app,CLEAR_HISTORY_CUTOFFS).await? else{return Ok(None);};
@@ -3524,7 +3583,7 @@ async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, cu
         if history.conversation_id==conversation_id {
             let count=history.messages.len();
             history.messages.retain(|message| message_after_boundary(&message.created_at,cutoff));
-            if count!=history.messages.len() {storage::save_json(app,"history-cache.json",&history).await?;history_cache_set(Some(history));}
+            if count!=history.messages.len() {let scope=current_cache_session(None)?;if !scope.matches(expected_base,expected_token){return Err("Current account changed.".into());}save_scoped_history(app,&scope,&history).await?;}
         }
     }
     let _=load_decrypted_plaintext(app).await?;
@@ -3572,13 +3631,13 @@ async fn conversation_clear_both(app:tauri::AppHandle,conversation_id:String,con
 #[tauri::command]
 async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSummaryDto>, String> {
     let api_base = api_base()?;
-    let token = read_session_token()?;
+    let token = read_session_token()?;let scope=current_cache_session(None)?;if !scope.matches(&api_base,&token){return Err("Current account changed.".into());}
     let response = http_client()
         .get(format!("{api_base}/messages/conversations"))
         .bearer_auth(&token)
         .send().await
         .map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
-    if !response.status().is_success() {
+    verify_cache_session(&scope)?;if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
     let mut items: Vec<ConversationSummaryDto> = response.json().await
@@ -3595,17 +3654,17 @@ async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSum
             item.pinned_message_ids.get_or_insert_with(Vec::new);
         }
         if let Some(message) = item.last_message.as_mut() {
-            let _ = decrypt_message_content(&app, &item.conversation_id, message).await;
+            decrypt_message_content_scoped(&app, &item.conversation_id, message,&scope).await?;
         }
     }
     flush_e2ee_sessions(&app).await?;
-    Ok(items)
+    verify_cache_session(&scope)?;Ok(items)
 }
 
 #[tauri::command]
 async fn messages_history(app: tauri::AppHandle, before: Option<String>, conversation_id: Option<String>) -> Result<Vec<MessageDto>, String> {
     let api_base = api_base()?;
-    let token = read_session_token()?;
+    let token = read_session_token()?;let scope=current_cache_session(None)?;if !scope.matches(&api_base,&token){return Err("Current account changed.".into());}
     let mut request = http_client()
         .get(format!("{api_base}/messages"))
         .bearer_auth(&token)
@@ -3620,7 +3679,7 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
     if let Some(before) = before { request = request.query(&[("before", before)]); }
     let response = request.send().await
         .map_err(|_| "Не удалось обновить историю сообщений.".to_string())?;
-    if !response.status().is_success() {
+    verify_cache_session(&scope)?;if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
     let mut messages: Vec<MessageDto> = response.json().await
@@ -3629,7 +3688,7 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
     if let Some(conversation_id) = conversation_id {
         if let Some(boundary)=known_clear_boundary(&app,&conversation_id).await?{messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
         for message in &mut messages {
-            let _ = decrypt_message_content(&app, &conversation_id, message).await;
+            decrypt_message_content_scoped(&app, &conversation_id, message,&scope).await?;
         }
         flush_e2ee_sessions(&app).await?;
     } else {
@@ -3638,7 +3697,7 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
         // localized placeholder instead of a wall of base64.
         for message in &mut messages { sanitize_message_for_ui(message); }
     }
-    Ok(messages)
+    verify_cache_session(&scope)?;Ok(messages)
 }
 
 #[derive(Serialize)]
@@ -3697,16 +3756,17 @@ async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
 }
 
 #[tauri::command]
-async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>) -> Result<MessageDto, String> {
+async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>,owner_id:Option<String>) -> Result<MessageDto, String> {
+    let scope=current_cache_session(owner_id.as_deref())?;
     let api_base = api_base()?;
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 {
         return Err("Сообщение должно содержать от 1 до 10 000 символов.".to_string());
     }
-    let token = read_session_token()?;
+    let token = read_session_token()?;verify_cache_session(&scope)?;
     let identity = device_identity(&app).await?;
     let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
-    flush_e2ee_sessions(&app).await?;
+    flush_e2ee_sessions(&app).await?;verify_cache_session(&scope)?;
     let response = http_client()
         .post(format!("{api_base}/messages"))
         .bearer_auth(token)
@@ -3714,14 +3774,14 @@ async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: 
         .json(&SendMessageBody { conversation_id: &conversation_id, content: &encrypted, reply_to_message_id: reply_to_message_id.as_deref(), client_id: client_id.as_deref() })
         .send().await
         .map_err(|_| "Не удалось отправить сообщение. Проверьте соединение.".to_string())?;
-    if !response.status().is_success() {
+    verify_cache_session(&scope)?;if !response.status().is_success() {
         return Err(api_error(response.status()));
     }
     let mut message: MessageDto = response.json().await
         .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())?;
-    let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+    decrypt_message_content_scoped(&app,&conversation_id,&mut message,&scope).await?;
     flush_e2ee_sessions(&app).await?;
-    Ok(message)
+    verify_cache_session(&scope)?;Ok(message)
 }
 
 
@@ -4382,12 +4442,13 @@ async fn websocket_loop(
     api_base: String,
     mut stop: watch::Receiver<bool>,
 ) {
+    let scope=match current_cache_session(None){Ok(value) if value.matches(&api_base,&token)=>value,_=>return};
     let ws_url = api_base.replacen("https://", "wss://", 1)
         .replacen("http://", "ws://", 1) + "/ws";
     let mut retry_seconds = 1u64;
 
     loop {
-        if *stop.borrow() { break; }
+        if *stop.borrow() || verify_cache_session(&scope).is_err(){ break; }
         let _ = app.emit("ws-status", "connecting");
 
         let connection = async {
@@ -4403,6 +4464,7 @@ async fn websocket_loop(
 
         match connection {
             Ok((socket, _)) => {
+                if verify_cache_session(&scope).is_err(){return;}
                 retry_seconds = 1;
                 let _ = app.emit("ws-status", "connected");
                 let (mut sink, mut stream) = socket.split();
@@ -4416,6 +4478,7 @@ async fn websocket_loop(
                             }
                         }
                         incoming = stream.next() => {
+                            if verify_cache_session(&scope).is_err(){return;}
                             match incoming {
                                 Some(Ok(frame)) if frame.is_text() => {
                                     if let Ok(text) = frame.into_text() {
@@ -4436,7 +4499,7 @@ async fn websocket_loop(
                                                     let conversation_id = payload.get("conversationId").and_then(|value| value.as_str()).unwrap_or("").to_string();
                                                     if let Some(message_value) = payload.get("message").cloned() {
                                                         if let Ok(mut message) = serde_json::from_value::<MessageDto>(message_value) {
-                                                            let _ = decrypt_message_content(&app, &conversation_id, &mut message).await;
+                                                            if decrypt_message_content_scoped(&app,&conversation_id,&mut message,&scope).await.is_err()||verify_cache_session(&scope).is_err(){return;}
                                                             let _ = flush_e2ee_sessions(&app).await;
                                                             if let Ok(decrypted) = serde_json::to_value(&message) {
                                                                 if let Some(object) = payload.as_object_mut() { object.insert("message".to_string(), decrypted); }
@@ -4444,7 +4507,7 @@ async fn websocket_loop(
                                                         }
                                                     }
                                                 }
-                                                let _ = app.emit("message-created", payload);
+                                                if verify_cache_session(&scope).is_err(){return;}let _ = app.emit("message-created", payload);
                                             }
                                         }
                                     }
@@ -4978,5 +5041,31 @@ mod multi_device_routing_tests {
         let initiator = upsert_device_session(&mut sessions, session_record("c-1", "peer-row", "peer-key", DR_ROLE_INITIATOR));
         assert_ne!(legacy, initiator);
         assert_eq!(sessions.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod account_cache_scope_tests {
+    use super::*;
+    #[test]
+    fn history_and_outbox_paths_are_account_and_origin_scoped_and_survive_token_rotation() {
+        let a=AccountCacheSession::new("https://example.test","account-a","old-session").unwrap();
+        let same=AccountCacheSession::new("https://example.test:443/","account-a","new-session").unwrap();
+        let b=AccountCacheSession::new("https://example.test","account-b","other-session").unwrap();
+        let other=AccountCacheSession::new("https://another.test","account-a","old-session").unwrap();
+        for kind in ["history-cache","outbox"] {
+            let path=a.file(kind).unwrap();
+            assert_eq!(path,same.file(kind).unwrap());
+            assert_ne!(path,b.file(kind).unwrap());
+            assert_ne!(path,other.file(kind).unwrap());
+            assert_ne!(path,format!("{kind}.json"));
+            let mut store=std::collections::HashMap::new();store.insert(path,"test account A data");
+            assert!(store.get(&b.file(kind).unwrap()).is_none());
+            assert_eq!(store.get(&same.file(kind).unwrap()),Some(&"test account A data"));
+        }
+        assert!(a.matches("https://example.test:443/","old-session"));
+        assert!(!a.matches("https://example.test","new-session"));
+        assert!(!a.matches("https://another.test","old-session"));
+        assert!(AccountCacheSession::new("https://example.test","","old-session").is_err());
     }
 }
