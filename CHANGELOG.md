@@ -1,5 +1,11 @@
 # Changelog / История изменений
 
+## [0.5.4] - 2026-12-31
+
+- Fit status labels, role badges and official role markers within the chat header.
+- Harden call, screen-share and remote-control permission lifecycles; preserve camera quality on restoration.
+- Strengthen server authentication, device binding, recovery and community repository validation.
+
 ## [0.5.2] - candidate
 
 ### Русский

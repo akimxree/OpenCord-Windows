@@ -1,7 +1,7 @@
 {
   "name": "opencord",
   "private": true,
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "OpenCord for Windows — privacy-first, end-to-end encrypted messaging, calls and communities built with Tauri, Rust and React.",
   "license": "MIT",
   "repository": {
@@ -44,7 +44,8 @@
     "test:ui:call": "node tests/ui-call-share.mjs",
     "test:ui:050": "node tests/ui-050.mjs && node tests/ui-clear-both.mjs",
     "test:ui:051": "node tests/ui-051.mjs && node tests/ui-privacy-051.mjs",
-    "test:ui:052": "node tests/ui-audit-052.mjs"
+    "test:ui:052": "node tests/ui-audit-052.mjs",
+    "test:ui:054": "node tests/ui-v054-identity.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

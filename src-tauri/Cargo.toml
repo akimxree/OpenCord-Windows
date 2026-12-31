@@ -1,7 +1,7 @@
 
 [package]
 name = "opencord"
-version = "0.5.3"
+version = "0.5.4"
 description = "OpenCord desktop client for Windows — end-to-end encrypted messaging, calls and communities"
 authors = ["OpenCord contributors"]
 license = "MIT"
