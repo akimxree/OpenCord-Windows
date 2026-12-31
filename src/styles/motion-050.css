@@ -1,0 +1,26 @@
+/* OpenCord 0.5.0 — motion feedback for newly added features.
+   No layout animation, no movement of live media/remote-control surfaces.
+   Respect the OS reduced-motion setting. */
+@keyframes oc-050-soft-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes oc-050-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .feature-view { animation: oc-050-fade-in 150ms ease-out both; }
+  .friend-qr, .profile-qr, .media-recorder, .media-message-recorder,
+  .pinned-message-list { animation: oc-050-soft-in 170ms cubic-bezier(.2,.8,.2,1) both; }
+  .waiting-call-banner { animation: oc-050-fade-in 140ms ease-out both; }
+  .notif-item, .friend-qr-button, .pinned-message-list .oc-btn {
+    transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out;
+  }
+  .friend-qr-button:active, .pinned-message-list .oc-btn:active { opacity: .8; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .feature-view, .friend-qr, .profile-qr, .media-recorder, .media-message-recorder,
+  .pinned-message-list, .waiting-call-banner { animation: none !important; }
+  .notif-item, .friend-qr-button, .pinned-message-list .oc-btn { transition: none !important; }
+}

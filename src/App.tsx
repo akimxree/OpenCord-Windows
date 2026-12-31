@@ -44,6 +44,7 @@ import {
 } from './features/chat/types';
 import './components/call/CallSupport.css';
 import './components/call/CallExperience.css';
+import './styles/motion-050.css';
 
 type PresenceTone = 'online' | 'do-not-disturb' | 'playing' | 'offline';
 function presenceTone(status: string | undefined): PresenceTone { return status === 'dnd' ? 'do-not-disturb' : status === 'playing' ? 'playing' : status === 'online' ? 'online' : 'offline'; }
