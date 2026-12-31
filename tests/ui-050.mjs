@@ -35,7 +35,7 @@ function mock(data){
         case 'friends_overview':return {friends:[data.alice,data.bob],incoming:[],outgoing:[],blocked:[]};
         case 'friends_search':return [data.bob];
         case 'presence_list':case 'local_outbox_load':case 'attachments_list':case 'devices_list':return [];
-        case 'check_updates':return {available:false,currentVersion:'0.4.8'};
+        case 'check_updates':return {available:false,currentVersion:'0.5.0'};
         case 'attachments_upload_recorded':{const id='media-'+args.mimeType;window.__mediaData=args.dataBase64;const message={id,senderId:data.self.id,content:'📎 recorded.webm',createdAt:new Date().toISOString()};return {message,attachment:{id:'a-'+id,messageId:id,originalFilename:'voice-test.webm',mimeType:args.mimeType,sizeBytes:1000,createdAt:message.createdAt}};}
         case 'attachments_preview':return 'data:'+args.mimeType+';base64,'+window.__mediaData;
         default:return null;
