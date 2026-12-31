@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none">
+  <title>OpenCord — Midnight</title>
+  <defs>
+    <linearGradient id="tile" x1="30" y1="8" x2="221" y2="251" gradientUnits="userSpaceOnUse"><stop stop-color="#1b222f"/><stop offset=".48" stop-color="#0d1119"/><stop offset="1" stop-color="#07090e"/></linearGradient>
+    <linearGradient id="edge" x1="20" y1="13" x2="237" y2="242" gradientUnits="userSpaceOnUse"><stop stop-color="#6b7e9c" stop-opacity=".48"/><stop offset=".5" stop-color="#263347" stop-opacity=".30"/><stop offset="1" stop-color="#556d94" stop-opacity=".56"/></linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(126 97) rotate(90) scale(123 142)" gradientUnits="userSpaceOnUse"><stop stop-color="#5074b7" stop-opacity=".18"/><stop offset="1" stop-color="#5074b7" stop-opacity="0"/></radialGradient>
+    <linearGradient id="upper" x1="44" y1="40" x2="190" y2="155" gradientUnits="userSpaceOnUse"><stop stop-color="#ffffff"/><stop offset=".28" stop-color="#e7eefb"/><stop offset=".62" stop-color="#8f9db8"/><stop offset="1" stop-color="#465b82"/></linearGradient>
+    <linearGradient id="lower" x1="67" y1="109" x2="212" y2="211" gradientUnits="userSpaceOnUse"><stop stop-color="#f0f3fb"/><stop offset=".48" stop-color="#a8b8d3"/><stop offset="1" stop-color="#5a7cb2"/></linearGradient>
+    <linearGradient id="connector" x1="54" y1="167" x2="203" y2="88" gradientUnits="userSpaceOnUse"><stop stop-color="#95b5ee"/><stop offset=".55" stop-color="#c5d5ef"/><stop offset="1" stop-color="#f4f7ff"/></linearGradient>
+  </defs>
+  <g id="tile-bg">
+    <rect x="2" y="2" width="252" height="252" rx="54" fill="url(#tile)" stroke="url(#edge)" stroke-width="2"/>
+    <rect x="3" y="3" width="250" height="250" rx="53" fill="url(#light)"/>
+  </g>
+  <g id="cord-mark">
+    <path d="M44 154V107c0-7 2-12 8-18L86 55c6-6 13-9 22-9h45c8 0 13 3 19 9l18 18-21 22-14-13c-3-3-6-4-10-4h-37c-6 0-11 3-16 8L44 134v20Z" fill="url(#upper)"/>
+    <path d="M212 102v47c0 7-2 12-8 18l-34 34c-6 6-13 9-22 9h-45c-8 0-13-3-19-9l-18-18 21-22 14 13c3 3 6 4 10 4h37c6 0 11-3 16-8l48-48v-20Z" fill="url(#lower)"/>
+    <path d="m158 133 36-38M65 165l24-24" stroke="url(#connector)" stroke-width="8" stroke-linecap="round"/>
+    <circle cx="194" cy="95" r="9" fill="#eff4ff"/><circle cx="65" cy="165" r="9" fill="#c6d6ef"/>
+    <circle cx="89" cy="141" r="7" fill="#dbe6f8"/>
+  </g>
+</svg>

@@ -1,39 +1,38 @@
-# <img src="public/opencord-icon.png" alt="" width="38"> OpenCord for Windows
+# <img src="docs/assets/brand.svg" alt="" width="38"> OpenCord for Windows
 
+<p align="center"><strong>Private conversations. Calls. Communities. Yours to control.</strong></p>
+<p align="center"><img src="docs/screenshots/hero.png" alt="OpenCord for Windows product preview" width="100%"></p>
 <p align="center">
-  <img src="docs/screenshots/hero.png" alt="OpenCord for Windows — private conversations, end-to-end encryption, calls and communities" width="100%">
-</p>
-
-<p align="center">
-  <a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/akimxree/OpenCord-Windows?style=for-the-badge&label=release&color=ff5a3d"></a>
+  <a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/akimxree/OpenCord-Windows?style=for-the-badge&amp;label=release&amp;color=82a7ff"></a>
   <a href="https://github.com/akimxree/OpenCord-Windows/actions/workflows/validate.yml"><img alt="Validation workflow" src="https://github.com/akimxree/OpenCord-Windows/actions/workflows/validate.yml/badge.svg"></a>
-  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/akimxree/OpenCord-Windows?style=for-the-badge&color=8b5cf6"></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2B-4f8cff?style=for-the-badge">
-  <img alt="Tauri 2 + Rust + React" src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React-191b22?style=for-the-badge">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/akimxree/OpenCord-Windows?style=for-the-badge&amp;color=293447"></a>
+  <img alt="64-bit Windows 10/11 with WebView2 Runtime." src="https://img.shields.io/badge/platform-Windows%2010%2F11-171d29?style=for-the-badge">
+  <img alt="Tauri 2 · Rust · React" src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React-293447?style=for-the-badge">
 </p>
-
-<p align="center">
-  <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Android">OpenCord for Android</a>
-</p>
+<p align="center"><a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Windows/">Website</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Android">Android client</a></p>
 
 ---
 
 <a id="english"></a>
-
 ## OpenCord for Windows
 
-**OpenCord is a privacy-first communication platform with end-to-end encrypted private messaging, real-time presence, voice and video calls, communities and self-hosting.** The client is a native Tauri 2 application with a Rust core and a React + TypeScript interface. The project ships as separate Windows and Android applications that connect to the same self-hosted OpenCord backend.
+OpenCord is an open-source messenger with device-encrypted direct-message text and attachment contents, real-time presence, WebRTC calls, screen sharing and persistent peer-to-peer communities. Windows and Android are separate native clients built with Tauri 2, Rust, React and TypeScript; both connect to the same OpenCord backend. The backend can be self-hosted.
 
-### Why OpenCord
+### Features
 
-- **Private by default.** Direct message text and attachments are encrypted on the user's device. The server stores ciphertext and routing metadata.
-- **Modern messaging.** Multiple conversations, search, replies, reactions, editing, deletion, receipts, encrypted local history and a safety number for session verification.
-- **People and presence.** Friend requests, blocking, avatars, live online status and privacy controls for profile, avatar, banner and last seen.
-- **Calls that fit the workspace.** WebRTC voice and video calls, screen sharing and a separate call chat panel. STUN works out of the box, while self-hosters can enable Coturn for NAT traversal.
-- **Communities and P2P.** The app includes a community interface, server-side guild configuration as Git-hosted YAML and manual-signalling peer-to-peer rooms without an OpenCord backend.
-- **Self-hosting in one command.** Docker Compose starts PostgreSQL, the Axum API, Caddy and an optional Coturn service. Secrets are generated locally and mounted from files.
-- **Operational care.** Signed update manifests, SHA-256 release checksums, TypeScript checks, production frontend builds, Rust tests and a large Chromium UI suite.
-- **Bilingual interface.** English and Russian localization, a responsive desktop layout and a purpose-built mobile layout.
+| Private messaging | People and calls | Communities |
+| --- | --- | --- |
+| Replies, reactions, editing, search, pins and personal or mutual chat deletion | Friend requests by QR or search, blocking, presence and profile privacy | Encrypted invitation cards in direct chats, explicit acceptance and verified reconnect |
+| Encrypted attachments, shared-media gallery and voice/video messages | Voice/video calls, call chat and device controls while connected | Local registry/history, roles, encrypted text and small files, voice and screen sharing |
+
+**Built for Windows**
+
+- Live call settings, a separate call-chat panel, adaptive screen quality and available system audio when supported.
+- In community voice, input and output selection is scoped to the room interface and does not change direct-call device preferences.
+- Windows can be a consent-based remote-control host or control another Windows peer, including from the Android client. Session-bound remote input is explicitly granted and revocable.
+- Context menus, chat/message pins, attachments gallery and compact call-chat composer preserve the selected conversation.
+
+The 0.5.4 release series expanded persistent community admission/retry, local media ownership and device routing, and hardened account/session/remote-input boundaries. See [release history](CHANGELOG.md) for individual releases; the download link always points to the latest published build.
 
 ### Screenshots
 
@@ -46,41 +45,43 @@
   <img src="docs/screenshots/profile.png" alt="Contact profile on Windows" width="49%">
 </p>
 
-The screenshots above are generated from the OpenCord interface by the automated UI render suite. UI copy is shown in the test locale.
-
-### Security at a glance
-
-- X3DH key agreement over X25519, HKDF-SHA256, ChaCha20-Poly1305 AEAD and a Double Ratchet with bounded skipped-message keys protect direct-message content.
-- Decrypted message text is cached in an encrypted local vault so reopening the same conversation does not consume a one-time ratchet key twice.
-- Each message is encrypted locally before it is sent. The backend does not receive plaintext direct messages or decrypted attachment contents.
-- **Visible to the server:** usernames, display names, public profile fields, conversation graph, timestamps, message sizes, attachment names and sizes, delivery metadata, reactions and call signalling metadata.
-- **Not yet exposed:** group/guild message transport is disabled until a group E2EE protocol is implemented. P2P rooms use a shared room key and manual offer/answer exchange, so they are intended for small trusted groups. They support encrypted text, small files, microphone voice and screen sharing, but not camera video. P2P media uses public STUN only and has no configured TURN relay.
-
-See [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) for the full threat model, cryptographic design and operational limits.
+Product screenshots are captured from the application with synthetic UI fixtures; UI copy is shown in the fixture locale.
 
 ### Download and install
 
-Download the current build from [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest):
+64-bit Windows 10/11 with WebView2 Runtime.
 
-- **OpenCord_0.4.8_x64-setup.exe** — recommended installer
-- **OpenCord_0.4.8_x64_en-US.msi** — MSI package for managed installation
-- **SHA256SUMS** — checksums for published artifacts
-- **manifest.json** — Ed25519-signed update manifest used by the built-in updater
+From [official GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest):
 
-The installer is currently not Authenticode-signed, so Windows SmartScreen may show a warning. Verify the SHA-256 checksum from the release page before running the installer.
+- `*_x64-setup.exe` — recommended installer.
+- `*_x64_en-US.msi` — managed installation package.
+- `SHA256SUMS` — checksums for published artifacts.
+- `manifest.json` — Ed25519-signed manifest used by the built-in updater.
+
+Windows packages are not Authenticode-signed; Windows SmartScreen may show a warning. Verify SHA-256 against the official release. Ed25519 signing of the updater manifest is separate from Authenticode.
+
+Read [installation and verification](docs/INSTALL.md).
+
+### Privacy and limits
+
+- Direct-message content uses X3DH key agreement (X25519), HKDF-SHA256, ChaCha20-Poly1305 and Double Ratchet. Decrypted history is cached in an encrypted local vault. The server stores ciphertext, not decrypted direct-message text or attachment contents.
+- Accounts, public profile fields, relationship/routing metadata, timestamps, sizes, attachment names, reactions, delivery metadata and call signalling metadata remain server-visible. WebRTC media is protected by transport security; endpoint/device trust still matters.
+- Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; transient files are not retained as history. Only one room actively connects at a time.
+- **The room owner must be online**, not necessarily in a voice channel. Joining and switching with active media require explicit confirmation. Offline owner deletion is processed after a verified notice arrives, not while a device is unreachable.
+- Community voice and screen sharing use direct WebRTC mesh with STUN only: restrictive NAT/firewalls can prevent a connection. Camera video in community rooms and server-hosted guild/group messaging are not supported. Application role controls are not a guarantee against modified clients or communication outside the room.
+
+See the [security model](docs/SECURITY_MODEL.md), [persistent community design](docs/persistent-p2p-communities.md) and [security reporting policy](SECURITY.md).
 
 ### Self-host your own server
 
-The repository includes the complete backend and deployment configuration:
+The repository includes Axum API, PostgreSQL, WebSocket signalling, Caddy and optional Coturn/FCM setup. Generate secrets locally using the supported Compose configuration:
 
 ~~~bash
 docker compose up -d --wait
 docker compose logs secrets-init
 ~~~
 
-The first account is created with the one-time bootstrap token printed by **secrets-init**. The client resolves its backend in this order: **OPENCORD_API_BASE**, then the stored **server.json**, then the compiled default. Release builds require HTTPS except for **localhost** and **127.0.0.1**.
-
-Read the complete guide in [docs/SELF_HOST.md](docs/SELF_HOST.md). It covers registration modes, invites, admin CLI, HTTPS, TURN, FCM, backups, restore and upgrades.
+The first account uses the one-time bootstrap token printed by **secrets-init**. Clients resolve the backend through `OPENCORD_API_BASE`, stored `server.json`, then the compiled default. Release builds require HTTPS except localhost/127.0.0.1. Read [self-hosting](docs/SELF_HOST.md) before deploying for registration modes, HTTPS, TURN, backups and recovery.
 
 ### Build from source
 
@@ -115,11 +116,12 @@ Artifacts are written to **src-tauri/target/release/bundle/**.
 npm run typecheck
 npm run build
 npm run test:ui
+npm run test:ui:054
 cargo test --locked --manifest-path server/Cargo.toml
 cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
 ~~~
 
-The Chromium UI suite exercises desktop and 390 px mobile layouts with a seeded Tauri IPC mock. GitHub Actions runs the frontend build, UI suite, Rust server tests and Rust client library tests on every push and pull request.
+GitHub Actions runs build, Rust tests and browser checks. The browser suite uses synthetic Tauri IPC, synthetic accounts and real WebRTC where applicable; native media/device behavior also needs real device testing. A successful synthetic test is not a guarantee about every device or network.
 
 ### Repository map
 
@@ -127,7 +129,7 @@ The Chromium UI suite exercises desktop and 390 px mobile layouts with a seeded 
 server/                  Axum API, WebSocket gateway, PostgreSQL migrations, admin CLI
 src-tauri/               Rust client core: E2EE, storage, sync, calls, attachments, updates
 src/                     React + TypeScript user interface
-src/features/p2p/        Manual-signalling, encrypted P2P rooms
+src/features/p2p/        Persistent, encrypted peer-to-peer rooms
 src/features/server/     Server selection utilities
 scripts/                 Release signing, icon generation, load testing and helpers
 tests/                   Chromium UI and P2P integration checks
@@ -148,210 +150,60 @@ public/                  Static icons and web assets
 | [Release engineering](docs/RELEASING.md) | Versioning, signing, update manifests, GitHub releases and verification |
 | [FAQ](docs/FAQ.md) | Common product, privacy and operational questions |
 | [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Guild configuration, self-host and P2P design record |
-| [Release checklist 0.4.8](docs/RELEASE_CHECKLIST.md) | Snapshot of the current release verification |
+| [Release checklist](docs/RELEASE_CHECKLIST.md) | Historical release verification snapshot |
 | [Security policy](SECURITY.md) | Responsible vulnerability reporting |
 | [Contributing](CONTRIBUTING.md) | Feedback and contribution policy |
 | [Support](SUPPORT.md) | Where to ask for help |
 | [Support the project](docs/FUNDING.md) | Ways to support the project financially |
 | [Changelog](CHANGELOG.md) | Version history |
+| [Persistent P2P communities](docs/persistent-p2p-communities.md) | Saved rooms, admission, reconnect, role and media limits |
 
-### Current status
-
-- **Current application version:** 0.4.8
-- **Current server version:** 0.4.1
-- **License:** MIT
-- **Other client:** [OpenCord for Android](https://github.com/akimxree/OpenCord-Android)
-- **Default public server:** https://akimx.duckdns.org
-
-Known limitations are tracked transparently in the changelog, security model and release checklist. The Windows installer does not yet carry an Authenticode signature. Guild messages are disabled until group E2EE is available. P2P rooms provide encrypted text, small files, microphone voice and screen sharing, without camera video or a TURN relay. Remote input can control a Windows host; Android can control Windows but cannot yet be controlled remotely itself.
-
-### Contributing, support and security
-
-Bug reports and feature requests are welcome through GitHub Issues. OpenCord is maintained as a closed-contribution project, so external pull requests are not accepted at this time, as described in [CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately according to [SECURITY.md](SECURITY.md).
-
-### License
-
-OpenCord is released under the [MIT License](LICENSE).
-
-### Support the project
-
-OpenCord is free and open source. Financial support is voluntary and does not change access to features. It helps cover the public server, the domain, code-signing and the time spent on fixes and releases.
-
-<p align="center">
-  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-ff6a00?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
-  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-ff4d4f?style=for-the-badge"></a>
-  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-8b5cf6?style=for-the-badge"></a>
-  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-f7931a?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
-</p>
-
-Every method, including cryptocurrency networks and addresses, is listed on the [funding page](docs/FUNDING.md). Thank you for supporting the project.
+Bug reports and feature requests are welcome via [GitHub Issues](https://github.com/akimxree/OpenCord-Windows/issues). External pull requests are not accepted at this time. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Released under the [MIT License](LICENSE).
 
 ---
 
 <a id="русский"></a>
-
 ## OpenCord для Windows
 
-**OpenCord — платформа общения с приоритетом приватности: сквозное шифрование личных сообщений, статусы присутствия в реальном времени, голосовые и видеозвонки, сообщества и самостоятельный хостинг.** Клиент построен на Tauri 2 с ядром на Rust и интерфейсом на React + TypeScript. Windows- и Android-приложения развиваются в отдельных репозиториях и работают с одним self-hosted сервером OpenCord.
+OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
 
-### Что умеет OpenCord
+### Возможности
 
-- **Приватность по умолчанию.** Текст личных сообщений и вложения шифруются на устройстве пользователя. Сервер получает шифротекст и метаданные маршрутизации.
-- **Современный мессенджер.** Несколько диалогов, поиск, ответы с цитатами, реакции, редактирование, удаление, статусы доставки и прочтения, зашифрованная локальная история и код безопасности сессии.
-- **Люди и присутствие.** Заявки в друзья, блокировка, аватарки, актуальные статусы «в сети» и настройки приватности профиля, аватарки, баннера и последнего визита.
-- **Звонки внутри рабочего пространства.** Голосовые и видеозвонки на WebRTC, демонстрация экрана и отдельная панель чата во время звонка. STUN работает сразу, а для self-host можно включить Coturn.
-- **Сообщества и P2P.** В приложении есть раздел сообществ, конфигурация гильдий в Git в виде YAML и P2P-комнаты с ручным обменом кодами без сервера OpenCord.
-- **Self-host одной командой.** Docker Compose запускает PostgreSQL, Axum API, Caddy и дополнительный Coturn. Секреты генерируются локально и передаются через файлы.
-- **Надёжная эксплуатация.** Подписанные манифесты обновлений, контрольные суммы SHA-256, автоматические проверки TypeScript, сборка фронтенда, тесты Rust и большой набор UI-проверок в Chromium.
-- **Два языка интерфейса.** Русский и английский, адаптивный desktop-интерфейс и отдельная мобильная компоновка.
+- Личные чаты: поиск, ответы, реакции, редактирование, закрепления, удаление переписки у себя или у обоих после подтверждения.
+- Галерея вложений, голосовые и видеосообщения с компактными элементами управления.
+- Друзья и заявки через поиск или QR, статусы, уведомления, настройки приватности и блокировки.
+- В сообществах: приглашения в защищённой личной переписке, явное принятие, повторное подключение проверенного устройства, отдельная история и роли, текст, небольшие файлы, голос и демонстрация экрана.
 
-### Скриншоты
+**Особенности Windows**
 
-<p align="center">
-  <img src="docs/screenshots/chat.png" alt="Encrypted chat on Windows" width="49%">
-  <img src="docs/screenshots/friends.png" alt="Friends and requests on Windows" width="49%">
-</p>
-<p align="center">
-  <img src="docs/screenshots/notifications.png" alt="Notifications and sound settings on Windows" width="49%">
-  <img src="docs/screenshots/profile.png" alt="Contact profile on Windows" width="49%">
-</p>
-
-Изображения выше создаются автоматическим UI-рендером OpenCord. Подписи интерфейса показаны на языке тестовой локали.
-
-### Безопасность кратко
-
-- Для личной переписки используются X3DH на X25519, HKDF-SHA256, ChaCha20-Poly1305 и Double Ratchet с ограниченным кэшем пропущенных ключей.
-- Расшифрованный текст сохраняется в локальном шифрованном хранилище, чтобы повторное открытие диалога не расходовало одноразовый ключ ratchet ещё раз.
-- Каждое сообщение шифруется на устройстве до отправки. Сервер не получает открытый текст личных сообщений и содержимое вложений.
-- **Сервер видит:** имена пользователей и отображаемые имена, публичные поля профиля, граф переписок, время, размеры сообщений, имена и размеры вложений, метаданные доставки, реакции и метаданные сигналинга звонков.
-- **Пока недоступно:** передача сообщений гильдий отключена до внедрения группового E2EE. P2P-комнаты используют общий ключ комнаты и ручной обмен offer/answer и рассчитаны на небольшие доверенные группы. Поддерживаются зашифрованный текст, небольшие файлы, голос с микрофона и демонстрация экрана; камера как видео и TURN-ретранслятор пока не поддерживаются. P2P-медиа использует только публичный STUN.
-
-Полная модель угроз и ограничения описаны в [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md).
+- Демонстрация экрана и доступного системного звука, голосовые и видеозвонки, настройки и переписка во время звонка.
+- В голосовом канале выбор микрофона и аудиовыхода не меняет настройки личных звонков.
+- Удалённое управление Windows с явного разрешения, в том числе с Android. Доступ ограничен звонком и может быть отозван.
+- Контекстные меню, закрепления, галерея вложений и компактная панель переписки во время звонка.
 
 ### Установка
 
-Скачайте актуальную сборку в разделе [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest):
+64-битная Windows 10 или Windows 11 с WebView2 Runtime. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
 
-- **OpenCord_0.4.8_x64-setup.exe** — рекомендуемый установщик
-- **OpenCord_0.4.8_x64_en-US.msi** — MSI-пакет для централизованной установки
-- **SHA256SUMS** — контрольные суммы опубликованных файлов
-- **manifest.json** — подписанный Ed25519-манифест обновлений
+Установщики не имеют подписи Authenticode; Windows SmartScreen может показать предупреждение. Сверяйте SHA-256 с официальным релизом. Подпись Ed25519 манифеста обновления не заменяет Authenticode.
 
-Установщик пока не подписан сертификатом Authenticode, поэтому Windows SmartScreen может показать предупреждение. Перед запуском сверьте SHA-256 с опубликованным значением.
+### Приватность и ограничения
 
-### Собственный сервер
+Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; временные файлы в историю не входят.
 
-В репозитории находятся исходники backend и конфигурация развёртывания:
+Для активного подключения **владелец сообщества должен быть онлайн**, но ему не обязательно входить в голосовой канал. Активна одна комната; переключение с работающим голосом или демонстрацией требует подтверждения. Удаление комнаты у офлайн-участника применяется после получения проверенного уведомления. P2P-связь зависит от сети, встроенный TURN для сообществ отсутствует; видео с камеры в сообществах и серверные групповые сообщения пока не поддерживаются.
 
-~~~bash
-docker compose up -d --wait
-docker compose logs secrets-init
-~~~
+Подробнее: [модель безопасности](docs/SECURITY_MODEL.md), [устройство P2P-сообществ](docs/persistent-p2p-communities.md), [самостоятельное развёртывание](docs/SELF_HOST.md), [разработка](docs/DEVELOPMENT.md) и [история версий](CHANGELOG.md).
 
-Первый аккаунт создаётся с одноразовым bootstrap-токеном, который печатает **secrets-init**. Клиент выбирает backend в таком порядке: **OPENCORD_API_BASE**, затем сохранённый **server.json**, затем встроенный адрес. Release-сборки требуют HTTPS для всех адресов, кроме **localhost** и **127.0.0.1**.
+### Поддержка проекта / Support the project
 
-Подробная инструкция находится в [docs/SELF_HOST.md](docs/SELF_HOST.md). В ней описаны режимы регистрации, приглашения, admin CLI, HTTPS, TURN, FCM, резервное копирование, восстановление и обновление.
-
-### Сборка из исходников
-
-**Требования**
-
-- Windows 10 or Windows 11 (64-bit)
-- WebView2 Runtime
-- Node.js 20 or newer and npm
-- Rust stable toolchain
-- Visual Studio Build Tools with the Desktop development with C++ workload
-
-**Установка и запуск**
-
-~~~bash
-npm ci
-npm run tauri dev
-~~~
-
-**Релизная сборка**
-
-~~~bash
-npm ci
-npm run typecheck
-npm run build
-npm run tauri build
-~~~
-Артефакты создаются в **src-tauri/target/release/bundle/**.
-
-### Тесты и проверки
-
-~~~bash
-npm run typecheck
-npm run build
-npm run test:ui
-cargo test --locked --manifest-path server/Cargo.toml
-cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
-~~~
-
-Chromium UI-набор проверяет desktop- и мобильную компоновку шириной 390 px с заранее подготовленным Tauri IPC mock. GitHub Actions запускает сборку фронтенда, UI-тесты, тесты Rust-сервера и библиотечные тесты Rust-клиента при каждом push и pull request.
-
-### Структура репозитория
-
-~~~text
-server/                  Axum API, WebSocket, миграции PostgreSQL, admin CLI
-src-tauri/               ядро Rust: E2EE, хранилище, синхронизация, звонки, вложения, обновления
-src/                     интерфейс React + TypeScript
-src/features/p2p/        P2P-комнаты с ручным сигналингом и шифрованием
-src/features/server/     утилиты выбора сервера
-scripts/                 подпись релизов, генерация иконок, нагрузочные тесты
-tests/                   UI- и P2P-проверки в Chromium
-docs/                    установка, архитектура, безопасность, разработка и эксплуатация
-deploy/                  reverse proxy, резервное копирование и миграционные скрипты
-public/                  статические иконки и веб-ресурсы
-~~~
-
-### Документация
-
-| Документ | Назначение |
-| --- | --- |
-| [Руководство по установке](docs/INSTALL.md) | Установка, обновление, проверка контрольных сумм и диагностика |
-| [Архитектура](docs/ARCHITECTURE.md) | Компоненты, потоки данных, хранилище, E2EE и схема развёртывания |
-| [Модель безопасности](docs/SECURITY_MODEL.md) | Модель угроз, работа с ключами, метаданные и ограничения |
-| [Руководство разработчика](docs/DEVELOPMENT.md) | Инструменты, структура, рабочий процесс, тесты и отладка |
-| [Self-host](docs/SELF_HOST.md) | Развёртывание одной командой, секреты, приглашения, HTTPS, TURN, FCM и backup |
-| [Релизный процесс](docs/RELEASING.md) | Версии, подпись, манифесты обновлений, GitHub Releases и проверка артефактов |
-| [FAQ](docs/FAQ.md) | Частые вопросы о продукте, приватности и эксплуатации |
-| [ADR-0001](docs/ADR-0001-guilds-selfhost-p2p.md) | Проектное решение по гильдиям, self-host и P2P |
-| [Чек-лист релиза 0.4.8](docs/RELEASE_CHECKLIST.md) | Снимок проверки текущего релиза |
-| [Политика безопасности](SECURITY.md) | Приватное сообщение об уязвимостях |
-| [Участие в проекте](CONTRIBUTING.md) | Порядок обратной связи и предложений |
-| [Поддержка](SUPPORT.md) | Куда обращаться за помощью |
-| [Поддержка проекта](docs/FUNDING.md) | Способы поддержать проект финансово |
-| [Changelog](CHANGELOG.md) | История версий |
-
-### Текущий статус
-
-- **Версия приложения:** 0.4.8
-- **Версия сервера:** 0.4.1
-- **Лицензия:** MIT
-- **Другая платформа:** [OpenCord для Android](https://github.com/akimxree/OpenCord-Android)
-- **Публичный сервер по умолчанию:** https://akimx.duckdns.org
-
-Известные ограничения прозрачно перечислены в changelog, модели безопасности и чек-листе релиза. Windows-установщик пока не имеет подписи Authenticode. Сообщения гильдий отключены до появления группового E2EE. P2P-комнаты поддерживают текст, небольшие файлы, голос с микрофона и демонстрацию экрана, но не камеру и не TURN-ретрансляцию.
-
-### Обратная связь и безопасность
-
-Сообщения об ошибках и предложения принимаются через GitHub Issues. Проект развивается в режиме закрытого участия, поэтому внешние pull request сейчас не принимаются — порядок описан в [CONTRIBUTING.md](CONTRIBUTING.md). Об уязвимостях сообщайте приватно по правилам [SECURITY.md](SECURITY.md).
-
-### Лицензия
-
-Проект распространяется по лицензии [MIT](LICENSE).
-
-### Поддержка проекта
-
-OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не влияет на доступ к функциям приложения. Она помогает оплачивать публичный сервер, домен, подпись сборок и время, которое уходит на исправления и релизы.
+OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не влияет на доступ к функциям. OpenCord is free and open source; voluntary support helps cover infrastructure and maintenance.
 
 <p align="center">
-  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-ff6a00?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
-  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-ff4d4f?style=for-the-badge"></a>
-  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-8b5cf6?style=for-the-badge"></a>
-  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-f7931a?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
+  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-293447?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
+  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-293447?style=for-the-badge"></a>
+  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-293447?style=for-the-badge"></a>
+  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-293447?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
 </p>
 
-Все способы, включая сети и адреса криптокошельков, собраны в [разделе о поддержке](docs/FUNDING.md). Спасибо, что помогаете проекту.
+All funding methods: [docs/FUNDING.md](docs/FUNDING.md). Об ошибках и предложениях сообщайте через [Issues](https://github.com/akimxree/OpenCord-Windows/issues); об уязвимостях — приватно по [SECURITY.md](SECURITY.md).
