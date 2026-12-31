@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::{error::AppError, state::AppState};
 
-use super::devices::{header_device_key, upsert_current_device};
+use super::devices::authenticated_device_key;
 use super::messages::authenticated_user;
 
 const TRANSFER_TTL_MINUTES: i64 = 10;
@@ -104,8 +104,7 @@ pub async fn start(
     Json(input): Json<TransferStartInput>,
 ) -> Result<Json<TransferStartDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let source_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
-    upsert_current_device(&state, user_id, &headers).await.map_err(|_| AppError::Internal)?;
+    let source_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (source_id, _, _, _) = active_device(&state, user_id, source_key).await?;
     let target = sqlx::query(
         "SELECT id, name, x25519_identity_public FROM devices \
@@ -161,7 +160,7 @@ pub async fn claim(
     Json(input): Json<TransferClaimInput>,
 ) -> Result<Json<TransferClaimDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let target_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let target_key = authenticated_device_key(&state,&headers,user_id).await?;
     let limiter_key = format!("history-transfer-claim:{user_id}");
     if !state.login_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     let normalized = normalize_code(&input.code);
@@ -202,7 +201,7 @@ pub async fn upload_bundle(
     Json(input): Json<BundleUploadInput>,
 ) -> Result<StatusCode, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let source_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let source_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (source_id, source_public_key, _, _) = active_device(&state, user_id, source_key).await?;
     let ephemeral = decode_exact(&input.ephemeral_public, 32).ok_or(AppError::BadRequest)?;
     let _nonce = decode_exact(&input.nonce, 12).ok_or(AppError::BadRequest)?;
@@ -229,12 +228,13 @@ pub async fn upload_bundle(
     });
     UnparsedPublicKey::new(&ED25519, &source_public).verify(payload.as_bytes(), &signature).map_err(|_| AppError::BadRequest)?;
 
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE device_history_transfers SET ephemeral_public=$1, nonce=$2, signature=$3, \
-           ciphertext=$4, ciphertext_sha256=$5 WHERE id=$6 AND source_device_id=$7"
+           ciphertext=$4, ciphertext_sha256=$5 WHERE id=$6 AND source_device_id=$7 AND revoked_at IS NULL AND completed_at IS NULL AND expires_at>now()"
     ).bind(input.ephemeral_public.trim()).bind(input.nonce.trim()).bind(input.signature.trim())
         .bind(&ciphertext).bind(&ciphertext_sha256).bind(id).bind(source_id)
-        .execute(&state.db).await.map_err(|_| AppError::Internal)?;
+         .execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    if updated.rows_affected()==0 { return Err(AppError::NotFound); }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -261,7 +261,7 @@ pub async fn download_bundle(
     headers: HeaderMap,
 ) -> Result<Json<BundleDownloadDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let target_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let target_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (target_id, _, _, _) = active_device(&state, user_id, target_key).await?;
     let row = sqlx::query(
         "SELECT t.source_device_id, t.target_device_id, t.code_hash, t.ephemeral_public, t.nonce, \
@@ -296,7 +296,7 @@ pub async fn complete(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let target_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let target_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (target_id, _, _, _) = active_device(&state, user_id, target_key).await?;
     let result = sqlx::query(
         "UPDATE device_history_transfers SET completed_at=now(), ciphertext=NULL \
@@ -312,7 +312,7 @@ pub async fn revoke(
     headers: HeaderMap,
 ) -> Result<StatusCode, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let device_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let device_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (device_id, _, _, _) = active_device(&state, user_id, device_key).await?;
     let result = sqlx::query(
         "UPDATE device_history_transfers SET revoked_at=now(), ciphertext=NULL \
@@ -343,7 +343,7 @@ pub async fn list(
     headers: HeaderMap,
 ) -> Result<Json<Vec<TransferStatusDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let device_key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let device_key = authenticated_device_key(&state,&headers,user_id).await?;
     let (device_id, _, _, _) = active_device(&state, user_id, device_key).await?;
     let rows = sqlx::query(
         "SELECT id, source_device_id, target_device_id, created_at, expires_at, claimed_at, \

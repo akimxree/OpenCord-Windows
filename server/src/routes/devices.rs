@@ -44,18 +44,58 @@ pub(crate) fn header_device_public_key(headers: &HeaderMap) -> Option<String> {
     Some(B64.encode(bytes))
 }
 
-/// Registers or updates the device identified by request headers for a user.
-pub(crate) async fn upsert_current_device(state: &AppState, user_id: Uuid, headers: &HeaderMap) -> Result<Option<Uuid>, sqlx::Error> {
+/// Fresh password-authenticated login only. A legitimate key reset revokes
+/// old sessions and prekeys atomically before binding the replacement key.
+pub(crate) async fn register_login_device(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, user_id: Uuid, headers: &HeaderMap) -> Result<Option<Uuid>, AppError> {
     let Some(key) = header_device_key(headers) else { return Ok(None); };
     let name = header_device_name(headers);
     let platform = header_device_platform(headers);
     let public_key = header_device_public_key(headers);
-    sqlx::query_scalar::<_, Uuid>(
-        "INSERT INTO devices (id, user_id, device_key, name, platform, public_key, public_key_updated_at) VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 IS NULL THEN NULL ELSE now() END) \
-         ON CONFLICT (user_id, device_key) DO UPDATE SET name=EXCLUDED.name, platform=EXCLUDED.platform, last_seen_at=now(), revoked_at=NULL, \
-         public_key=COALESCE(EXCLUDED.public_key, devices.public_key), \
-         public_key_updated_at=CASE WHEN EXCLUDED.public_key IS NOT NULL THEN now() ELSE devices.public_key_updated_at END RETURNING id"
-    ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).bind(&platform).bind(public_key).fetch_one(&state.db).await.map(Some)
+    // Installed clients preserve device.json when clearing the local signing key.
+    // After fresh password verification, accept that key reset without leaving
+    // sessions, stale prekeys or pending history transfers tied to the old key.
+    let existing = sqlx::query("SELECT id, public_key FROM devices WHERE user_id=$1 AND device_key=$2 FOR UPDATE")
+        .bind(user_id).bind(key).fetch_optional(&mut **tx).await.map_err(|_| AppError::Internal)?;
+    if let Some(existing) = existing {
+        let id: Uuid = existing.try_get("id").map_err(|_| AppError::Internal)?;
+        let old: Option<String> = existing.try_get("public_key").map_err(|_| AppError::Internal)?;
+        if let (Some(old), Some(new)) = (old.as_ref(), public_key.as_ref()) {
+            if old != new {
+                sqlx::query("DELETE FROM presence_connections WHERE session_id IN (SELECT id FROM sessions WHERE device_id=$1)")
+                    .bind(id).execute(&mut **tx).await.map_err(|_| AppError::Internal)?;
+                sqlx::query("UPDATE sessions SET revoked_at=now() WHERE device_id=$1 AND revoked_at IS NULL")
+                    .bind(id).execute(&mut **tx).await.map_err(|_| AppError::Internal)?;
+                sqlx::query("DELETE FROM device_one_time_prekeys WHERE device_id=$1")
+                    .bind(id).execute(&mut **tx).await.map_err(|_| AppError::Internal)?;
+                sqlx::query("UPDATE device_history_transfers SET revoked_at=now(), ciphertext=NULL WHERE (source_device_id=$1 OR target_device_id=$1 OR claimed_by_device_id=$1) AND revoked_at IS NULL AND completed_at IS NULL")
+                    .bind(id).execute(&mut **tx).await.map_err(|_| AppError::Internal)?;
+                sqlx::query("UPDATE devices SET public_key=$2, public_key_updated_at=now(), x25519_identity_public=NULL, signed_prekey_public=NULL, signed_prekey_signature=NULL, signed_prekey_created_at=NULL WHERE id=$1")
+                    .bind(id).bind(new).execute(&mut **tx).await.map_err(|_| AppError::Internal)?;
+            }
+        }
+    }
+    let row = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO devices (id,user_id,device_key,name,platform,public_key,public_key_updated_at) VALUES ($1,$2,$3,$4,$5,$6,CASE WHEN $6 IS NULL THEN NULL ELSE now() END) \
+         ON CONFLICT (user_id,device_key) DO UPDATE SET name=EXCLUDED.name,platform=EXCLUDED.platform,last_seen_at=now(),revoked_at=NULL, \
+         public_key=COALESCE(devices.public_key,EXCLUDED.public_key), \
+         public_key_updated_at=CASE WHEN devices.public_key IS NULL AND EXCLUDED.public_key IS NOT NULL THEN now() ELSE devices.public_key_updated_at END \
+         WHERE devices.public_key IS NULL OR EXCLUDED.public_key IS NULL OR devices.public_key=EXCLUDED.public_key RETURNING id"
+    ).bind(Uuid::new_v4()).bind(user_id).bind(key).bind(&name).bind(&platform).bind(public_key).fetch_optional(&mut **tx).await.map_err(|_| AppError::Internal)?;
+    row.map(Some).ok_or(AppError::Forbidden)
+}
+
+/// Device-sensitive requests must match the device bound to the bearer session.
+/// Legacy sessions lacking a bound device may use account APIs, but need fresh
+/// password login before publishing prekeys or transferring device history.
+pub(crate) async fn authenticated_device_key(state: &AppState, headers: &HeaderMap, user_id: Uuid) -> Result<Uuid, AppError> {
+    let key=header_device_key(headers).ok_or(AppError::BadRequest)?;
+    let (owner,session)=super::messages::authenticated_session(state,headers).await?;
+    if owner!=user_id { return Err(AppError::Unauthorized); }
+    let registered: Option<Option<String>>=sqlx::query_scalar("SELECT d.public_key FROM sessions s JOIN devices d ON d.id=s.device_id AND d.user_id=s.user_id WHERE s.id=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND d.device_key=$2 AND d.revoked_at IS NULL")
+        .bind(session).bind(key).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
+    let Some(registered)=registered else { return Err(AppError::Unauthorized); };
+    if headers.contains_key("x-opencord-device-public-key") && header_device_public_key(headers)!=registered { return Err(AppError::Unauthorized); }
+    Ok(key)
 }
 
 #[derive(Serialize)]
@@ -73,7 +113,7 @@ pub struct DeviceDto {
 
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<axum::Json<Vec<DeviceDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let current_key = header_device_key(&headers);
+    let current_key = authenticated_device_key(&state,&headers,user_id).await.ok();
     let rows = sqlx::query(
         "SELECT id, device_key, name, platform, created_at, last_seen_at, revoked_at, public_key FROM devices WHERE user_id=$1 ORDER BY last_seen_at DESC"
     ).bind(user_id).fetch_all(&state.db).await.map_err(|e| { tracing::error!(error = %e, "device list failed"); AppError::Internal })?;
@@ -100,6 +140,7 @@ pub async fn revoke(
 ) -> Result<StatusCode, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE").bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let revoked: Option<Uuid> = sqlx::query_scalar(
         "UPDATE devices SET revoked_at=now() WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL RETURNING id"
     ).bind(device_id).bind(user_id).fetch_optional(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "device revoke failed"); AppError::Internal })?;
@@ -142,7 +183,7 @@ pub async fn publish_prekeys(
     axum::Json(input): axum::Json<PrekeyPublishInput>,
 ) -> Result<StatusCode, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let key = authenticated_device_key(&state,&headers,user_id).await?;
     let row = sqlx::query("SELECT id, public_key FROM devices WHERE user_id=$1 AND device_key=$2 AND revoked_at IS NULL")
         .bind(user_id).bind(key).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?
         .ok_or(AppError::BadRequest)?;
@@ -239,6 +280,7 @@ pub async fn conversation_prekey_bundle(
     let device_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT d.id FROM devices d JOIN conversation_members m ON m.user_id=d.user_id \
          WHERE m.conversation_id=$1 AND d.user_id<>$2 AND d.revoked_at IS NULL \
+         AND EXISTS (SELECT 1 FROM conversation_members own WHERE own.conversation_id=$1 AND own.user_id=$2) \
          AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL AND d.signed_prekey_public IS NOT NULL \
          ORDER BY d.last_seen_at DESC LIMIT 1"
     ).bind(conversation_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
@@ -265,7 +307,7 @@ pub async fn prekey_status(
     headers: HeaderMap,
 ) -> Result<axum::Json<PrekeyStatusDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let key = header_device_key(&headers).ok_or(AppError::BadRequest)?;
+    let key = authenticated_device_key(&state,&headers,user_id).await?;
     let available_otp: i64 = sqlx::query_scalar(
         "SELECT COUNT(o.key_id) FROM devices d LEFT JOIN device_one_time_prekeys o \
          ON o.device_id=d.id AND o.used_at IS NULL \
@@ -333,6 +375,7 @@ pub async fn conversation_identity(
         "SELECT d.user_id, d.id, d.device_key, d.public_key, d.x25519_identity_public \
          FROM devices d JOIN conversation_members m ON m.user_id=d.user_id \
          WHERE m.conversation_id=$1 AND d.user_id<>$2 AND d.revoked_at IS NULL \
+         AND EXISTS (SELECT 1 FROM conversation_members own WHERE own.conversation_id=$1 AND own.user_id=$2) \
          AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL \
          ORDER BY d.last_seen_at DESC LIMIT 1"
     ).bind(conversation_id).bind(requester_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;

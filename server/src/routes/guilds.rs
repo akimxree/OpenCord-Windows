@@ -51,43 +51,47 @@ fn perm_view_channel() -> u64 { perm("view_channel") }
 // Pure validation helpers (unit-tested)
 // ---------------------------------------------------------------------------
 
-/// Only https://, ssh://, git@host:path and file:// (local bare repos for
-/// tests) are accepted. Rejects option-like values, ext:: helpers, http://.
-pub fn validate_git_remote_url(url: &str) -> Result<(), &'static str> {
-    let url = url.trim();
-    if url.is_empty() || url.len() > 512 {
-        return Err("URL пустой или слишком длинный");
+/// Server-side Git is a network boundary, not a general URL fetcher. Public
+/// providers are allowed by default; self-host operators may add exact trusted
+/// HTTPS hostnames, never user-supplied SSH/file URLs, credentials or ports.
+fn remote_host(url:&str)->Result<String,&'static str>{
+    let raw=url.trim();
+    if raw.is_empty() || raw.len()>512 || raw.chars().any(|c|c.is_whitespace()||c.is_control()) { return Err("Некорректный URL"); }
+    let parsed=reqwest::Url::parse(raw).map_err(|_|"Некорректный URL")?;
+    if parsed.scheme()!="https" || parsed.port().is_some() || !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() { return Err("Разрешён только HTTPS без порта, учётных данных и параметров"); }
+    let host=parsed.domain().ok_or("Требуется имя разрешённого Git-хоста")?;
+    let authority=raw.strip_prefix("https://").and_then(|v|v.split('/').next()).ok_or("Некорректный HTTPS URL")?;
+    if !authority.eq_ignore_ascii_case(host) { return Err("Некорректный Git-хост"); }
+    let configured=std::env::var("OPENCORD_GUILD_GIT_HTTPS_HOSTS").unwrap_or_default();
+    let allowed=["github.com","gitlab.com","bitbucket.org"].into_iter().chain(configured.split(',').map(str::trim)).any(|entry|host.eq_ignore_ascii_case(entry));
+    if !allowed { return Err("Git-хост не разрешён администратором сервера"); }
+    Ok(host.to_string())
+}
+
+pub fn validate_git_remote_url(url:&str)->Result<(),&'static str>{ remote_host(url).map(|_|()) }
+
+fn public_git_ip(ip:std::net::IpAddr)->bool {
+    match ip {
+        std::net::IpAddr::V4(v)=>{
+            let [a,b,c,_]=v.octets();
+            !v.is_private()&&!v.is_loopback()&&!v.is_link_local()&&!v.is_multicast()&&!v.is_broadcast()&&!v.is_documentation()&&!v.is_unspecified()
+                && a!=0 && a<224 && !(a==100&&(64..=127).contains(&b)) && !(a==192&&b==0&&c==0) && !(a==198&&(b==18||b==19))
+        },
+        std::net::IpAddr::V6(v)=>{let segments=v.segments();(segments[0]&0xe000)==0x2000 && !(segments[0]==0x2001 && segments[1]==0xdb8)}
     }
-    if url.starts_with('-') {
-        return Err("URL не может начинаться с дефиса");
-    }
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("URL содержит пробелы или управляющие символы");
-    }
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        if url.len() <= "https://".len() || url["https://".len()..].starts_with('/') {
-            return Err("URL без хоста");
-        }
-        return Ok(());
-    }
-    if lower.starts_with("ssh://") {
-        if url.len() <= "ssh://".len() {
-            return Err("URL без хоста");
-        }
-        return Ok(());
-    }
-    if lower.starts_with("file:///") {
-        return Ok(());
-    }
-    if let Some(rest) = url.strip_prefix("git@") {
-        if let Some((host, path)) = rest.split_once(':') {
-            if !host.is_empty() && !path.is_empty() && !path.starts_with('/') {
-                return Ok(());
-            }
-        }
-    }
-    Err("Поддерживаются только https://, ssh://, git@host:path и file:// (локальные тесты)")
+}
+
+async fn pinned_git_resolve(url:&str)->Result<Option<String>,String>{
+    // Existing local repository fixtures are strictly unit-test-only.
+    if cfg!(test)&&url.starts_with("file:///"){return Ok(None);}
+    let host=remote_host(url).map_err(str::to_string)?;
+    let addresses=tokio::time::timeout(std::time::Duration::from_secs(8),tokio::net::lookup_host((host.as_str(),443))).await.map_err(|_|"Git DNS timeout".to_string())?.map_err(|_|"Git DNS lookup failed".to_string())?.map(|a|a.ip()).collect::<Vec<_>>();
+    if addresses.is_empty() || addresses.iter().any(|ip|!public_git_ip(*ip)){return Err("Git host resolves to a non-public address".into());}
+    // Git/libcurl pin this exact prevalidated address, preventing a second
+    // lookup (DNS rebinding) between validation and network connection.
+    let selected=addresses.iter().find(|ip|ip.is_ipv4()).unwrap_or(&addresses[0]);
+    let address=match selected{std::net::IpAddr::V4(v)=>v.to_string(),std::net::IpAddr::V6(v)=>format!("[{v}]")};
+    Ok(Some(format!("{host}:443:{address}")))
 }
 
 pub fn validate_branch_name(branch: &str) -> Result<(), &'static str> {
@@ -207,23 +211,39 @@ pub(crate) enum FetchError {
     Invalid(Vec<ConfigIssue>),
 }
 
-async fn git(args: &[String]) -> Result<std::process::Output, String> {
-    tokio::process::Command::new("git")
-        .arg("-c")
-        .arg("core.hooksPath=.git/opencord-disabled-hooks")
-        .arg("-c")
-        .arg("submodule.recurse=false")
-        .arg("-c")
-        .arg("protocol.ext.allow=never")
-        .arg("-c")
-        .arg("core.fsmonitor=false")
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("GIT_ASKPASS", "echo")
-        .output()
-        .await
-        .map_err(|e| format!("не удалось запустить git: {e}"))
+async fn git(args: &[String], resolve:Option<&str>) -> Result<std::process::Output, String> {
+    use tokio::io::AsyncReadExt;
+    async fn read_limited(reader:impl tokio::io::AsyncRead+Unpin)->Result<Vec<u8>,String>{
+        const MAX_OUTPUT:usize=1024*1024;
+        let mut bytes=Vec::new();reader.take((MAX_OUTPUT+1) as u64).read_to_end(&mut bytes).await.map_err(|_|"Git output unavailable".to_string())?;
+        if bytes.len()>MAX_OUTPUT{return Err("Git output limit exceeded".into());}Ok(bytes)
+    }
+    let mut command=tokio::process::Command::new("git");
+    command.env_clear();
+    if let Some(path)=std::env::var_os("PATH"){command.env("PATH",path);}
+    #[cfg(windows)]
+    if let Some(root)=std::env::var_os("SystemRoot"){command.env("SystemRoot",root);}
+    let null=if cfg!(windows){"NUL"}else{"/dev/null"};
+    command.env("GIT_CONFIG_NOSYSTEM","1").env("GIT_CONFIG_GLOBAL",null)
+        .env("GIT_TERMINAL_PROMPT","0").env("GCM_INTERACTIVE","never").env("GIT_ASKPASS", "echo")
+        .arg("-c").arg("core.hooksPath=.git/opencord-disabled-hooks")
+        .arg("-c").arg("submodule.recurse=false")
+        .arg("-c").arg("protocol.allow=never")
+        .arg("-c").arg("protocol.https.allow=always")
+        .arg("-c").arg(if cfg!(test){"protocol.file.allow=always"}else{"protocol.file.allow=never"})
+        .arg("-c").arg("protocol.ext.allow=never")
+        .arg("-c").arg("core.fsmonitor=false")
+        .arg("-c").arg("credential.helper=")
+        .arg("-c").arg("http.proxy=")
+        .arg("-c").arg("http.followRedirects=false")
+        .arg("-c").arg("http.sslVerify=true");
+    if let Some(resolve)=resolve{command.arg("-c").arg(format!("http.curloptResolve={resolve}"));}
+    command.args(args).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let mut child=command.spawn().map_err(|e|format!("не удалось запустить git: {e}"))?;
+    let stdout=child.stdout.take().ok_or("Git output unavailable")?;
+    let stderr=child.stderr.take().ok_or("Git output unavailable")?;
+    let work=async{let (stdout,stderr)=tokio::try_join!(read_limited(stdout),read_limited(stderr))?;let status=child.wait().await.map_err(|_|"Git wait failed".to_string())?;Ok(std::process::Output{status,stdout,stderr})};
+    tokio::time::timeout(std::time::Duration::from_secs(45),work).await.map_err(|_|"Git timeout".to_string())?
 }
 
 fn output_text(output: &std::process::Output) -> String {
@@ -279,6 +299,7 @@ pub(crate) async fn fetch_snapshot(
     config_path: &str,
     repo_dir: &FsPath,
 ) -> Result<(String, GuildSnapshot), FetchError> {
+    let resolve=pinned_git_resolve(url).await.map_err(FetchError::Git)?;
     if let Some(parent) = repo_dir.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -301,7 +322,7 @@ pub(crate) async fn fetch_snapshot(
             "--".into(),
             url.to_string(),
             repo_s.clone(),
-        ])
+        ],resolve.as_deref())
         .await
         .map_err(FetchError::Git)?;
         if !out.status.success() {
@@ -316,7 +337,7 @@ pub(crate) async fn fetch_snapshot(
             "origin".into(),
             "--".into(),
             url.to_string(),
-        ])
+        ],resolve.as_deref())
         .await
         .map_err(FetchError::Git)?;
         if !out.status.success() {
@@ -331,7 +352,7 @@ pub(crate) async fn fetch_snapshot(
             "--no-tags".into(),
             "origin".into(),
             branch.to_string(),
-        ])
+        ],resolve.as_deref())
         .await
         .map_err(FetchError::Git)?;
         if !out.status.success() {
@@ -343,14 +364,14 @@ pub(crate) async fn fetch_snapshot(
             "reset".into(),
             "--hard".into(),
             "FETCH_HEAD".into(),
-        ])
+        ],resolve.as_deref())
         .await
         .map_err(FetchError::Git)?;
         if !out.status.success() {
             return Err(FetchError::Git(output_text(&out)));
         }
     }
-    let out = git(&["-C".into(), repo_s.clone(), "rev-parse".into(), "HEAD".into()])
+    let out = git(&["-C".into(), repo_s.clone(), "rev-parse".into(), "HEAD".into()],resolve.as_deref())
         .await
         .map_err(FetchError::Git)?;
     if !out.status.success() {
@@ -484,7 +505,7 @@ impl From<&GuildRow> for GuildDto {
             name: g.name.clone(),
             description: g.description.clone(),
             owner_id: g.owner_id,
-            git_remote_url: g.git_remote_url.clone(),
+            git_remote_url: g.git_remote_url.clone().filter(|url|validate_git_remote_url(url).is_ok()),
             git_branch: g.git_branch.clone(),
             config_path: g.config_path.clone(),
             last_applied_commit: g.last_applied_commit.clone(),
@@ -1361,7 +1382,7 @@ pub async fn config_status(
         active_revision_id: guild.active_revision_id,
         role_assignment_mode: guild.role_assignment_mode.clone(),
         messages_enabled: GUILD_MESSAGES_ENABLED,
-        git_remote_url: guild.git_remote_url.clone(),
+        git_remote_url: guild.git_remote_url.clone().filter(|url|validate_git_remote_url(url).is_ok()),
         git_branch: guild.git_branch.clone(),
         config_path: guild.config_path.clone(),
         has_webhook_secret: guild.webhook_secret.is_some(),
@@ -2129,13 +2150,20 @@ mod tests {
     #[test]
     fn remote_url_validation() {
         assert!(validate_git_remote_url("https://github.com/org/repo.git").is_ok());
-        assert!(validate_git_remote_url("ssh://git@github.com/org/repo.git").is_ok());
-        assert!(validate_git_remote_url("git@github.com:org/repo.git").is_ok());
-        assert!(validate_git_remote_url("file:///C:/repos/bare.git").is_ok());
+        assert!(validate_git_remote_url("ssh://git@github.com/org/repo.git").is_err());
+        assert!(validate_git_remote_url("git@github.com:org/repo.git").is_err());
+        assert!(validate_git_remote_url("file:///C:/repos/bare.git").is_err());
         assert!(validate_git_remote_url("http://example.com/repo.git").is_err());
         assert!(validate_git_remote_url("ext::sh -c whoami").is_err());
         assert!(validate_git_remote_url("--upload-pack=evil").is_err());
-        assert!(validate_git_remote_url("https://example.com").is_ok());
+        assert!(validate_git_remote_url("https://untrusted.invalid/repo.git").is_err());
+        assert!(validate_git_remote_url("https://github.com@127.0.0.1/repo.git").is_err());
+        assert!(validate_git_remote_url("https://user:token@github.com/repo.git").is_err());
+        assert!(validate_git_remote_url("https://github.com:444/repo.git").is_err());
+        assert!(validate_git_remote_url("https://github.com.evil.invalid/repo.git").is_err());
+        for ip in ["127.0.0.1","10.0.0.1","172.16.0.1","192.168.1.1","169.254.1.1","100.64.1.1","198.18.1.1","::1","fc00::1","fe80::1","::ffff:127.0.0.1"]{assert!(!public_git_ip(ip.parse().unwrap()),"{ip}");}
+        assert!(public_git_ip("8.8.8.8".parse().unwrap()));
+        assert!(public_git_ip("2606:4700:4700::1111".parse().unwrap()));
         assert!(validate_git_remote_url("https://").is_err());
         assert!(validate_git_remote_url("https://example.com/a b").is_err());
         assert!(validate_git_remote_url("").is_err());

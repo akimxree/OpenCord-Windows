@@ -39,17 +39,21 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
     if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
 
     let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
-    let device_row_id = match super::devices::upsert_current_device(&state, user_id, &headers).await {
-        Ok(id) => id,
-        Err(error) => { tracing::warn!(error = %error, "device registration failed"); None }
-    };
+    // Serialize password recovery/change, fresh login and device revocation.
+    // The verified hash may have changed while Argon2 was running.
+    let mut tx=state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let current: Option<String>=sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if current.as_deref()!=Some(password_hash.as_str()) { return Err(AppError::Unauthorized); }
+    let device_row_id=super::devices::register_login_device(&mut tx,user_id,&headers).await?;
 
     let token = generate_session_token();
     let token_hash = hash_session_token(&token);
     let session_id = Uuid::new_v4();
     let expires_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("INSERT INTO sessions (id, user_id, token_hash, expires_at, device_id) VALUES ($1, $2, $3, now() + make_interval(days => $4), $5) RETURNING expires_at")
         .bind(session_id).bind(user_id).bind(token_hash).bind(SESSION_DAYS as i32).bind(device_row_id)
-        .fetch_one(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
+        .fetch_one(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "session creation failed"); AppError::Internal })?;
+    tx.commit().await.map_err(|_| AppError::Internal)?;
     let user = UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)?, bio: row.try_get("bio").map_err(|_| AppError::Internal)?, show_bio: row.try_get("show_bio").map_err(|_| AppError::Internal)?, show_avatar: row.try_get("show_avatar").map_err(|_| AppError::Internal)?, show_banner: row.try_get("show_banner").map_err(|_| AppError::Internal)?, show_last_seen: row.try_get("show_last_seen").map_err(|_| AppError::Internal)?, is_admin: row.try_get("is_admin").map_err(|_| AppError::Internal)? };
     state.login_limiter.reset(&limiter_key);
     Ok(Json(LoginResponse { token, expires_at: expires_at.to_rfc3339(), user }))
@@ -140,9 +144,12 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Jso
         .bind(&token_hash).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "session lookup failed"); AppError::Internal })?
         .ok_or(AppError::Unauthorized)?;
     let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
-    if let Ok(Some(device_id)) = super::devices::upsert_current_device(&state, user_id, &headers).await {
-        let _ = sqlx::query("UPDATE sessions SET device_id=$1 WHERE token_hash=$2 AND device_id IS DISTINCT FROM $1")
-            .bind(device_id).bind(&token_hash).execute(&state.db).await;
+    if headers.contains_key(super::devices::DEVICE_ID_HEADER) {
+        let key=super::devices::authenticated_device_key(&state,&headers,user_id).await?;
+        let name=super::devices::header_device_name(&headers);
+        let platform=super::devices::header_device_platform(&headers);
+        sqlx::query("UPDATE devices SET name=$1,platform=$2,last_seen_at=now() WHERE device_key=$3 AND user_id=$4 AND revoked_at IS NULL")
+            .bind(name).bind(platform).bind(key).bind(user_id).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     }
     Ok(Json(UserDto { id: row.try_get("id").map_err(|_| AppError::Internal)?, username: row.try_get("username").map_err(|_| AppError::Internal)?, display_name: row.try_get("display_name").map_err(|_| AppError::Internal)?, status: row.try_get("status").map_err(|_| AppError::Internal)?, bio: row.try_get("bio").map_err(|_| AppError::Internal)?, show_bio: row.try_get("show_bio").map_err(|_| AppError::Internal)?, show_avatar: row.try_get("show_avatar").map_err(|_| AppError::Internal)?, show_banner: row.try_get("show_banner").map_err(|_| AppError::Internal)?, show_last_seen: row.try_get("show_last_seen").map_err(|_| AppError::Internal)?, is_admin: row.try_get("is_admin").map_err(|_| AppError::Internal)? }))
 }
@@ -287,6 +294,10 @@ pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, 
     let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
     let current_hash = hash_session_token(bearer(&headers)?);
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let locked_hash: Option<String>=sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1 FOR UPDATE").bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if locked_hash.as_deref()!=Some(stored.as_str()) { return Err(AppError::Unauthorized); }
+    let active: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE user_id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now())").bind(user_id).bind(&current_hash).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !active { return Err(AppError::Unauthorized); }
     sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL AND token_hash<>$2 RETURNING id")
         .bind(user_id).bind(&current_hash).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
@@ -313,6 +324,10 @@ pub async fn generate_recovery_codes(State(state): State<AppState>, headers: Hea
     if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     let codes: Vec<String> = (0..10).map(|_| new_recovery_code()).collect();
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE").bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let token_hash=hash_session_token(bearer(&headers)?);
+    let active: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sessions WHERE user_id=$1 AND token_hash=$2 AND revoked_at IS NULL AND expires_at>now())").bind(user_id).bind(token_hash).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if !active { return Err(AppError::Unauthorized); }
     sqlx::query("DELETE FROM recovery_codes WHERE user_id=$1").bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     for code in &codes {
         let hash = hash_session_token(&normalize_recovery_code(code));
@@ -333,15 +348,14 @@ pub async fn recover(State(state): State<AppState>, Json(input): Json<RecoverReq
     let limiter_key = format!("recover:{}", username.to_lowercase());
     if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
-    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)").bind(&username).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let user_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1) FOR UPDATE").bind(&username).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let Some(user_id) = user_id else { return Err(AppError::BadRequest); };
     let code_hash = hash_session_token(&normalize_recovery_code(&input.code));
-    let code_id: Option<Uuid> = sqlx::query_scalar("SELECT id FROM recovery_codes WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL")
+    let code_id: Option<Uuid> = sqlx::query_scalar("UPDATE recovery_codes SET used_at=now() WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL RETURNING id")
         .bind(user_id).bind(&code_hash).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
-    let Some(code_id) = code_id else { return Err(AppError::BadRequest); };
+    if code_id.is_none() { return Err(AppError::BadRequest); }
     let hashed = hash_password(&input.new_password).map_err(|_| AppError::Internal)?;
     sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
-    sqlx::query("UPDATE recovery_codes SET used_at=now() WHERE id=$1").bind(code_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL RETURNING id")
         .bind(user_id).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
     if !revoked.is_empty() {

@@ -58,6 +58,13 @@ pub async fn connect(
     ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, session_id)).into_response()
 }
 
+// A revoked socket may still be alive until the next heartbeat; never deliver
+// new user-addressed data in that gap.
+async fn session_is_active(state:&AppState, session_id:Uuid)->bool {
+    sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at>now())")
+        .bind(session_id).fetch_one(&state.db).await.unwrap_or(false)
+}
+
 async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, session_id: Uuid) {
     let connection_id = Uuid::new_v4();
     match super::presence::socket_connected(&state, user_id, session_id, connection_id).await {
@@ -114,6 +121,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             call_event = call_events.recv() => {
                 match call_event {
                     Ok(event) if event.recipient_id == user_id => {
+                        if !session_is_active(&state,session_id).await { break; }
                         let payload = serde_json::json!({
                             "event": "call.signal",
                             "callId": event.call_id,
@@ -141,6 +149,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
                         .await
                         .unwrap_or(false);
                         if can_see {
+                            if !session_is_active(&state,session_id).await { break; }
                             let payload = serde_json::json!({"event":"presence.updated","userId":event.user_id,"status":event.status,"lastSeenAt":event.last_seen_at});
                             if let Ok(json) = serde_json::to_string(&payload) {
                                 if socket.send(Message::Text(json.into())).await.is_err() { break; }
@@ -154,6 +163,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             friend_event = friend_events.recv() => {
                 match friend_event {
                     Ok(event) if event.recipient_id == user_id => {
+                        if !session_is_active(&state,session_id).await { break; }
                         let payload = serde_json::json!({
                             "event": "friends.changed",
                             "kind": event.kind,
@@ -170,6 +180,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             event = events.recv() => {
                 match event {
                     Ok(event) if event.recipient_id == user_id => {
+                        if !session_is_active(&state,session_id).await { break; }
                         // A queued message may precede a concurrent history clear.
                         // Never re-send its body to a member who cleared it.
                         let visible=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2 AND (cm.cleared_at IS NULL OR $3>cm.cleared_at))")
@@ -193,6 +204,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             action_event = message_action_events.recv() => {
                 match action_event {
                     Ok(payload) if payload.get("recipientId").and_then(|v| v.as_str()).and_then(|v| Uuid::parse_str(v).ok()) == Some(user_id) => {
+                        if !session_is_active(&state,session_id).await { break; }
                         // Preference changes contain no message id; the recipient filter
                         // above is sufficient. Queued reaction/receipt events must also
                         // re-check the currently visible, undeleted message.
