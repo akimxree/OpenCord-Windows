@@ -115,11 +115,18 @@ pub async fn socket_disconnected(state: &AppState, user_id: Uuid, connection_id:
         return Ok(());
     };
 
-    sqlx::query("DELETE FROM presence_connections WHERE id=$1 AND user_id=$2")
+    let removed = sqlx::query("DELETE FROM presence_connections WHERE id=$1 AND user_id=$2")
         .bind(connection_id)
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    // Revocation or server-side cleanup can remove a socket before its late
+    // close callback arrives. It is not a new account disconnect and must not
+    // rewrite last-seen after the user has left Invisible mode.
+    if removed.rows_affected() == 0 {
+        tx.commit().await?;
+        return Ok(());
+    }
 
     let remaining: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1)")
         .bind(user_id)
