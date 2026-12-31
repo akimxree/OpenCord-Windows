@@ -424,6 +424,9 @@ export default function App() {
   const [bannerUploading, setBannerUploading] = useState(false);
   const [peerProfile, setPeerProfile] = useState<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null } | null>(null);
   const [peerProfileError, setPeerProfileError] = useState('');
+  const peerProfileRequestRef=useRef(0);
+  const closePeerProfile=()=>{peerProfileRequestRef.current++;setPeerProfile(null);setPeerProfileError('');};
+  useEffect(()=>{closePeerProfile();},[authUser?.id,peer?.id]);
   useEffect(() => { setProfileDraft(authUser?.displayName ?? ''); setProfileBioDraft(authUser?.bio ?? ''); setShowBioDraft(authUser?.showBio ?? true); setShowAvatarDraft(authUser?.showAvatar ?? true); setShowBannerDraft(authUser?.showBanner ?? true); setShowLastSeenDraft(authUser?.showLastSeen ?? true); setProfileError(''); }, [authUser?.displayName, authUser?.bio, authUser?.showBio, authUser?.showAvatar, authUser?.showBanner, authUser?.showLastSeen]);
   useEffect(() => { if (!authUser?.id) { setOwnAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: authUser.id }).then((url) => { if (active) setOwnAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [authUser?.id]);
   useEffect(() => { if (!peer?.id) { setPeerAvatarUrl(null); return; } let active = true; void invoke<string | null>('profile_avatar_get', { userId: peer.id }).then((url) => { if (active) setPeerAvatarUrl(url); }).catch(() => {}); return () => { active = false; }; }, [peer?.id, conversationId]);
@@ -568,6 +571,37 @@ export default function App() {
   const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<boolean>) | null>(null);
   const peerRef = useRef<Peer | null>(peer);
   const presenceSnapshotRef = useRef<Record<string, PresenceSnapshot>>({});
+  const presenceRevisionsRef=useRef(new Map<string,number>());
+  const presenceClockRef=useRef(0);
+  const presenceRefreshSeq=useRef(0);
+  const presenceOwnerEpoch=useRef(authEpochRef.current);
+  if(presenceOwnerEpoch.current!==authEpochRef.current){
+    presenceOwnerEpoch.current=authEpochRef.current;presenceSnapshotRef.current={};presenceRevisionsRef.current.clear();presenceClockRef.current++;presenceRefreshSeq.current++;peerProfileRequestRef.current++;
+  }
+  // A known null is an authoritative privacy value, not missing data. Cached
+  // history cannot establish a current peer's last-seen visibility offline.
+  const withKnownPresence=<T extends Peer,>(person:T,cached=false):T=>{
+    const known=presenceSnapshotRef.current[person.id];
+    return {...person,status:known?.status??person.status,lastSeenAt:known?known.lastSeenAt??null:cached?null:person.lastSeenAt??null};
+  };
+  const knownFriendPresence=(person:FriendUser):FriendUser=>{
+    const known=presenceSnapshotRef.current[person.id];return known?{...person,status:known.status}:person;
+  };
+  const acceptPresence=(item:PresenceSnapshot)=>{
+    const snapshot={...item,lastSeenAt:item.lastSeenAt??null};
+    presenceSnapshotRef.current[item.userId]=snapshot;presenceRevisionsRef.current.set(item.userId,++presenceClockRef.current);
+    applyPresenceToLists(item.userId,snapshot.status,snapshot.lastSeenAt);
+  };
+  const reconcileRestPresence=<T extends Peer,>(person:T,started:number):T=>{
+    const known=presenceSnapshotRef.current[person.id];
+    // An explicit server null also wins over an older non-null cache. A
+    // response that began before a newer visible event cannot undo it.
+    if(person.lastSeenAt===null&&(presenceRevisionsRef.current.get(person.id)??0)<=started){
+      const status=known?.status==='offline'&&known.lastSeenAt==null?known.status:person.status;
+      if(!known||known.status!==status||known.lastSeenAt!==null)acceptPresence({userId:person.id,status,lastSeenAt:null});
+    }
+    return withKnownPresence(person);
+  };
   const notificationPrefsRef = useRef({ notifyMessages, presence, notifySounds });
   const uiSoundPreferencesRef = useRef(uiSoundPreferences);
   const callChatOpenRef = useRef(callChatOpen);
@@ -595,7 +629,7 @@ export default function App() {
     const timer = window.setTimeout(() => {
       const cache: DirectConversation = {
         conversationId: cacheConversationId,
-        peer: cachePeer,
+        peer: {...cachePeer,lastSeenAt:null},
         messages: cacheMessages.filter((item) => !item.pending).map((item) => ({
           id: item.id,
           senderId: item.mine ? userId : cachePeer.id,
@@ -889,7 +923,7 @@ export default function App() {
       return;
     }
     let active = true;
-    const request=++conversationOpenSeq.current;
+    const request=++conversationOpenSeq.current,presenceStarted=presenceClockRef.current;
     const current=()=>active&&request===conversationOpenSeq.current&&authUserIdRef.current===authUser.id;
     setMessagesLoading(true);
     setMessagesError('');
@@ -902,7 +936,7 @@ export default function App() {
         if (!current()) return;
         conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
         if(chatHidden(authUser.id,conversation.conversationId,conversation.messages[conversation.messages.length-1]?.createdAt)){setMessages([]);setPeer(null);conversationIdRef.current=null;setConversationId(null);return;}
-        setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
+        setPeer(reconcileRestPresence(conversation.peer,presenceStarted));
         conversationIdRef.current=conversation.conversationId;setConversationId(conversation.conversationId);
         setNeedsFriend(false);
         const mapped = conversation.messages.map((item) => ({
@@ -915,7 +949,7 @@ export default function App() {
         messageIdsRef.current = new Set(mapped.map((item) => item.id));
         setMessages(mapped);
         setHasMoreHistory(conversation.messages.length >= 50);
-        void invoke('local_history_save', { cache: conversation, ownerId:authUser.id }).catch(() => {});
+        void invoke('local_history_save', { cache: {...conversation,peer:{...conversation.peer,lastSeenAt:null}}, ownerId:authUser.id }).catch(() => {});
         setMessages((current) => mergeOutboxMessages(current, outboxRef.current.filter(entry => entry.conversationId === conversation.conversationId)));
         const focused = document.visibilityState === 'visible' && document.hasFocus();
         const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
@@ -946,7 +980,7 @@ export default function App() {
           try{const epoch=preferenceEpoch.current;const prefs=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:cached.conversationId});if(current()&&epoch===preferenceEpoch.current&&!preferenceBusy.current)rememberPreferences(cached.conversationId,prefs);}catch{}
           if(!current())return;
           if(chatHidden(authUser.id,cached.conversationId,cached.messages[cached.messages.length-1]?.createdAt))return;
-          setPeer({ ...cached.peer, ...(presenceSnapshotRef.current[cached.peer.id] ?? {}), id: cached.peer.id, username: cached.peer.username, displayName: cached.peer.displayName, status: presenceSnapshotRef.current[cached.peer.id]?.status ?? cached.peer.status });
+          setPeer(withKnownPresence(cached.peer,true));
           conversationIdRef.current=cached.conversationId;setConversationId(cached.conversationId);
           const mapped = cached.messages.map((item) => ({
             id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
@@ -966,7 +1000,7 @@ export default function App() {
 
   useEffect(() => {
     if (!authUser) {
-      presenceSnapshotRef.current = {};
+      presenceSnapshotRef.current = {};presenceRevisionsRef.current.clear();presenceRefreshSeq.current++;
       setWsConnected(false);
       void invoke('ws_stop').catch(() => {});
       return;
@@ -1072,14 +1106,14 @@ export default function App() {
   loadOlderHistoryRef.current = () => { void loadOlderHistory(); };
 
   const refreshPresence = async () => {
+      const request=++presenceRefreshSeq.current,before=presenceClockRef.current,owner=authUser.id,epoch=authEpochRef.current;
       try {
         const snapshot = await invoke<PresenceSnapshot[]>('presence_list');
-        if (!active) return;
-        for (const item of snapshot) { presenceSnapshotRef.current[item.userId] = item; applyPresenceToLists(item.userId, item.status, item.lastSeenAt ?? null); }
-        const currentPeer = peerRef.current;
-        if (currentPeer) {
-          const presenceItem = presenceSnapshotRef.current[currentPeer.id];
-          if (presenceItem) setPeer((current) => current && current.id === currentPeer.id ? { ...current, status: presenceItem.status, lastSeenAt: presenceItem.lastSeenAt ?? null } : current);
+        if (!active||authUserIdRef.current!==owner||authEpochRef.current!==epoch||request!==presenceRefreshSeq.current) return;
+        for (const item of snapshot) {
+          // A delayed reconciliation must not override a newer per-user event.
+          if((presenceRevisionsRef.current.get(item.userId)??0)>before)continue;
+          acceptPresence(item);
         }
       } catch (error) {
         if (active) console.warn('Presence reconciliation failed:', error);
@@ -1194,12 +1228,8 @@ export default function App() {
       });
 
       unlistenPresence = await listen<PresenceUpdatedEvent>('presence-updated', (event) => {
-        const currentPeer = peerRef.current;
-        if (!active) return;
-        presenceSnapshotRef.current[event.payload.userId] = { userId: event.payload.userId, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null };
-        applyPresenceToLists(event.payload.userId, event.payload.status, event.payload.lastSeenAt ?? null);
-        if (!currentPeer || event.payload.userId !== currentPeer.id) return;
-        setPeer((current) => current ? { ...current, status: event.payload.status, lastSeenAt: event.payload.lastSeenAt ?? null } : current);
+        if (!active||authUserIdRef.current!==authUser.id) return;
+        acceptPresence(event.payload);
       });
 
       unlistenFriends = await listen<{ kind: string; fromUserId: string }>('friends-changed', (event) => {
@@ -1599,7 +1629,7 @@ export default function App() {
   const loadFriends = async () => {
     const account=authUserIdRef.current,epoch=authEpochRef.current,seq=++friendsLoadSeq.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch&&friendsLoadSeq.current===seq;
     setFriendsError('');
-    try { const overview = await invoke<FriendsOverview>('friends_overview'); if(!current())return;setFriendsOverview(overview); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
+    try { const overview = await invoke<FriendsOverview>('friends_overview'); if(!current())return;setFriendsOverview({...overview,friends:overview.friends.map(knownFriendPresence),incoming:overview.incoming.map(knownFriendPresence),outgoing:overview.outgoing.map(knownFriendPresence),blocked:overview.blocked.map(knownFriendPresence)}); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
     catch (error) { if(current())setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
@@ -1610,18 +1640,20 @@ export default function App() {
     setFriendsOverview((current) => current ? { ...current, friends: current.friends.map(patchFriend), incoming: current.incoming.map(patchFriend), outgoing: current.outgoing.map(patchFriend), blocked: current.blocked.map(patchFriend) } : current);
     setFriendsResults((current) => current.map(patchFriend));
     setConversations((current) => current ? current.map((item) => item.peer.id === userId ? { ...item, peer: { ...item.peer, status, lastSeenAt } } : item) : current);
+    setPeer(current=>current?.id===userId?{...current,status,lastSeenAt}:current);
+    setPeerProfile(current=>current?.id===userId?{...current,status,lastSeenAt}:current);
   };
   const loadConversations = async () => {
-    const account=authUser?.id; if(!account)return;const request=++listSeq.current,epoch=preferenceEpoch.current;
+    const account=authUser?.id; if(!account)return;const request=++listSeq.current,epoch=preferenceEpoch.current,ownerEpoch=authEpochRef.current,presenceStarted=presenceClockRef.current;
     try {
       const list = await invoke<ConversationSummary[]>('conversations_list');
       if(Array.isArray(list))discoverCommunityControls(list.flatMap(item=>item.lastMessage?[item.lastMessage]:[]));
-      if (!Array.isArray(list)||authUserIdRef.current!==account||request!==listSeq.current) return;
+      if (!Array.isArray(list)||authUserIdRef.current!==account||authEpochRef.current!==ownerEpoch||request!==listSeq.current) return;
       if(epoch===preferenceEpoch.current&&!preferenceBusy.current)for (const item of list) { if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) rememberPreferences(item.conversationId,{pinned:item.pinned,clearedAt:item.clearedAt ?? null,pinnedMessageIds:item.pinnedMessageIds,hiddenAt:item.hiddenAt}); }
       setConversations(list.map((item) => ({
         ...item,
         lastMessage:item.lastMessage&&visibleAfterClear(item.conversationId,item.lastMessage.createdAt)?item.lastMessage:null,
-        peer: { ...item.peer, status: presenceSnapshotRef.current[item.peer.id]?.status ?? item.peer.status, lastSeenAt: presenceSnapshotRef.current[item.peer.id]?.lastSeenAt ?? item.peer.lastSeenAt ?? null },
+        peer: reconcileRestPresence(item.peer,presenceStarted),
       })));
     } catch {
       // Older backend or offline mode: keep the current conversation card as a fallback.
@@ -1668,14 +1700,14 @@ export default function App() {
   const searchFriends = async () => {
     const query = friendsQuery.trim(); if (!query) return;const account=authUserIdRef.current,epoch=authEpochRef.current,seq=++friendsSearchSeq.current;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch&&friendsSearchSeq.current===seq;
     setFriendsLoading(true); setFriendsError('');
-    try {const results=await invoke<FriendUser[]>('friends_search',{query});if(current())setFriendsResults(results);}
+    try {const results=await invoke<FriendUser[]>('friends_search',{query});if(current())setFriendsResults(results.map(knownFriendPresence));}
     catch(error){if(current())setFriendsError(localizeError(String(error)));}
     finally{if(current())setFriendsLoading(false);}
   };
   const addQrFriend=async(username:string)=>{const account=authUser?.id,epoch=authEpochRef.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;if(username===authUser?.username){setFriendsError(t('qr.self'));return;}setFriendsLoading(true);setFriendsError('');try{const results=await invoke<FriendUser[]>('friends_search',{query:username});if(!current())return;const exact=results.find(user=>user.username===username);if(!exact)throw Error(t('qr.notFound'));await invoke('friends_request',{userId:exact.id,ownerId:account});if(current()){await loadFriends();announce(t('qr.requestSent'));}}catch(error){if(current())setFriendsError(localizeError(String(error)));}finally{if(current())setFriendsLoading(false);}};
   const openFriendChat = async (userId: string, closeCallChat=false) => {
     if(sending||uploading||sendingClipboardImage||clearBusy){announce(t('media.uploadBusy'));return;}
-    const request=++conversationOpenSeq.current;
+    const request=++conversationOpenSeq.current,presenceStarted=presenceClockRef.current;
     if(conversationId)chatDraftsRef.current[conversationId]=draft;
     setFriendsError('');
     // The active call stays pinned; the side chat may show the selected friend.
@@ -1683,7 +1715,7 @@ export default function App() {
     setMessagesLoading(true);setMessagesError('');setActiveView('chat');setInboxOpen(false);
     const known=conversationsRef.current?.find(item=>item.peer.id===userId);
     if(!known&&peer?.id!==userId){conversationIdRef.current=null;setConversationId(null);setPeer(null);setMessages([]);messageIdsRef.current.clear();setDraft('');}
-    if(known&&known.conversationId!==conversationIdRef.current){setPeer(known.peer);conversationIdRef.current=known.conversationId;setConversationId(known.conversationId);setMessages([]);messageIdsRef.current.clear();setDraft(chatDraftsRef.current[known.conversationId]||'');setAttachmentsByMessage({});setAttachmentPreviews({});}
+    if(known&&known.conversationId!==conversationIdRef.current){setPeer(withKnownPresence(known.peer));conversationIdRef.current=known.conversationId;setConversationId(known.conversationId);setMessages([]);messageIdsRef.current.clear();setDraft(chatDraftsRef.current[known.conversationId]||'');setAttachmentsByMessage({});setAttachmentPreviews({});}
     setReplyTarget(null); setEditingMessageId(null); setMessageMenu(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
@@ -1700,7 +1732,7 @@ export default function App() {
         replyToMessageId: item.replyToMessageId, replyToAuthor: item.replyToAuthor, replyToContent: item.replyToContent,
         reactions: item.reactions ?? [], receipts: item.receipts ?? [],
       }));
-      setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
+      setPeer(reconcileRestPresence(conversation.peer,presenceStarted));
       conversationIdRef.current=conversation.conversationId;setConversationId(conversation.conversationId);
       messageIdsRef.current = new Set(mapped.map((item) => item.id));
       readReportedRef.current.clear();
@@ -1715,7 +1747,7 @@ export default function App() {
       setInboxOpen(false);
       setAttachmentsByMessage({});
       setAttachmentPreviews({});
-      void invoke('local_history_save', { cache: conversation, ownerId:authUser.id }).catch(() => {});
+      void invoke('local_history_save', { cache: {...conversation,peer:{...conversation.peer,lastSeenAt:null}}, ownerId:authUser.id }).catch(() => {});
       const focusedNow = document.visibilityState === 'visible' && document.hasFocus();
       const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
       if (incomingIds.length) {
@@ -1734,10 +1766,23 @@ export default function App() {
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
   const openPeerProfile = async () => {
-    if (!peer?.id) return;
-    setPeerProfileError(''); setPeerProfile({ id: peer.id, username: peer.username, displayName: peerName, status: peer.status, bio: '', lastSeenAt: peer.lastSeenAt ?? null });
-    try { const profile = await invoke<{ id: string; username: string; displayName: string; status: string; bio: string; lastSeenAt?: string | null }>('profile_get', { userId: peer.id }); setPeerProfile(profile); setPeer((current) => current && current.id === profile.id ? { ...current, status: profile.status, lastSeenAt: profile.lastSeenAt ?? null } : current); }
-    catch (error) { setPeerProfileError(localizeError(String(error))); }
+    if (!peer?.id||!authUserIdRef.current) return;
+    const id=peer.id,owner=authUserIdRef.current,epoch=authEpochRef.current,navigation=conversationOpenSeq.current,request=++peerProfileRequestRef.current,before=presenceRevisionsRef.current.get(id)??0;
+    const current=()=>authUserIdRef.current===owner&&authEpochRef.current===epoch&&conversationOpenSeq.current===navigation&&peerRef.current?.id===id&&peerProfileRequestRef.current===request;
+    setPeerProfileError('');setPeerProfile(withKnownPresence({...peer,displayName:peerName,bio:''}));
+    try {
+      const profile=await invoke<{id:string;username:string;displayName:string;status:string;bio:string;lastSeenAt?:string|null}>('profile_get',{userId:id});
+      if(!current()||profile.id!==id)return;
+      const known=presenceSnapshotRef.current[id],newer=(presenceRevisionsRef.current.get(id)??0)>before;
+      // A newer presence event wins, and offline+null never re-exposes a
+      // hidden timestamp or status via stale profile metadata. Preserve the
+      // freshly fetched profile status otherwise (e.g. ordinary DND).
+      const status=known&&(newer||(known.status==='offline'&&known.lastSeenAt==null))?known.status:profile.status;
+      const lastSeenAt=known&&newer?known.lastSeenAt??null:profile.lastSeenAt===null?null:known?known.lastSeenAt??null:profile.lastSeenAt??null;
+      if(!newer&&profile.lastSeenAt===null)acceptPresence({userId:id,status,lastSeenAt:null});
+      setPeerProfile(existing=>existing?.id===id?{...profile,status,lastSeenAt}:existing);
+      setPeer(existing=>existing?.id===id?{...existing,status,lastSeenAt}:existing);
+    }catch(error){if(current())setPeerProfileError(localizeError(String(error)));}
   };
   const send = async () => {
     if(messagesLoading)return;
@@ -2326,7 +2371,7 @@ export default function App() {
       </>}
     </section>
 
-    {peerProfile && <PeerProfileModal profile={peerProfile} avatarUrl={peerAvatarUrl} bannerUrl={peerBannerUrl} error={peerProfileError} onClose={() => setPeerProfile(null)} />}
+    {peerProfile && <PeerProfileModal profile={peerProfile} avatarUrl={peerAvatarUrl} bannerUrl={peerBannerUrl} error={peerProfileError} onClose={closePeerProfile} />}
     <aside ref={detailsPanelRef} id="oc-details-panel" tabIndex={-1} className={`context-panel oc-sheet${detailsModal ? ' oc-sheet--overlay' : ''}${infoOpen ? ' context-panel--open' : ''}`} role={detailsModal ? 'dialog' : undefined} aria-modal={detailsModal && infoOpen && !callChatVisible ? true : undefined} aria-label={t('chat.details')} aria-hidden={!infoOpen} inert={!infoOpen ? true : undefined}>
       {detailsModal && <div className="oc-sheet-grip oc-sheet-grip--details" aria-hidden="true" title={t('sheet.dragToClose')} {...detailsDrag} />}
       <div className="context-scroll">
