@@ -39,6 +39,7 @@ mod win_input {
         INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk as VIRTUAL_KEY, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
     }
 
+    #[cfg(not(test))]
     fn send(input: &INPUT) -> Result<(), String> {
         // SAFETY: SendInput reads one INPUT value of the correct size from a
         // valid stack pointer; no pointers are stored in the structure.
@@ -51,6 +52,9 @@ mod win_input {
         let flags = if left { MOUSEEVENTF_LEFTUP } else { MOUSEEVENTF_RIGHTUP };
         send(&INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx:0, dy:0, mouseData:0,dwFlags:flags,time:0,dwExtraInfo:0 } } })
     }
+    #[cfg(test)]
+    fn send(_input:&INPUT)->Result<(),String>{Err("Native input disabled in tests.".into())}
+
     pub fn send_mouse_move(x: u16, y: u16) -> Result<(), String> { send(&mouse_move_input(x, y)) }
     pub fn send_mouse_button(left: bool, down: bool, x: u16, y: u16) -> Result<(), String> { send(&mouse_button_input(left, down, x, y)) }
     pub fn send_mouse_wheel(delta: i32) -> Result<(), String> { send(&mouse_wheel_input(delta)) }
@@ -163,6 +167,7 @@ pub enum RemoteState { Requested, Active, Denied, Stopped }
 pub struct RemoteControlSession {
     pub id: String,
     pub requester_id: String,
+    pub generation: Option<u64>,
     pub requested: RemotePermissions,
     granted: RemotePermissions,
     state: RemoteState,
@@ -179,6 +184,7 @@ impl RemoteControlSession {
         Ok(Self {
             id: id.to_string(),
             requester_id: requester_id.to_string(),
+            generation: None,
             requested,
             granted: RemotePermissions::none(),
             state: RemoteState::Requested,
@@ -192,6 +198,7 @@ impl RemoteControlSession {
     pub fn state(&self) -> RemoteState { self.state }
     pub fn granted(&self) -> RemotePermissions { self.granted }
     pub fn is_active(&self) -> bool { self.state == RemoteState::Active }
+    pub fn verify_generation(&self,generation:Option<u64>)->Result<(),String>{if self.generation!=generation{return Err("Stale remote permission session.".into());}Ok(())}
 
     /// Owner grants a subset of the requested permissions. Full explicit
     /// confirmation is required for every session (there is no auto-accept).
@@ -291,6 +298,11 @@ impl RemoteControlSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generation_is_required_after_explicit_regrant(){
+        let mut session=RemoteControlSession::request("call","peer",RemotePermissions::all()).unwrap();session.generation=Some(12);session.grant(RemotePermissions::all()).unwrap();assert!(session.verify_generation(Some(11)).is_err());assert!(session.verify_generation(None).is_err());assert!(session.verify_generation(Some(12)).is_ok());session.stop().unwrap();assert!(session.authorize_input(0,RemoteArea::Mouse).is_err());
+    }
+
 
     fn mouse_keyboard() -> RemotePermissions { RemotePermissions { view: true, mouse: true, keyboard: true, files: false } }
 

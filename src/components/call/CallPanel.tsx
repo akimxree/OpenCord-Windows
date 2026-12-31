@@ -99,7 +99,8 @@ export function CallPanel({
   const [elapsed, setElapsed] = useState(0);
   const [shareExpanded, setShareExpanded] = useState(false);
   const [canShareScreen] = useState(() => typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function');
-  const lastRemotePointRef = useRef<{ x: number; y: number } | null>(null);
+  const heldPointer=useRef<{id:number;left:boolean;point:{x:number;y:number}}|null>(null);
+  const heldKeys=useRef(new Set<number>());
 
   useEffect(() => {
     if (!shareExpanded) return;
@@ -133,9 +134,10 @@ export function CallPanel({
   const isPending = status === 'incoming' || status === 'outgoing' || status === 'connecting';
   const isVideoSurface = (status === 'connected' || status === 'error') && (remoteHasVideo || cameraEnabled || screenSharing);
   const selfTileVisible = cameraEnabled || screenSharing;
-  const remoteInputActive = remotePhase === 'active-controller' && Boolean(remoteGranted?.mouse || remoteGranted?.keyboard);
+  const remoteInputActive = remotePhase === 'active-controller' && remoteScreenActive && status==='connected' && Boolean(remoteGranted?.mouse || remoteGranted?.keyboard);
+  useEffect(()=>{if(!remoteInputActive){const held=heldPointer.current;if(held)onRemoteInput({kind:'mouseButton',left:held.left,down:false,...held.point});for(const vk of heldKeys.current)onRemoteInput({kind:'key',vk,up:true});heldPointer.current=null;heldKeys.current.clear();}},[remoteInputActive]);
 
-  const remotePoint = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const remotePoint = (event: ReactPointerEvent<HTMLDivElement>,allowOutside=false) => {
     const rect = event.currentTarget.getBoundingClientRect();
     const video = remoteVideoRef.current;
     const videoWidth = video?.videoWidth || 0;
@@ -151,7 +153,8 @@ export function CallPanel({
       contentLeft += (rect.width - contentWidth) / 2;
       contentTop += (rect.height - contentHeight) / 2;
     }
-    if (contentWidth <= 0 || contentHeight <= 0) return null;
+    if(videoWidth<=0||videoHeight<=0||contentWidth<=0||contentHeight<=0)return null;
+    if(!allowOutside&&(event.clientX<contentLeft||event.clientY<contentTop||event.clientX>contentLeft+contentWidth||event.clientY>contentTop+contentHeight))return null;
     const clamp = (value: number) => Math.min(1, Math.max(0, value));
     return {
       x: Math.round(clamp((event.clientX - contentLeft) / contentWidth) * 65535),
@@ -199,13 +202,15 @@ export function CallPanel({
 
         {remoteInputActive && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')}
           onContextMenu={(event) => event.preventDefault()}
-          onPointerMove={(event) => { const point = remotePoint(event); if (point) onRemoteInput({ kind: 'mouseMove', ...point }); }}
-          onPointerDown={(event) => { event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId); const point = remotePoint(event); if (point) { lastRemotePointRef.current = point; onRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: true, ...point }); } }}
-          onPointerUp={(event) => { const point = remotePoint(event); if (point) { lastRemotePointRef.current = point; onRemoteInput({ kind: 'mouseButton', left: event.button !== 2, down: false, ...point }); } }}
-          onPointerCancel={() => { const point = lastRemotePointRef.current; if (point) onRemoteInput({ kind: 'mouseButton', left: true, down: false, ...point }); }}
-          onWheel={(event) => { event.preventDefault(); onRemoteInput({ kind: 'mouseWheel', delta: event.deltaY > 0 ? -120 : 120 }); }}
-          onKeyDown={(event) => { if (event.code === 'Delete' || event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); onRemoteStop(); return; } const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: false }); } }}
-          onKeyUp={(event) => { if (event.code === 'Delete' || event.key === 'Delete') { event.preventDefault(); event.stopPropagation(); return; } const vk = keyToVk(event.code); if (vk !== null) { event.preventDefault(); onRemoteInput({ kind: 'key', vk, up: true }); } }} />}
+          onPointerMove={(event)=>{if(!remoteGranted?.mouse)return;const held=heldPointer.current;if(held&&held.id!==event.pointerId)return;const point=remotePoint(event,Boolean(held));if(point){if(held)held.point=point;onRemoteInput({kind:'mouseMove',...point});}}}
+          onPointerDown={(event)=>{if(!remoteGranted?.mouse||heldPointer.current||(event.button!==0&&event.button!==2))return;const point=remotePoint(event);if(!point)return;event.preventDefault();event.currentTarget.focus();event.currentTarget.setPointerCapture(event.pointerId);heldPointer.current={id:event.pointerId,left:event.button===0,point};onRemoteInput({kind:'mouseButton',left:event.button===0,down:true,...point});}}
+          onPointerUp={(event)=>{const held=heldPointer.current;if(!held||held.id!==event.pointerId)return;heldPointer.current=null;const point=remotePoint(event,true)??held.point;onRemoteInput({kind:'mouseButton',left:held.left,down:false,...point});}}
+          onPointerCancel={(event)=>{const held=heldPointer.current;if(held?.id===event.pointerId){heldPointer.current=null;onRemoteInput({kind:'mouseButton',left:held.left,down:false,...held.point});}}}
+          onLostPointerCapture={(event)=>{const held=heldPointer.current;if(held?.id===event.pointerId){heldPointer.current=null;onRemoteInput({kind:'mouseButton',left:held.left,down:false,...held.point});}}}
+          onWheel={(event)=>{if(remoteGranted?.mouse){event.preventDefault();onRemoteInput({kind:'mouseWheel',delta:event.deltaY>0?-120:120});}}}
+          onBlur={()=>{for(const vk of heldKeys.current)onRemoteInput({kind:'key',vk,up:true});heldKeys.current.clear();}}
+          onKeyDown={(event)=>{if(event.code==='Delete'||event.key==='Delete'){event.preventDefault();event.stopPropagation();onRemoteStop();return;}const vk=keyToVk(event.code);if(remoteGranted?.keyboard&&vk!==null){event.preventDefault();heldKeys.current.add(vk);onRemoteInput({kind:'key',vk,up:false});}}}
+          onKeyUp={(event)=>{if(event.code==='Delete'||event.key==='Delete'){event.preventDefault();event.stopPropagation();return;}const vk=keyToVk(event.code);if(remoteGranted?.keyboard&&vk!==null&&heldKeys.current.delete(vk)){event.preventDefault();onRemoteInput({kind:'key',vk,up:true});}}} />}
       </div>
 
       {selfTileVisible && <div className={`video-call-self-tile${!cameraEnabled && !screenSharing ? ' is-camera-off' : ''}`}>

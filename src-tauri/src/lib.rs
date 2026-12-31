@@ -1335,10 +1335,11 @@ fn remote_input_rate_allows(state: &RemoteInputManager, call_id: &str) -> bool {
 }
 
 #[tauri::command]
-fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>) -> Result<remote_control::RemotePermissions, String> {
+fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>, generation:Option<u64>) -> Result<remote_control::RemotePermissions, String> {
     if id.is_empty() { return Err("Не указан идентификатор звонка.".to_string()); }
     let safe=permissions.restricted_for_capture(full_monitor_verified == Some(true), remote_control::single_monitor());
-    let session = remote_control::RemoteControlSession::request(&id, &requester_id, safe)?;
+    let mut session = remote_control::RemoteControlSession::request(&id, &requester_id, safe)?;
+    session.generation=generation;
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     if guard.get(&id).is_some_and(|existing| existing.is_active() || existing.state() == remote_control::RemoteState::Requested) { return Err("Remote assistance already pending or active.".into()); }
     guard.insert(id, session);
@@ -1346,27 +1347,30 @@ fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, r
 }
 
 #[tauri::command]
-fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>) -> Result<(), String> {
+fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>, generation:Option<u64>) -> Result<(), String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
         .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.verify_generation(generation)?;
     if permissions != permissions.restricted_for_capture(full_monitor_verified == Some(true), remote_control::single_monitor()) { session.on_call_or_screen_ended(); return Err("UNSAFE_CAPTURE".into()); }
     session.grant(permissions)
 }
 
 #[tauri::command]
-fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+fn remote_input_deny(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, generation:Option<u64>) -> Result<(), String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
         .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    session.verify_generation(generation)?;
     session.deny()
 }
 
 #[tauri::command]
-fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>) -> Result<(), String> {
+fn remote_input_stop(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, generation:Option<u64>) -> Result<(), String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
         .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    session.verify_generation(generation)?;
     session.stop()
 }
 
@@ -1388,7 +1392,7 @@ fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>, call_id:
 }
 
 #[tauri::command]
-fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction, full_monitor_verified: Option<bool>) -> Result<bool, String> {
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction, full_monitor_verified: Option<bool>, generation:Option<u64>) -> Result<bool, String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session_id = match call_id.as_deref() {
         Some(id) if !id.is_empty() => id.to_string(),
@@ -1397,6 +1401,7 @@ fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Op
     };
     let session = RemoteInputManager::session_for(&mut guard, Some(&session_id))
         .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    session.verify_generation(generation)?;
     if full_monitor_verified != Some(true) || !remote_control::single_monitor() { session.on_call_or_screen_ended(); return Err("UNSAFE_CAPTURE".into()); }
     session.authorize_input(seq, action.area())?;
     // Sequence is consumed even if the event is dropped to keep the controller
