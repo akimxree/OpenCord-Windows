@@ -13,7 +13,7 @@
   border: 1px solid rgba(255, 255, 255, .09);
   border-radius: 999px;
   background: rgba(5, 5, 8, .68);
-  color: #a0a1aa;
+  color: var(--oc-text-muted);
   font-size: 10px;
 }
 .screen-share-remote-volume {
@@ -26,9 +26,9 @@
   align-items: center;
   gap: 4px;
 }
-.screen-share-remote-volume input { accent-color: #00d2ff; }
+.screen-share-remote-volume input { accent-color: var(--oc-blue); }
 .call-panel--audio .video-call-scene {
-  background: radial-gradient(ellipse at 50% 42%, rgba(0, 210, 255, .09), transparent 50%), linear-gradient(145deg, #15151b, #0a0a0f 62%, #08080b);
+  background: radial-gradient(ellipse at 50% 42%, rgba(var(--oc-accent-rgb), .09), transparent 50%), linear-gradient(145deg, var(--oc-raised), var(--oc-canvas) 62%, var(--oc-canvas));
 }
 .call-control--chat {
   position: relative;
@@ -42,14 +42,14 @@
   height: 17px;
   padding: 0 4px;
   place-items: center;
-  border: 2px solid #111116;
+  border: 2px solid var(--oc-surface);
   border-radius: 999px;
-  background: linear-gradient(135deg, #ff5e00, #ff007a);
+  background: linear-gradient(135deg, var(--oc-blue), var(--oc-blue-hover));
   color: #fff;
   font-size: 8px;
   font-weight: 800;
   line-height: 1;
-  box-shadow: 0 0 12px rgba(255, 0, 122, .5);
+  box-shadow: 0 0 12px rgba(var(--oc-accent-rgb), .5);
   pointer-events: none;
 }
 
@@ -92,7 +92,7 @@
 .call-chat-resizer:focus-visible::after,
 .call-chat-resizer.is-dragging::after {
   height: 70px;
-  background: #00d2ff;
+  background: var(--oc-blue);
 }
 .call-chat-resizer:focus-visible { outline: none; }
 .call-chat-panel {
@@ -104,7 +104,7 @@
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, .085);
   border-radius: 22px;
-  background: #0b0c10;
+  background: var(--oc-surface);
   box-shadow: 0 24px 70px rgba(0, 0, 0, .32), inset 0 1px rgba(255, 255, 255, .045);
 }
 .call-chat-header {
@@ -115,7 +115,7 @@
   gap: 10px;
   padding: 14px 14px 12px 16px;
   border-bottom: 1px solid rgba(255, 255, 255, .075);
-  background: #0e0f13;
+  background: var(--oc-surface);
 }
 .call-chat-header-title {
   display: flex;
@@ -125,14 +125,14 @@
 }
 .call-chat-header-title strong {
   overflow: hidden;
-  color: #f1f1f4;
+  color: var(--oc-text-strong);
   font-size: 13px;
   letter-spacing: -.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .call-chat-header-title span {
-  color: #8a8d98;
+  color: var(--oc-text-muted);
   font-size: 9px;
   letter-spacing: .04em;
 }
@@ -145,12 +145,12 @@
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: #a0a1aa;
+  color: var(--oc-text-muted);
   cursor: pointer;
   transition: background .15s, color .15s;
 }
 .call-chat-header-actions button:hover { background: rgba(255, 255, 255, .07); color: #fff; }
-.call-chat-close:focus-visible { outline: 2px solid #00d2ff; outline-offset: 2px; }
+.call-chat-close:focus-visible { outline: 2px solid var(--oc-blue); outline-offset: 2px; }
 .call-chat-scroll {
   display: flex;
   flex: 1 1 0;
@@ -160,8 +160,8 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 14px 12px 8px;
-  background: #08080b;
-  scrollbar-color: #34353d #08080a;
+  background: var(--oc-canvas);
+  scrollbar-color: var(--oc-border) var(--oc-canvas);
   scrollbar-width: thin;
 }
 .call-chat-panel .message-stream {
@@ -191,7 +191,7 @@
   border: 0;
   border-top: 1px solid rgba(255, 255, 255, .075);
   border-radius: 0;
-  background: #0e0f13;
+  background: var(--oc-surface);
   box-shadow: none;
 }
 .call-chat-panel .composer-shell {
@@ -225,9 +225,9 @@
   gap: 10px;
   margin: 0 0 8px;
   padding: 8px 10px;
-  border: 1px solid rgba(0, 210, 255, .22);
+  border: 1px solid rgba(var(--oc-accent-rgb), .22);
   border-radius: 13px;
-  background: rgba(0, 210, 255, .055);
+  background: rgba(var(--oc-accent-rgb), .055);
 }
 .composer-clipboard-preview img {
   width: 62px;
@@ -235,7 +235,7 @@
   flex: none;
   border: 1px solid rgba(255, 255, 255, .12);
   border-radius: 9px;
-  background: #0b0c10;
+  background: var(--oc-surface);
   object-fit: cover;
 }
 .composer-clipboard-preview-info {
@@ -247,12 +247,12 @@
 }
 .composer-clipboard-preview-info strong {
   overflow: hidden;
-  color: #e9edf2;
+  color: var(--oc-text-strong);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.composer-clipboard-preview-info span { color: #8a8d98; font-size: 9px; }
+.composer-clipboard-preview-info span { color: var(--oc-text-muted); font-size: 9px; }
 .composer-clipboard-preview-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .composer-clipboard-preview-actions button {
   display: grid;
@@ -262,14 +262,14 @@
   border: 1px solid rgba(255, 255, 255, .1);
   border-radius: 9px;
   background: rgba(255, 255, 255, .04);
-  color: #c2c3ca;
+  color: var(--oc-text-secondary);
   cursor: pointer;
   transition: background .15s, color .15s, border-color .15s;
 }
 .composer-clipboard-preview-actions button:hover { background: rgba(255, 255, 255, .09); color: #fff; }
 .composer-clipboard-preview-actions button:disabled { opacity: .45; cursor: not-allowed; }
 .composer-clipboard-preview-actions button.is-send { border-color: rgba(0, 230, 118, .3); background: rgba(0, 230, 118, .12); color: #8df5bd; }
-.composer-clipboard-preview-actions button:focus-visible { outline: 2px solid #00d2ff; outline-offset: 2px; }
+.composer-clipboard-preview-actions button:focus-visible { outline: 2px solid var(--oc-blue); outline-offset: 2px; }
 
 /* Compact emoji picker that inserts into the existing draft. */
 .composer-emoji-wrap { position: relative; display: inline-flex; }
@@ -360,7 +360,7 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 .sticker-overlay { position: absolute; inset: 0; z-index: 4; overflow: hidden; pointer-events: none; }
 .sticker-overlay-item { position: absolute; line-height: 1; transform: translate(-50%, -50%); filter: drop-shadow(0 6px 12px rgba(0, 0, 0, .45)); animation: sticker-pop .35s cubic-bezier(.22, 1.4, .36, 1) both; }
 @keyframes sticker-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(.45) rotate(-8deg); } to { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(0); } }
-.sticker-palette { position: absolute; z-index: 8; top: 64px; left: 26px; display: flex; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 999px; background: rgba(10, 10, 14, .82); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); backdrop-filter: blur(12px); }
+.sticker-palette { position: absolute; z-index: 8; top: 64px; left: 26px; display: flex; align-items: center; gap: 2px; padding: 4px 6px; border: 1px solid rgba(255, 255, 255, .12); border-radius: 999px; background: rgba(10, 10, 14, .82); box-shadow: 0 8px 24px rgba(0, 0, 0, .35); backdrop-filter: none; }
 .sticker-palette-btn { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 50%; background: transparent; color: #fff; font-size: 17px; line-height: 1; cursor: pointer; transition: background .15s, transform .15s; }
 .sticker-palette-btn:hover, .sticker-palette-btn:focus-visible { background: rgba(255, 255, 255, .12); transform: scale(1.12); outline: none; }
 @media (max-width: 600px) { .sticker-palette { top: 52px; left: 12px; } .sticker-palette-btn { width: 24px; height: 24px; font-size: 15px; } }
@@ -370,16 +370,16 @@ body.oc-call-chat-resizing .call-chat-panel { pointer-events: none; }
 .load-older-button:hover { background: rgba(255,255,255,.08); color: #fff; }
 .load-older-button:disabled { opacity: .5; cursor: default; }
 
-.safety-code { margin: 18px 0; padding: 18px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; background: rgba(255,255,255,.03); color: #f2f3f7; font: 600 20px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; text-align: center; word-spacing: .18em; user-select: all; }
+.safety-code { margin: 18px 0; padding: 18px; border: 1px solid rgba(255,255,255,.12); border-radius: 14px; background: rgba(255,255,255,.03); color: var(--oc-text-strong); font: 600 20px/1.8 ui-monospace, SFMono-Regular, Consolas, monospace; letter-spacing: .08em; text-align: center; word-spacing: .18em; user-select: all; }
 
-.remote-control-bar { position: absolute; z-index: 9; top: 64px; right: 26px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; background: rgba(10,10,14,.82); color: #e9ebf0; font-size: 10px; }
-.remote-control-btn { padding: 5px 10px; border: 1px solid rgba(255,255,255,.15); border-radius: 999px; background: rgba(255,255,255,.06); color: #f1f3f7; font-size: 10px; cursor: pointer; }
+.remote-control-bar { position: absolute; z-index: 9; top: 64px; right: 26px; display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; background: rgba(10,10,14,.82); color: var(--oc-text-strong); font-size: 10px; }
+.remote-control-btn { padding: 5px 10px; border: 1px solid rgba(255,255,255,.15); border-radius: 999px; background: rgba(255,255,255,.06); color: var(--oc-text-strong); font-size: 10px; cursor: pointer; }
 .remote-control-btn:disabled { opacity: .45; cursor: default; }
 .remote-control-status { color: #b9c4d2; }
-.remote-consent-overlay { position: absolute; z-index: 20; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.55); backdrop-filter: blur(6px); }
-.remote-consent { width: min(360px, 100%); padding: 18px; border: 1px solid rgba(255,255,255,.14); border-radius: 16px; background: #15161c; color: #eef0f4; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.remote-consent-overlay { position: absolute; z-index: 20; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(0,0,0,.55); backdrop-filter: none; }
+.remote-consent { width: min(360px, 100%); padding: 18px; border: 1px solid rgba(255,255,255,.14); border-radius: 16px; background: var(--oc-raised); color: var(--oc-text-strong); box-shadow: 0 20px 60px rgba(0,0,0,.5); }
 .remote-consent h3 { margin: 0 0 8px; font-size: 15px; }
-.remote-consent p { margin: 0 0 12px; color: #a8b0bb; font-size: 11px; line-height: 1.5; }
+.remote-consent p { margin: 0 0 12px; color: var(--oc-text-secondary); font-size: 11px; line-height: 1.5; }
 .remote-consent label { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12px; }
 .remote-consent-actions { display: flex; gap: 8px; margin-top: 14px; }
 @media (max-width: 600px) { .remote-control-bar { top: 52px; right: 12px; } }

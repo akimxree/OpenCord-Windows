@@ -55,11 +55,11 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
   place-items: center;
   border: 1px solid var(--oc-line);
   border-radius: 12px;
-  background: #141519;
-  color: #C6C7CE;
+  background: var(--oc-raised);
+  color: var(--oc-text-secondary);
   cursor: pointer;
 }
-.oc-sheet-close:hover { border-color: rgba(255, 94, 0, .4); background: #1A1719; color: #fff; }
+.oc-sheet-close:hover { border-color: rgba(var(--oc-accent-rgb), .4); background: var(--oc-raised); color: #fff; }
 
 .oc-sheet-grip {
   position: absolute;
@@ -81,7 +81,7 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
   background: linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .12));
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .05);
 }
-.oc-sheet-grip:hover::before { background: linear-gradient(180deg, rgba(255, 174, 140, .65), rgba(255, 120, 110, .3)); }
+.oc-sheet-grip:hover::before { background: linear-gradient(180deg, rgba(var(--oc-accent-rgb), .65), rgba(var(--oc-accent-rgb), .3)); }
 .oc-sheet-grip:focus-visible { outline: none; }
 .oc-sheet--dragging { transition: none !important; }
 .oc-sheet--dragging .oc-sheet-grip { cursor: grabbing; }
@@ -128,7 +128,7 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
     max-height: none !important;
     border: 1px solid rgba(255, 255, 255, .10) !important;
     border-radius: 22px !important;
-    background: #0E0F13 !important;
+    background: var(--oc-surface) !important;
     box-shadow: -20px 18px 55px rgba(0, 0, 0, .55), 0 0 40px rgba(var(--glow-rgb-accent), .08) !important;
     overflow: hidden !important;
     opacity: 0;
@@ -148,7 +148,7 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
     position: sticky;
     top: 0;
     z-index: 2;
-    background: #0E0F13;
+    background: var(--oc-surface);
   }
 }
 
@@ -177,7 +177,7 @@ html, body, #root { min-width: 0 !important; min-height: 0 !important; }
     z-index: 40 !important;
     border: 1px solid rgba(255, 255, 255, .10) !important;
     border-radius: 22px !important;
-    background: #0E0F13 !important;
+    background: var(--oc-surface) !important;
     box-shadow: 20px 18px 55px rgba(0, 0, 0, .55), 0 0 40px rgba(var(--glow-rgb-accent), .08) !important;
     overflow-y: auto !important;
     opacity: 0;

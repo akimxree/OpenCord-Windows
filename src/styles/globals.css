@@ -3,13 +3,13 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html, body, #root { width:100%; height:100%; min-width:0; min-height:100%; margin:0; }
-html { overflow:hidden; background:var(--color-background); scrollbar-color:#343640 #101114; scrollbar-width:thin; }
+html { overflow:hidden; background:var(--color-background); scrollbar-color:var(--oc-border) var(--oc-surface); scrollbar-width:thin; }
 body {
   position:relative; overflow:hidden; isolation:isolate;
   background:
-    radial-gradient(520px 420px at 8% 100%,rgba(255,0,122,.12),transparent 72%),
-    radial-gradient(560px 380px at 78% -5%,rgba(255,94,0,.10),transparent 72%),
-    radial-gradient(520px 460px at 100% 85%,rgba(0,210,255,.07),transparent 72%),
+    radial-gradient(520px 420px at 8% 100%,rgba(var(--oc-accent-rgb),.12),transparent 72%),
+    radial-gradient(560px 380px at 78% -5%,rgba(var(--oc-accent-rgb),.10),transparent 72%),
+    radial-gradient(520px 460px at 100% 85%,rgba(var(--oc-accent-rgb),.07),transparent 72%),
     var(--color-background);
   color:var(--color-text-primary); font-family:var(--font-family); font-size:var(--font-size-md);
   line-height:1.5; font-synthesis:none; text-rendering:optimizeLegibility;
@@ -23,11 +23,11 @@ input, textarea, select { border:1px solid var(--color-border); border-radius:va
 input::placeholder, textarea::placeholder { color:var(--color-text-muted); }
 :focus-visible { outline:2px solid var(--color-accent-secondary); outline-offset:3px; }
 input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible { box-shadow:var(--shadow-focus); }
-::selection { color:#fff; background:rgba(255,0,122,.42); }
+::selection { color:#fff; background:rgba(var(--oc-accent-rgb),.42); }
 ::-webkit-scrollbar { width:6px; height:6px; }
-::-webkit-scrollbar-track { background:#101114; }
-::-webkit-scrollbar-thumb { border-radius:99px; background:#343640; }
-::-webkit-scrollbar-thumb:hover { background:#555864; }
+::-webkit-scrollbar-track { background:var(--oc-surface); }
+::-webkit-scrollbar-thumb { border-radius:99px; background:var(--oc-border); }
+::-webkit-scrollbar-thumb:hover { background:var(--oc-text-subtle); }
 /* Legacy class retained for compatibility; intentionally opaque and unblurred. */
 .glass-surface { border:1px solid var(--color-border); background:var(--color-surface-elevated); box-shadow:var(--shadow-sm); }
 @media (prefers-reduced-motion:reduce) {

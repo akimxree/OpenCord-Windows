@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Radio, Volume2 } from 'lucide-react';
+import { LockKeyhole, Radio, Volume2 } from 'lucide-react';
 import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudioOutput';
 import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
@@ -643,7 +643,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const chat = (
     <section className="p2p-chat">
       <div className="p2p-log" ref={logRef} data-testid="p2p-log">
-        <div className="p2p-chat-notice"><span aria-hidden="true">🔒</span><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
+        <div className="p2p-chat-notice"><LockKeyhole size={13} aria-hidden="true" focusable="false" /><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
           {messages.map((entry) => (
             <div key={entry.id} className="p2p-msg" data-testid="p2p-message">

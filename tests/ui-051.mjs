@@ -75,7 +75,7 @@ try {
  await p.mouse.move(1,1);
  await p.waitForTimeout(200);
  const pinStyle=await p.locator('.pinned-message-list .oc-btn').first().evaluate(button=>{const style=getComputedStyle(button);return {background:style.backgroundColor,color:style.color,appearance:style.appearance,radius:style.borderRadius};});
- assert.deepEqual(pinStyle,{background:'rgb(27, 29, 34)',color:'rgb(241, 241, 244)',appearance:'none',radius:'10px'});
+ assert.deepEqual(pinStyle,{background:'rgb(32, 41, 56)',color:'rgb(243, 245, 250)',appearance:'none',radius:'10px'});
  console.log('PASS pinned message control uses themed surface, text, rounded border, not native button styling');
 
  await card('Bob').click({button:'right'});

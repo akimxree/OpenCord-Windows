@@ -136,13 +136,14 @@ async function run() {
       const own = page.locator('.stream-message--mine').first();
       const peerBox = await peer.boundingBox();
       const ownBox = await own.boundingBox();
-      assert.ok(Math.abs(peerBox.width - ownBox.width) < 2, 'both authors sit in full-width flat rows');
+      assert.ok(peerBox.width > 40 && ownBox.width > 40, 'both conversation bubbles have a visible, bounded width');
+      assert.equal(await own.locator('.stream-bubble').evaluate(el=>getComputedStyle(el).backgroundColor), 'rgb(38, 59, 99)', 'outgoing bubble uses the orbital blue surface');
       assert.ok(peerBox.x < ownBox.x, 'peer message is positioned left of own message');
       assert.ok(ownBox.x > peerBox.x, 'own message is aligned to the right');
       assert.match(await own.locator('.stream-author').innerText(), /Alex/);
       assert.match(await peer.locator('.stream-author').innerText(), /Sam/);
       await page.screenshot({ path: path.join(SHOTS, 'pc-1440-flat-timeline.png') });
-      pass('PC: message timeline is flat and left-aligned for both authors', 'own avatar + author rendered on PC');
+      pass('PC: peer and own bubbles align to their respective edges', 'outgoing blue bubble, author labels retained in DOM');
 
       // Hover actions remain keyboard reachable; Reply opens the existing composer reply bar.
       const replyAction = own.locator('.message-hover-actions button').first();

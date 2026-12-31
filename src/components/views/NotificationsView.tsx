@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react';
 import { ArrowLeft, Bell, BellRing, Check, Phone, Volume2, UserPlus, Download } from 'lucide-react';
 import { t, useLocale, type MessageKey, e2eeDisplayText } from '../../localization';
 import { formatMessageTime, type InboxNotification } from '../../features/chat/types';
@@ -83,7 +84,7 @@ export function NotificationsView({ notifications, notifyMessages, notifyCalls, 
           <header className="notif-panel-head"><div><h3>{t('notifications.uiSounds')}</h3><p>{t('notifications.uiSoundsHint')}</p></div></header>
           <label className="notif-volume">
             <span>{t('notifications.volume')}<output>{Math.round(soundPreferences.volume * 100)}%</output></span>
-            <input type="range" min="0" max="1" step="0.01" value={soundPreferences.volume} disabled={!notifySounds} onChange={(event) => onVolume(Number(event.target.value))} />
+            <input type="range" min="0" max="1" step="0.01" value={soundPreferences.volume} style={{'--oc-range-progress': String(soundPreferences.volume * 100)+'%'} as CSSProperties} disabled={!notifySounds} onChange={(event) => onVolume(Number(event.target.value))} />
           </label>
           <div className="notif-categories">
             {SOUND_CATEGORIES.map((category) => <button type="button" key={category} role="switch" aria-checked={soundPreferences.categories[category]} aria-label={soundLabel(category)} disabled={!notifySounds} className={`notif-category${soundPreferences.categories[category] ? ' is-on' : ''}`} onClick={() => onCategory(category, !soundPreferences.categories[category])}>

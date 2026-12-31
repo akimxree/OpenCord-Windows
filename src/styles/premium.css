@@ -11,8 +11,8 @@
   background:
     radial-gradient(60% 50% at 50% 42%, rgba(var(--glow-rgb-accent), .10), transparent 70%),
     rgba(3, 3, 5, .74);
-  backdrop-filter: blur(10px) saturate(1.05);
-  -webkit-backdrop-filter: blur(10px) saturate(1.05);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   padding: clamp(12px, 3vw, 32px);
   overflow: hidden;
 }
@@ -31,7 +31,7 @@
   color: var(--color-text-primary);
   box-shadow:
     0 32px 90px rgba(0, 0, 0, .62),
-    0 0 0 1px rgba(255, 94, 0, .06),
+    0 0 0 1px rgba(var(--oc-accent-rgb), .06),
     0 0 70px rgba(var(--glow-rgb-pink), .08);
   outline: none;
   animation: oc-dialog-in 200ms var(--ease-emphasized) both;
@@ -72,10 +72,10 @@
   width: 44px;
   height: 44px;
   place-items: center;
-  border: 1px solid rgba(255, 94, 0, .30);
+  border: 1px solid rgba(var(--oc-accent-rgb), .30);
   border-radius: var(--radius-md);
-  background: rgba(255, 94, 0, .10);
-  color: #ffab84;
+  background: rgba(var(--oc-accent-rgb), .10);
+  color: var(--oc-blue-hover);
   box-shadow: var(--glow-accent-sm);
 }
 .oc-dialog--danger .oc-dialog__icon {
@@ -123,7 +123,7 @@
   color: var(--color-text-secondary);
 }
 .oc-dialog__close:hover {
-  border-color: rgba(255, 94, 0, .38);
+  border-color: rgba(var(--oc-accent-rgb), .38);
   background: var(--color-surface-hover);
   color: var(--color-text-primary);
   box-shadow: var(--glow-accent-sm);
@@ -182,8 +182,8 @@
 }
 .oc-dialog .av-settings__test:hover:not(:disabled),
 .oc-dialog .oc-btn:hover:not(:disabled) {
-  border-color: rgba(255, 94, 0, .42);
-  background: rgba(255, 94, 0, .10);
+  border-color: rgba(var(--oc-accent-rgb), .42);
+  background: rgba(var(--oc-accent-rgb), .10);
   box-shadow: var(--glow-accent-sm);
 }
 .oc-dialog .av-settings__test:disabled,
@@ -193,7 +193,7 @@
 .oc-dialog .av-settings__test--primary {
   border-color: rgba(255, 255, 255, .12);
   background: var(--gradient-accent);
-  color: #0a0808;
+  color: var(--oc-canvas);
   box-shadow: var(--glow-accent);
 }
 .oc-dialog .oc-btn--primary:hover:not(:disabled),
@@ -266,7 +266,7 @@
 .oc-dialog input:focus-visible,
 .oc-dialog select:focus-visible,
 .oc-dialog textarea:focus-visible {
-  border-color: rgba(255, 94, 0, .55);
+  border-color: rgba(var(--oc-accent-rgb), .55);
   box-shadow: var(--glow-focus);
   outline: none;
 }
@@ -328,8 +328,8 @@
   transition: border-color 140ms var(--ease-standard), background 140ms var(--ease-standard), box-shadow 140ms var(--ease-standard);
 }
 .oc-dialog .friend-row:hover {
-  border-color: rgba(255, 94, 0, .26);
-  background: rgba(255, 94, 0, .05);
+  border-color: rgba(var(--oc-accent-rgb), .26);
+  background: rgba(var(--oc-accent-rgb), .05);
   box-shadow: 0 0 18px rgba(var(--glow-rgb-accent), .08);
 }
 .oc-dialog .friend-row > div:first-child { flex: 1; min-width: 0; }
@@ -391,10 +391,10 @@
 
 /* Active navigation item: warm ember glow, no neon text. */
 .rail-item--active {
-  border-color: rgba(255, 94, 0, .42) !important;
-  background: linear-gradient(135deg, rgba(255, 94, 0, .22), rgba(255, 0, 122, .14)) !important;
+  border-color: rgba(var(--oc-accent-rgb), .42) !important;
+  background: linear-gradient(135deg, rgba(var(--oc-accent-rgb), .22), rgba(var(--oc-accent-rgb), .14)) !important;
   color: #fff !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(255, 94, 0, .10), 0 6px 22px rgba(var(--glow-rgb-accent), .28) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10), 0 0 0 1px rgba(var(--oc-accent-rgb), .10), 0 6px 22px rgba(var(--glow-rgb-accent), .28) !important;
 }
 .rail-item--active i {
   background: var(--gradient-accent) !important;
@@ -416,14 +416,14 @@
   box-shadow: 0 8px 26px rgba(var(--glow-rgb-accent), .30), 0 0 0 1px rgba(255, 255, 255, .08), inset 0 1px 0 rgba(255, 255, 255, .30) !important;
 }
 .rail-profile { transition: box-shadow 160ms var(--ease-standard), border-color 160ms var(--ease-standard); }
-.rail-profile:hover { border-color: rgba(255, 94, 0, .45); box-shadow: var(--glow-accent-sm); }
-.rail-profile.is-open { border-color: rgba(255, 94, 0, .55); box-shadow: var(--glow-accent-border); }
+.rail-profile:hover { border-color: rgba(var(--oc-accent-rgb), .45); box-shadow: var(--glow-accent-sm); }
+.rail-profile.is-open { border-color: rgba(var(--oc-accent-rgb), .55); box-shadow: var(--glow-accent-border); }
 
 /* Primary calls to action: one clear ember glow each. */
 .composer-send:not(:disabled),
 .auth-submit:not(:disabled) {
   background: var(--gradient-accent);
-  color: #0a0808;
+  color: var(--oc-canvas);
   box-shadow: var(--glow-accent);
 }
 .composer-send:hover:not(:disabled),
@@ -444,9 +444,9 @@
 .auth-card {
   background: var(--gradient-surface-raised) !important;
   border-color: rgba(255, 255, 255, .09) !important;
-  box-shadow: 0 32px 90px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 94, 0, .05), 0 0 90px rgba(var(--glow-rgb-pink), .07) !important;
+  box-shadow: 0 32px 90px rgba(0, 0, 0, .55), 0 0 0 1px rgba(var(--oc-accent-rgb), .05), 0 0 90px rgba(var(--glow-rgb-pink), .07) !important;
 }
-.auth-card input:focus { border-color: rgba(0, 210, 255, .55) !important; box-shadow: 0 0 0 3px rgba(0, 210, 255, .10) !important; }
+.auth-card input:focus { border-color: rgba(var(--oc-accent-rgb), .55) !important; box-shadow: 0 0 0 3px rgba(var(--oc-accent-rgb), .10) !important; }
 .auth-switch:hover { color: var(--color-text-primary); }
 
 /* Focus-visible ring: unified across every interactive element. */
@@ -464,13 +464,13 @@ select:focus-visible,
 input:focus-visible:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
 textarea:focus-visible,
 select:focus-visible {
-  border-color: rgba(0, 210, 255, .55) !important;
-  box-shadow: 0 0 0 3px rgba(0, 210, 255, .10), 0 0 18px rgba(0, 210, 255, .12) !important;
+  border-color: rgba(var(--oc-accent-rgb), .55) !important;
+  box-shadow: 0 0 0 3px rgba(var(--oc-accent-rgb), .10), 0 0 18px rgba(var(--oc-accent-rgb), .12) !important;
 }
 .composer-shell textarea:focus-visible { border-color: transparent !important; box-shadow: none !important; }
 .composer-shell:focus-within {
-  border-color: rgba(0, 210, 255, .55) !important;
-  box-shadow: 0 0 0 1px rgba(0, 210, 255, .16), 0 6px 20px rgba(0, 0, 0, .22), 0 0 24px rgba(0, 210, 255, .10) !important;
+  border-color: rgba(var(--oc-accent-rgb), .55) !important;
+  box-shadow: 0 0 0 1px rgba(var(--oc-accent-rgb), .16), 0 6px 20px rgba(0, 0, 0, .22), 0 0 24px rgba(var(--oc-accent-rgb), .10) !important;
 }
 
 /* Connection / E2EE status indicators: mint glow. */
@@ -480,7 +480,7 @@ select:focus-visible {
 .stage-presence .presence-pip { box-shadow: 0 0 8px rgba(var(--glow-rgb-mint), .55) !important; }
 .presence-pip--offline { box-shadow: none !important; }
 .presence-pip--busy { box-shadow: 0 0 8px rgba(var(--glow-rgb-accent), .55) !important; }
-.presence-pip--playing { box-shadow: 0 0 8px rgba(0, 210, 255, .5) !important; }
+.presence-pip--playing { box-shadow: 0 0 8px rgba(var(--oc-accent-rgb), .5) !important; }
 .oc-status--online { box-shadow: 0 0 8px rgba(var(--glow-rgb-mint), .5); }
 .oc-status--do-not-disturb { box-shadow: 0 0 8px rgba(var(--glow-rgb-danger), .45); }
 .security-card,
@@ -498,23 +498,23 @@ select:focus-visible {
   transition: border-color 160ms var(--ease-standard), background 160ms var(--ease-standard), box-shadow 160ms var(--ease-standard), transform 120ms var(--ease-standard);
 }
 .conversation-card:hover {
-  border-color: rgba(255, 94, 0, .48);
-  box-shadow: 0 0 0 1px rgba(255, 94, 0, .08), 0 8px 26px rgba(var(--glow-rgb-accent), .14);
+  border-color: rgba(var(--oc-accent-rgb), .48);
+  box-shadow: 0 0 0 1px rgba(var(--oc-accent-rgb), .08), 0 8px 26px rgba(var(--glow-rgb-accent), .14);
 }
 .conversation-card--active {
-  box-shadow: inset 2px 0 0 var(--color-primary), 0 0 0 1px rgba(255, 94, 0, .10), 0 10px 30px rgba(var(--glow-rgb-accent), .14) !important;
+  box-shadow: inset 2px 0 0 var(--color-primary), 0 0 0 1px rgba(var(--oc-accent-rgb), .10), 0 10px 30px rgba(var(--glow-rgb-accent), .14) !important;
 }
 .stage-action:hover:not(:disabled),
 .plain-icon:hover,
 .inbox-more:hover {
-  border-color: rgba(255, 94, 0, .42) !important;
+  border-color: rgba(var(--oc-accent-rgb), .42) !important;
   color: var(--color-text-primary) !important;
   box-shadow: var(--glow-accent-sm);
 }
 .stage-action--selected {
-  border-color: rgba(255, 94, 0, .48) !important;
-  background: rgba(255, 94, 0, .12) !important;
-  color: #ffb08a !important;
+  border-color: rgba(var(--oc-accent-rgb), .48) !important;
+  background: rgba(var(--oc-accent-rgb), .12) !important;
+  color: var(--oc-blue-hover) !important;
   box-shadow: var(--glow-accent-border) !important;
 }
 .stage-action:disabled { opacity: .45; }
@@ -530,12 +530,12 @@ select:focus-visible {
   box-shadow: 0 4px 16px rgba(0, 0, 0, .22);
 }
 .stream-message--mine:hover .stream-bubble {
-  border-color: rgba(255, 94, 0, .38);
+  border-color: rgba(var(--oc-accent-rgb), .38);
   box-shadow: 0 4px 18px rgba(var(--glow-rgb-accent), .14);
 }
 .message-reaction--mine {
-  border-color: rgba(255, 94, 0, .45) !important;
-  background: rgba(255, 94, 0, .13) !important;
+  border-color: rgba(var(--oc-accent-rgb), .45) !important;
+  background: rgba(var(--oc-accent-rgb), .13) !important;
   box-shadow: 0 0 12px rgba(var(--glow-rgb-accent), .16);
 }
 
@@ -543,15 +543,15 @@ select:focus-visible {
 .context-panel {
   background:
     radial-gradient(120% 60% at 50% 0%, rgba(var(--glow-rgb-accent), .06), transparent 60%),
-    #0e0f13 !important;
+    var(--oc-surface) !important;
 }
 .context-profile-orbit .oc-avatar {
-  outline: 2px solid rgba(255, 0, 122, .55) !important;
+  outline: 2px solid rgba(var(--oc-accent-rgb), .55) !important;
   outline-offset: 3px !important;
   box-shadow: 0 0 26px rgba(var(--glow-rgb-accent), .22) !important;
 }
 .shared-stat-icon { transition: box-shadow 160ms var(--ease-standard), border-color 160ms var(--ease-standard); }
-.shared-stat:hover .shared-stat-icon { border-color: rgba(0, 210, 255, .35) !important; box-shadow: 0 0 16px rgba(0, 210, 255, .16); }
+.shared-stat:hover .shared-stat-icon { border-color: rgba(var(--oc-accent-rgb), .35) !important; box-shadow: 0 0 16px rgba(var(--oc-accent-rgb), .16); }
 
 /* Call surface: active call gets a living ember/mint glow. */
 .video-call-panel {
@@ -606,21 +606,21 @@ select:focus-visible {
 /* Remote-control consent: this dialog must feel important — stronger glow. */
 .remote-consent-overlay {
   background:
-    radial-gradient(60% 50% at 50% 45%, rgba(255, 94, 0, .16), transparent 70%),
+    radial-gradient(60% 50% at 50% 45%, rgba(var(--oc-accent-rgb), .16), transparent 70%),
     rgba(3, 3, 5, .70);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 22;
 }
 .remote-consent {
   position: relative;
   width: min(420px, 100%);
   padding: 24px;
-  border: 1px solid rgba(255, 94, 0, .42);
+  border: 1px solid rgba(var(--oc-accent-rgb), .42);
   border-radius: var(--radius-xl);
   background: var(--gradient-surface-raised);
   color: var(--color-text-primary);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, .60), 0 0 0 1px rgba(255, 94, 0, .10), 0 0 70px rgba(var(--glow-rgb-accent), .28);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .60), 0 0 0 1px rgba(var(--oc-accent-rgb), .10), 0 0 70px rgba(var(--glow-rgb-accent), .28);
   animation: oc-dialog-in 200ms var(--ease-emphasized) both;
 }
 .remote-consent::before {
@@ -648,7 +648,7 @@ select:focus-visible {
   cursor: pointer;
   transition: border-color 140ms var(--ease-standard), background 140ms var(--ease-standard);
 }
-.remote-consent label:hover { border-color: rgba(255, 94, 0, .30); background: rgba(255, 94, 0, .05); }
+.remote-consent label:hover { border-color: rgba(var(--oc-accent-rgb), .30); background: rgba(var(--oc-accent-rgb), .05); }
 .remote-consent input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--color-primary); }
 .remote-consent-actions { position: relative; display: flex; gap: 8px; margin-top: 16px; }
 .remote-consent-actions .remote-control-btn {
@@ -662,7 +662,7 @@ select:focus-visible {
 .remote-consent-actions .remote-control-btn:first-child {
   border-color: transparent;
   background: var(--gradient-accent);
-  color: #0a0808;
+  color: var(--oc-canvas);
   box-shadow: var(--glow-accent);
 }
 .remote-consent-actions .remote-control-btn:first-child:hover:not(:disabled) { background: var(--gradient-accent-hover); box-shadow: var(--glow-accent-lg); }
@@ -674,15 +674,15 @@ select:focus-visible {
   border-color: rgba(255, 255, 255, .12);
   background: rgba(12, 13, 17, .86);
   box-shadow: 0 10px 30px rgba(0, 0, 0, .38), 0 0 22px rgba(var(--glow-rgb-accent), .08);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .remote-control-btn:hover:not(:disabled) {
-  border-color: rgba(255, 94, 0, .45);
-  background: rgba(255, 94, 0, .12);
+  border-color: rgba(var(--oc-accent-rgb), .45);
+  background: rgba(var(--oc-accent-rgb), .12);
   box-shadow: var(--glow-accent-sm);
 }
-.remote-control-bar .remote-control-btn:first-of-type:only-of-type { border-color: rgba(255, 94, 0, .30); }
+.remote-control-bar .remote-control-btn:first-of-type:only-of-type { border-color: rgba(var(--oc-accent-rgb), .30); }
 .remote-input-surface:focus-visible { box-shadow: inset 0 0 0 2px rgba(var(--glow-rgb-accent), .55) !important; }
 
 /* Popovers: anchored just right of the rail, above workspace panels. */
@@ -693,18 +693,18 @@ select:focus-visible {
   border: 1px solid var(--color-border-strong) !important;
   border-radius: var(--radius-xl) !important;
   background: var(--gradient-surface-raised) !important;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 94, 0, .06), 0 0 60px rgba(var(--glow-rgb-accent), .10) !important;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, .55), 0 0 0 1px rgba(var(--oc-accent-rgb), .06), 0 0 60px rgba(var(--glow-rgb-accent), .10) !important;
 }
 .presence-option--active {
-  border-color: rgba(255, 94, 0, .34) !important;
-  background: rgba(255, 94, 0, .09) !important;
-  box-shadow: inset 0 0 0 1px rgba(255, 94, 0, .08), 0 0 16px rgba(var(--glow-rgb-accent), .12);
+  border-color: rgba(var(--oc-accent-rgb), .34) !important;
+  background: rgba(var(--oc-accent-rgb), .09) !important;
+  box-shadow: inset 0 0 0 1px rgba(var(--oc-accent-rgb), .08), 0 0 16px rgba(var(--glow-rgb-accent), .12);
 }
 
 /* Toast: compact glass pill with ember edge. */
 .toast {
   z-index: 2000 !important;
-  border: 1px solid rgba(255, 94, 0, .28) !important;
+  border: 1px solid rgba(var(--oc-accent-rgb), .28) !important;
   border-radius: var(--radius-md) !important;
   background: rgba(18, 16, 19, .96) !important;
   color: var(--color-text-primary) !important;
@@ -718,21 +718,21 @@ select:focus-visible {
   border: 1px solid var(--color-border-strong) !important;
   border-radius: var(--radius-md) !important;
   background: var(--gradient-surface-raised) !important;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, .58), 0 0 0 1px rgba(255, 94, 0, .06) !important;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .58), 0 0 0 1px rgba(var(--oc-accent-rgb), .06) !important;
   color: var(--color-text-primary);
 }
 .message-context-menu button { color: var(--color-text-secondary) !important; font-size: 12px !important; }
-.message-context-menu button:hover { background: rgba(255, 94, 0, .10) !important; color: var(--color-text-primary) !important; }
+.message-context-menu button:hover { background: rgba(var(--oc-accent-rgb), .10) !important; color: var(--color-text-primary) !important; }
 .message-context-menu .message-context-delete { color: #ff8a98 !important; }
 .message-context-menu .message-context-delete:hover { background: rgba(var(--glow-rgb-danger), .12) !important; }
 
 /* Attachment cards: gentle hover glow, ember download action. */
 .attachment-card { transition: border-color 160ms var(--ease-standard), box-shadow 160ms var(--ease-standard); }
-.attachment-card:hover { border-color: rgba(255, 94, 0, .34); box-shadow: 0 6px 22px rgba(var(--glow-rgb-accent), .10); }
+.attachment-card:hover { border-color: rgba(var(--oc-accent-rgb), .34); box-shadow: 0 6px 22px rgba(var(--glow-rgb-accent), .10); }
 .attachment-download:hover { box-shadow: var(--glow-accent-sm); }
 
 /* Load-older pill */
-.load-older-button:hover:not(:disabled) { border-color: rgba(255, 94, 0, .4); box-shadow: var(--glow-accent-sm); }
+.load-older-button:hover:not(:disabled) { border-color: rgba(var(--oc-accent-rgb), .4); box-shadow: var(--glow-accent-sm); }
 
 /* =====================================================================
    Deterministic workspace geometry.
@@ -871,7 +871,7 @@ select:focus-visible {
   font-size: 13px;
   font-weight: 650;
 }
-.oc-dialog--av .av-settings__section h3 svg { color: #ff8a5c; }
+.oc-dialog--av .av-settings__section h3 svg { color: var(--oc-blue-hover); }
 .oc-dialog--av .av-settings__section > label {
   display: flex;
   flex-direction: column;
@@ -899,7 +899,7 @@ select:focus-visible {
   font-size: 11px;
 }
 .oc-dialog--av .av-settings__meter > div { grid-column: 1 / 2; height: 6px; overflow: hidden; border-radius: 99px; background: rgba(255, 255, 255, .08); }
-.oc-dialog--av .av-settings__meter i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #7cffcb, #ffcc66, #ff5e5e); transition: width 80ms linear; }
+.oc-dialog--av .av-settings__meter i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #7cffcb, #ffcc66, #ff6477); transition: width 80ms linear; }
 .oc-dialog--av .av-settings__meter b { grid-column: 2; grid-row: 1 / 3; color: var(--color-text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
 .oc-dialog--av .av-settings__checks { display: grid; gap: 8px; }
 .oc-dialog--av .av-settings__checks label,
@@ -923,7 +923,7 @@ select:focus-visible {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, .08);
   border-radius: var(--radius-md);
-  background: #08080b;
+  background: var(--oc-canvas);
 }
 .oc-dialog--av .av-settings__preview video { position: relative; z-index: 1; width: 100%; height: 100%; object-fit: cover; }
 .oc-dialog--av .av-settings__preview-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--color-text-muted); font-size: 11px; }
@@ -968,7 +968,7 @@ select:focus-visible {
   width: min(100%, 620px);
   gap: 8px;
   padding: 10px;
-  border: 1px solid rgba(0, 210, 255, .28);
+  border: 1px solid rgba(var(--oc-accent-rgb), .28);
   border-radius: var(--radius-md);
   background: var(--gradient-surface-raised);
   box-shadow: 0 6px 22px rgba(0, 0, 0, .28);
@@ -999,7 +999,7 @@ select:focus-visible {
 .message-edit-form button[type="submit"] {
   border-color: transparent;
   background: var(--gradient-accent);
-  color: #0a0808;
+  color: var(--oc-canvas);
   box-shadow: var(--glow-accent-sm);
 }
 .message-edit-form button[type="submit"]:disabled { opacity: .45; box-shadow: none; }
@@ -1041,7 +1041,7 @@ select:focus-visible {
   background: rgba(255, 255, 255, .08);
 }
 .rail-profile--active {
-  border-color: rgba(255, 94, 0, .55) !important;
+  border-color: rgba(var(--oc-accent-rgb), .55) !important;
   box-shadow: var(--glow-accent-border) !important;
 }
 .rail-item:disabled { opacity: .45; }
@@ -1082,7 +1082,7 @@ select:focus-visible {
   background: rgba(22, 23, 28, .97) !important;
   box-shadow: 0 10px 26px rgba(0, 0, 0, .45), 0 0 18px rgba(var(--glow-rgb-accent), .08) !important;
 }
-.message-hover-actions button:hover { background: rgba(255, 94, 0, .16) !important; color: #fff !important; }
+.message-hover-actions button:hover { background: rgba(var(--oc-accent-rgb), .16) !important; color: #fff !important; }
 
 /* Attachment media frame gets the same soft border-language. */
 .attachment-card--preview { box-shadow: 0 8px 28px rgba(0, 0, 0, .28); }
@@ -1122,8 +1122,8 @@ select:focus-visible {
   place-items: center;
   padding: 24px;
   background: rgba(5, 5, 8, .72);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   animation: oc-dialog-in 160ms var(--ease-emphasized) both;
 }
 .oc-dialog-confirm__box {

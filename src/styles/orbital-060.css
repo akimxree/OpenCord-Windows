@@ -1,0 +1,135 @@
+/* OpenCord 0.6.0 — orbital night. Geometry stays in the existing shell,
+   components retain their interaction/ARIA contracts. Only material, hierarchy
+   and intentional desktop bubble alignment are refined here. */
+html { scrollbar-color: var(--oc-border-strong) var(--oc-canvas); }
+body { background:var(--oc-canvas); }
+::selection { color:var(--oc-text-strong);background:var(--oc-blue-deep); }
+:focus-visible { outline:2px solid var(--oc-blue-hover)!important;outline-offset:3px!important; }
+input[type=range],input[type=checkbox],input[type=radio] {accent-color:var(--oc-blue);}
+
+/* Auth: one static typographic horizon, never a blurred/animated canvas. */
+.auth-screen {
+  position:relative; isolation:isolate; display:grid;
+  background:radial-gradient(ellipse at 50% 108%,#182c50 0%,transparent 43%),var(--oc-canvas)!important;
+}
+.auth-screen::before {
+  content:'OpenCord'; position:fixed; z-index:0; pointer-events:none;
+  inset:clamp(34px,8vh,80px) 0 auto; text-align:center; white-space:nowrap;
+  font-size:clamp(100px,18.1vw,340px);line-height:.96;font-weight:700;letter-spacing:-.088em;
+  color:var(--oc-blue);background:linear-gradient(180deg,#f3f5fa 0%,#8e9db7 40%,#293c5b 74%,#0d1421 100%);
+  background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;
+}
+.auth-screen::after {
+  content:'';position:fixed;z-index:0;pointer-events:none;left:-25vw;bottom:-38vh;width:150vw;height:65vh;
+  border:1px solid rgba(var(--oc-accent-rgb),.35);border-radius:50%;
+  box-shadow:0 -16px 70px rgba(48,85,155,.13);background:radial-gradient(ellipse at 50% 0%,rgba(53,92,166,.20),transparent 40%);
+}
+.auth-screen .auth-card {
+  position:relative;z-index:1;width:min(424px,calc(100vw - 42px));max-width:100%;
+  background:linear-gradient(150deg,#1d2739 0%,var(--oc-surface) 31%,#10141e 68%,#172339 100%)!important;
+  border:1px solid var(--oc-border-strong)!important;border-radius:26px!important;
+  box-shadow:0 24px 70px rgba(0,0,0,.50)!important;
+}
+.auth-brand {background:var(--oc-canvas)!important;box-shadow:none!important;border:1px solid var(--oc-border)!important;border-radius:13px!important;}
+.auth-brand .oc-logo-img {width:100%;height:100%;object-fit:contain;}
+.auth-card h1 {font-weight:700;letter-spacing:-.05em;}
+.auth-card h1 em,.auth-card h1 span {color:var(--oc-blue)!important;}
+.auth-field input {border-radius:999px!important;background:var(--oc-canvas)!important;border:1px solid var(--oc-border)!important;}
+.auth-field input:focus {border-color:var(--oc-blue)!important;box-shadow:0 0 0 3px rgba(var(--oc-accent-rgb),.14)!important;}
+.auth-submit {border-radius:999px!important;}
+.auth-submit:disabled {background:var(--oc-raised)!important;color:var(--oc-text-muted)!important;opacity:1!important;filter:none!important;}
+.auth-switch {color:var(--oc-text-secondary)!important;text-decoration:underline;text-underline-offset:3px;}
+.auth-switch:hover {color:var(--oc-blue-hover)!important;}
+@media (max-height:700px) { .auth-screen .auth-card{border-radius:22px!important;} }
+
+/* Work area: compact dock and independent panels with a quiet blue light. */
+.oc-runtime--desktop.oc-workspace {
+  background:radial-gradient(ellipse 96% 60% at 50% 102%,rgba(37,71,133,.25),transparent 70%),radial-gradient(ellipse 76% 34% at 50% 0%,rgba(74,108,170,.15),transparent 70%),var(--oc-canvas)!important;
+}
+.oc-runtime--desktop > :is(.icon-rail,.inbox-panel,.conversation-stage,.context-panel) {
+  border:1px solid var(--oc-border)!important;border-radius:22px!important;
+  box-shadow:0 8px 26px rgba(0,0,0,.20)!important;
+  background:var(--oc-orbital-light),var(--oc-surface)!important;
+}
+.oc-runtime--desktop > .icon-rail {border-radius:24px!important;background:linear-gradient(180deg,#212b3c 0%,var(--oc-surface) 24%,var(--oc-canvas) 62%,#111b2c 100%)!important;}
+.oc-runtime--desktop .rail-brand {background:var(--oc-canvas)!important;border:1px solid var(--oc-border)!important;box-shadow:none!important;}
+.oc-runtime--desktop > .icon-rail .rail-item {border-radius:999px!important;}
+.oc-runtime--desktop > .icon-rail .rail-item--active {background:var(--oc-action)!important;color:var(--oc-action-text)!important;border-color:transparent!important;box-shadow:0 4px 12px rgba(0,0,0,.24)!important;}
+.oc-runtime--desktop .rail-item--active svg {color:var(--oc-action-text)!important;}
+.oc-runtime--desktop .rail-item--active i {background:var(--oc-blue)!important;}
+.oc-runtime--desktop .conversation-search {background:var(--oc-raised)!important;border-color:var(--oc-border)!important;border-radius:999px;}
+.oc-runtime--desktop .conversation-card {border-radius:14px!important;}
+.oc-runtime--desktop .conversation-card--active {background:rgba(var(--oc-accent-rgb),.12)!important;box-shadow:inset 0 0 0 1px rgba(var(--oc-accent-rgb),.24)!important;}
+.oc-runtime--desktop .conversation-card-main p {color:var(--oc-text-secondary)!important;}
+.oc-runtime--desktop .footer-user {border:1px solid var(--oc-border)!important;border-radius:16px!important;background:var(--oc-surface);}
+.oc-runtime--desktop .pc-notify-prompt {border-radius:18px;border-color:var(--oc-border);background:var(--oc-raised);}
+.oc-runtime--desktop .pc-notify-actions button {border-radius:999px;}
+.oc-runtime--desktop .stage-header,.feature-head {background:linear-gradient(180deg,rgba(130,167,255,.07),transparent),var(--oc-surface)!important;border-color:var(--oc-border)!important;}
+.oc-runtime--desktop .stage-header .stage-action--selected {background:rgba(var(--oc-accent-rgb),.15)!important;color:var(--oc-blue-hover)!important;}
+.oc-runtime--desktop .stage-id-text .stage-name {font-size:15px;}
+.pc-dm-glyph {background:transparent!important;color:var(--oc-blue)!important;}
+.oc-avatar {background:var(--oc-raised)!important;border:1px solid var(--oc-border-strong)!important;color:var(--oc-text-strong)!important;box-shadow:none!important;}
+.oc-avatar__status.oc-status {background:var(--oc-surface)!important;}
+
+/* Bubbles/composer use their existing desktop-mobile-chat layout; the same
+   titlebar, timeline and composer anchors remain in place. */
+.oc-runtime--desktop .pinned-message-list {background:var(--oc-surface);border-color:var(--oc-border);}
+.oc-runtime--desktop .context-profile-orbit {box-shadow:none!important;}
+.oc-runtime--desktop .context-profile h2 {font-size:26px!important;color:var(--oc-text-strong);}
+.oc-runtime--desktop .context-panel :is(.shared-stat,.security-card) {border:1px solid var(--oc-border)!important;border-radius:16px!important;background:var(--oc-raised)!important;}
+.oc-runtime--desktop .context-panel .shared-stat--action:hover {background:var(--oc-hover)!important;}
+.context-safety-btn {border-radius:999px!important;}
+.context-safety-btn:not(:disabled) {background:var(--oc-action)!important;color:var(--oc-action-text)!important;border-color:var(--oc-action)!important;box-shadow:none!important;}
+.context-safety-btn svg {color:inherit!important;}
+
+/* Consistent action hierarchy across native-style dialogs, community and gallery. */
+:is(.oc-button--primary,.oc-btn--primary,.auth-submit,.pc-notify-allow,.friend-action--primary,.p2p-primary,.p2p-compose button[type=submit],.composer-send):not(:disabled) {
+  background:var(--oc-action)!important;color:var(--oc-action-text)!important;border-color:var(--oc-action)!important;box-shadow:none!important;
+}
+:is(.oc-button--primary,.oc-btn--primary,.auth-submit,.pc-notify-allow,.friend-action--primary,.p2p-primary,.p2p-compose button[type=submit],.composer-send):hover:not(:disabled) {
+  background:var(--oc-action-hover)!important;color:var(--oc-action-text)!important;box-shadow:none!important;
+}
+:is(.oc-btn,.friend-action,.p2p-ghost,.p2p-btn-sm,.feature-close) {border-radius:999px;}
+:is(.oc-btn--danger,.friend-action--danger,.p2p-danger) {color:#ff9baa!important;}
+.oc-runtime--desktop .feature-head h2 {font-size:30px;letter-spacing:-.045em;}
+.feature-head-icon {border-radius:999px;background:var(--oc-raised)!important;border-color:var(--oc-border)!important;color:var(--oc-blue)!important;}
+.friends-search-panel,.friends-tabs {border-radius:999px;border-color:var(--oc-border);background:var(--oc-raised);}
+.friends-tab {border-radius:999px;}
+.friends-tab--active {background:var(--oc-action)!important;color:var(--oc-action-text)!important;}
+.friends-tab--active b {background:var(--oc-action-text)!important;color:var(--oc-action)!important;}
+.friends-group {border-color:var(--oc-border);border-radius:18px;background:var(--oc-raised);}
+.friends-group--accent {background:linear-gradient(135deg,rgba(var(--oc-accent-rgb),.07),transparent 50%),var(--oc-raised);}
+.friend-card .oc-avatar {width:42px;height:42px;}
+.friend-action {padding-inline:11px;}
+
+/* AV settings and all modal sheets use opaque raised material. The dimmed
+   backdrop stays cheap while streaming/calling; no backdrop-filter. */
+.oc-modal-backdrop {background:rgba(3,6,12,.76)!important;backdrop-filter:none!important;}
+.oc-dialog {background:var(--oc-surface)!important;border:1px solid var(--oc-border-strong)!important;border-radius:24px!important;box-shadow:0 20px 60px rgba(0,0,0,.50)!important;}
+.oc-dialog__header,.oc-dialog__footer {border-color:var(--oc-border)!important;}
+.oc-dialog__title span {color:var(--oc-blue)!important;}
+.oc-dialog__close {border-radius:999px!important;background:var(--oc-raised)!important;color:var(--oc-text-secondary)!important;}
+.av-settings__section {border:1px solid var(--oc-border)!important;border-radius:18px!important;background:var(--oc-raised)!important;}
+.av-settings__section h3 svg {color:var(--oc-blue)!important;}
+.oc-dialog--av select {border-color:var(--oc-border)!important;background-color:var(--oc-canvas)!important;border-radius:10px;}
+.av-settings__test {background:var(--oc-hover)!important;border-color:var(--oc-border-strong)!important;color:var(--oc-text-strong)!important;}
+.av-settings__preview {border-radius:14px!important;background:var(--oc-canvas)!important;}
+.av-settings__privacy {background:var(--oc-raised)!important;border-color:var(--oc-border)!important;}
+.av-settings__meter i {background:var(--oc-blue)!important;}
+input[type=range]::-webkit-slider-thumb {background:var(--oc-blue)!important;border-color:var(--oc-blue-hover)!important;}
+input[type=range]:hover:not(:disabled)::-webkit-slider-thumb {background:var(--oc-blue-hover)!important;}
+input[type=range]::-moz-range-thumb {background:var(--oc-blue)!important;border-color:var(--oc-blue-hover)!important;}
+input[type=range]::-webkit-slider-runnable-track {background:linear-gradient(to right,var(--oc-blue) 0%,var(--oc-blue) var(--oc-range-progress,0%),var(--oc-hover) var(--oc-range-progress,0%),var(--oc-hover) 100%);border-color:var(--oc-border-strong);}
+input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;border-radius:999px;}
+
+/* Community media and call stage retain accurate active/revoke colours. */
+.video-call-panel,.call-chat-panel {border-color:var(--oc-border)!important;background:var(--oc-surface)!important;}
+.video-call-dock {background:var(--oc-raised)!important;border-color:var(--oc-border)!important;box-shadow:none!important;}
+.video-call-placeholder,.video-call-self-avatar {background:var(--oc-orbital-light),var(--oc-surface)!important;}
+.call-control--hangup {color:#fff!important;}
+.p2p-room,.p2p-home {color:var(--oc-text-strong);}
+.p2p-status,.p2p-step,.p2p-room-footer,.p2p-audio-output-row {border-color:var(--oc-border)!important;}
+.p2p-message,.p2p-chat,.gallery-item,.gallery-preview,.oc-media-player {border-color:var(--oc-border)!important;}
+@media (prefers-reduced-motion:reduce) {
+  .auth-screen::before,.auth-screen::after {animation:none!important;transition:none!important;}
+}

@@ -1,6 +1,6 @@
 .community-message-card{display:grid;gap:8px;max-width:100%;min-width:0;padding:4px 2px;color:inherit}
 .community-message-title{display:flex;align-items:center;gap:8px;min-width:0;overflow-wrap:anywhere}
-.community-message-title svg{flex:none;color:#ff995f}
+.community-message-title svg{flex:none;color:var(--oc-blue-hover)}
 .community-message-card small{font-size:12px;opacity:.82}
-.community-message-accept{appearance:none;min-height:44px;padding:8px 14px;border:1px solid #ff995f;border-radius:10px;background:#472d29;color:#ffd9c5;font:inherit;font-weight:600;cursor:pointer}
-.community-message-accept:focus-visible{outline:2px solid #ffc19e;outline-offset:2px}
+.community-message-accept{appearance:none;min-height:44px;padding:8px 14px;border:1px solid var(--oc-blue-hover);border-radius:10px;background:var(--oc-bubble-own);color:var(--oc-blue-hover);font:inherit;font-weight:600;cursor:pointer}
+.community-message-accept:focus-visible{outline:2px solid var(--oc-blue-hover);outline-offset:2px}

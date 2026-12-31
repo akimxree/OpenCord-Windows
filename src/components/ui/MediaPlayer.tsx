@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, LoaderCircle, Maximize, Minimize, Pause, Play, RotateCw } from 'lucide-react';
 import { useLocale } from '../../localization';
@@ -141,7 +141,7 @@ export function MediaPlayer({ src, kind, className = '', label, durationHint, on
     <div className="oc-media-player__controls">
       <button type="button" className="oc-media-player__play" title={playing?copy.pause:copy.play} aria-label={playing?copy.pause:copy.play} disabled={error} onClick={()=>void play()}>{playing?<Pause size={18}/>:<Play size={18}/>}</button>
       <div className="oc-media-player__timeline">
-        <input aria-label={copy.seek} type="range" min={0} max={finite?duration:1} step={0.05} value={finite?Math.min(duration,position):0} disabled={!finite||error} onChange={event=>seek(Number(event.target.value))}/>
+        <input aria-label={copy.seek} type="range" min={0} max={finite?duration:1} step={0.05} value={finite?Math.min(duration,position):0} style={{'--oc-range-progress': String(finite&&duration>0?Math.min(100,Math.max(0,position/duration*100)):0)+'%'} as CSSProperties} disabled={!finite||error} onChange={event=>seek(Number(event.target.value))}/>
         <span className="oc-media-player__time">{timeLabel(position)} <span aria-hidden="true">/</span> {timeLabel(duration)}</span>
       </div>
       {kind==='video'&&<button type="button" className={`oc-media-player__fullscreen${fallbackFull?' oc-dialog__close':''}`} aria-label={full?copy.exit:copy.full} title={full?copy.exit:copy.full} onClick={()=>void fullscreen()}>{full?<Minimize size={18}/>:<Maximize size={18}/>}</button>}
