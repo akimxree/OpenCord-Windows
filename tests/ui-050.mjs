@@ -62,6 +62,8 @@ try {
   await page.locator('.pinned-message-list').getByText('Secret test text').waitFor();
   console.log('PASS pin message is shown');
   await page.getByRole('button',{name:'Очистить историю',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Очистить только у меня'}).click();
+  assert.equal(await page.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='conversation_clear').length),0);
   await page.getByRole('dialog').getByRole('button',{name:'Подтвердить'}).click();
   await page.waitForFunction(()=>!document.body.textContent.includes('Secret test text'));
   assert.ok(await page.evaluate(()=>window.__testCalls.some(x=>x.cmd==='conversation_clear'&&x.args.conversationId==='c-alice')));

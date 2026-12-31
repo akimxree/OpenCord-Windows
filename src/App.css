@@ -1564,3 +1564,9 @@ textarea:focus-visible,
 .friend-qr img,.friend-qr video{max-width:100%;border-radius:8px;}
 .friend-qr .qr-video--idle{display:none;}
 .friend-qr input {display:block;max-width:100%;margin-top:8px;}
+
+.clear-history-options { display:grid; gap:10px; }
+.clear-history-options .oc-btn { justify-content:center; min-height:40px; }
+
+.clear-recovery-banner { display:flex;align-items:flex-start;gap:12px;padding:12px;border:1px solid rgba(255,155,60,.32);border-radius:10px;color:#e8c19e;background:rgba(255,125,20,.06);flex-wrap:wrap; }
+.clear-recovery-banner span { flex:1 1 200px; line-height:1.4; }

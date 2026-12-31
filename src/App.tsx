@@ -61,7 +61,7 @@ function conversationPreviewText(message: ApiMessage | null | undefined): string
 }
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
 type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
-type ConversationPreferences = { pinned: boolean; clearedAt: string | null; pinnedMessageIds: string[] };
+type ConversationPreferences = { pinned: boolean; clearedAt: string | null; pinnedMessageIds: string[]; localCacheCleanupPending?: boolean };
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
 /** Android gets its own Telegram-style shell; ?platform=android forces it for review. */
@@ -149,6 +149,7 @@ function WindowChrome() {
 export default function App() {
   const locale = useLocale();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const authUserIdRef=useRef<string|null>(null); authUserIdRef.current=authUser?.id??null;
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
@@ -169,11 +170,42 @@ export default function App() {
   const conversationOpenSeq = useRef(0);
   const chatDraftsRef=useRef<Record<string,string>>({});
   const preferencesRef = useRef(conversationPreferences); preferencesRef.current = conversationPreferences;
-  const [clearConfirm, setClearConfirm] = useState(false);
+  const [clearConfirm, setClearConfirm] = useState<{id:string;peerName:string;mode:'choose'|'me'|'both'}|null>(null);
   const [clearBusy, setClearBusy] = useState(false);
   const [recordingKind,setRecordingKind] = useState<RecordedKind|null>(null);
   useEffect(()=>setRecordingKind(null),[conversationId]);
-  const rememberPreferences = (id: string, value: ConversationPreferences | null) => { if (!value || !Array.isArray(value.pinnedMessageIds)) return; const previous=preferencesRef.current[id]; if(previous?.clearedAt&&(!value.clearedAt||Date.parse(value.clearedAt)<Date.parse(previous.clearedAt))) return; preferencesRef.current = {...preferencesRef.current, [id]: value}; setConversationPreferences(current => ({...current,[id]: value})); if(value.clearedAt&&value.clearedAt!==previous?.clearedAt&&conversationIdRef.current===id) { const cutoff=Date.parse(value.clearedAt); setMessages(items=>items.filter(item=>item.pending||Date.parse(item.createdAt)>cutoff)); setReplyTarget(null); setHasMoreHistory(false); } };
+  const rememberPreferences = (id: string, value: ConversationPreferences | null) => {
+    if (!value || !Array.isArray(value.pinnedMessageIds) || typeof value.pinned !== 'boolean') return;
+    if(value.clearedAt && !Number.isFinite(Date.parse(value.clearedAt)))return;
+    const previous=preferencesRef.current[id];
+    if(previous?.clearedAt&&(!value.clearedAt||Date.parse(value.clearedAt)<Date.parse(previous.clearedAt))) return;
+    const snapshot={...value,pinnedMessageIds:[...value.pinnedMessageIds]};
+    preferencesRef.current = {...preferencesRef.current, [id]: snapshot};
+    setConversationPreferences(current => ({...current,[id]: snapshot}));
+    if(value.clearedAt&&value.clearedAt!==previous?.clearedAt) {
+      const cutoff=Date.parse(value.clearedAt);
+      // The list and notification feed may still contain text from the old
+      // history even when the cleared conversation is not currently open.
+      setConversations(current=>current?.map(item=>item.conversationId===id&&item.lastMessage&&Date.parse(item.lastMessage.createdAt)<=cutoff?{...item,lastMessage:null}:item)??current);
+      setNotifications(current=>current.filter(item=>item.conversationId!==id||item.kind&&item.kind!=='message'||Date.parse(item.createdAt)>cutoff));
+      if(conversationIdRef.current===id){
+        const removed=new Set(messagesRef.current.filter(item=>!item.pending&&Date.parse(item.createdAt)<=cutoff).map(item=>item.id));
+        setMessages(items=>items.filter(item=>item.pending||Date.parse(item.createdAt)>cutoff).map(item=>item.replyToMessageId&&removed.has(item.replyToMessageId)?{...item,replyToContent:null,replyToAuthor:null}:item));
+        setReplyTarget(null);setEditingMessageId(null);setMessageMenu(null);setDeleteConfirmMessageId(null);setSelectedPreview(null);setHasMoreHistory(false);
+        const deletedAttachmentIds:string[]=[];
+        for(const messageId of removed) {
+          clearedMessageIdsRef.current.add(messageId);
+          for(const attachment of attachmentsByMessageRef.current[messageId]??[])deletedAttachmentIds.push(attachment.id);
+        }
+        setAttachmentsByMessage(current=>Object.fromEntries(Object.entries(current).filter(([messageId])=>!removed.has(messageId))));
+        if(deletedAttachmentIds.length){
+          const previews={...attachmentPreviewsRef.current};
+          for(const attachmentId of deletedAttachmentIds)delete previews[attachmentId];
+          attachmentPreviewsRef.current=previews;setAttachmentPreviews(previews);
+        }
+      }
+    }
+  };
   const visibleAfterClear = (id: string, createdAt: string) => { const cutoff = preferencesRef.current[id]?.clearedAt; return !cutoff || Date.parse(createdAt) > Date.parse(cutoff); };
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [needsFriend, setNeedsFriend] = useState(false);
@@ -183,6 +215,8 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [attachmentsByMessage, setAttachmentsByMessage] = useState<Record<string, Attachment[]>>({});
+  const attachmentsByMessageRef=useRef(attachmentsByMessage); attachmentsByMessageRef.current=attachmentsByMessage;
+  const clearedMessageIdsRef=useRef(new Set<string>());
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({});
   // Live mirror of the previews for callbacks that are registered once
   // (the websocket listener effect) and would otherwise close over the
@@ -749,8 +783,10 @@ export default function App() {
   };
 
   const loadAttachmentsForMessage = async (messageId: string) => {
+    const account=authUserIdRef.current; if(clearedMessageIdsRef.current.has(messageId))return;
     try {
       const attachments = await invoke<Attachment[]>('attachments_list', { messageId });
+      if(authUserIdRef.current!==account||clearedMessageIdsRef.current.has(messageId))return;
       setAttachmentsByMessage((current) => ({ ...current, [messageId]: attachments }));
       await Promise.all(attachments.filter((item) =>
         (item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/') || item.mimeType.startsWith('audio/')) && item.sizeBytes <= 20 * 1024 * 1024
@@ -759,6 +795,7 @@ export default function App() {
         attachmentPreviewInFlightRef.current.add(item.id);
         try {
           const preview = await invoke<string>('attachments_preview', { attachmentId: item.id, mimeType: item.mimeType });
+          if(authUserIdRef.current!==account||clearedMessageIdsRef.current.has(messageId))return;
           attachmentPreviewsRef.current = { ...attachmentPreviewsRef.current, [item.id]: preview };
           setAttachmentPreviews((current) => ({ ...current, [item.id]: preview }));
         } catch {
@@ -787,7 +824,7 @@ export default function App() {
       setPeer(null);
       setConversationId(null);
       setConversations(null);
-      setConversationPreferences({}); preferencesRef.current = {}; chatDraftsRef.current={}; conversationOpenSeq.current += 1;
+      setConversationPreferences({}); preferencesRef.current = {}; chatDraftsRef.current={}; conversationOpenSeq.current += 1; setClearConfirm(null); clearedMessageIdsRef.current.clear();
       conversationsRef.current = null;
       messageIdsRef.current.clear();
       readReportedRef.current.clear();
@@ -799,7 +836,7 @@ export default function App() {
     void loadConversationsRef.current();
     invoke<DirectConversation>('messages_direct')
       .then(async (conversation) => {
-        try { rememberPreferences(conversation.conversationId, await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId})); } catch {}
+        try { const preference=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}); if(active&&authUserIdRef.current===authUser.id)rememberPreferences(conversation.conversationId,preference); } catch {}
         if (!active) return;
         conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
         setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
@@ -875,6 +912,7 @@ export default function App() {
     let unlistenPresence: (() => void) | undefined;
     let unlistenMessageActions: (() => void) | undefined;
     let unlistenFriends: (() => void) | undefined;
+    let unlistenPreferences: (() => void) | undefined;
 
     const refreshHistory = async () => {
       // Read the live conversation id: this callback is registered once when
@@ -1101,6 +1139,20 @@ export default function App() {
         if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) { announce(t('friends.incomingToast')); addActivity({id:'friend-'+event.payload.fromUserId,kind:'friend',conversationId:'',senderName:t('friends.title'),preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
       });
 
+      unlistenPreferences = await listen<{event:string;recipientId:string;conversationId:string}>('conversation-preferences', ({payload})=>{
+        if(!active||authUserIdRef.current!==authUser.id||payload?.event!=='conversation.preferences'||payload.recipientId!==authUser.id||!/^[a-zA-Z0-9_-]{1,128}$/.test(payload.conversationId??''))return;
+        const id=payload.conversationId;
+        // Never apply arbitrary WebSocket cutoff values directly. Fetch the
+        // authenticated account's exact conversation; native code verifies
+        // membership and reconciles the encrypted local cache.
+        void invoke<ConversationPreferences>('conversation_preferences',{conversationId:id}).then(value=>{
+          if(!active||authUserIdRef.current!==authUser.id)return;
+          rememberPreferences(id,value);
+          void loadConversationsRef.current();
+        }).catch(()=>{});
+      });
+      if(!active){unlistenPreferences?.();return;}
+
       unlistenStatus = await listen<string>('ws-status', (event) => {
         if (!active) return;
         const connected = event.payload === 'connected';
@@ -1126,6 +1178,7 @@ export default function App() {
       unlistenPresence?.();
       unlistenMessageActions?.();
       unlistenFriends?.();
+      unlistenPreferences?.();
       void invoke('ws_stop').catch(() => {});
     };
   }, [authUser?.id]);
@@ -1478,12 +1531,14 @@ export default function App() {
     setConversations((current) => current ? current.map((item) => item.peer.id === userId ? { ...item, peer: { ...item.peer, status, lastSeenAt } } : item) : current);
   };
   const loadConversations = async () => {
+    const account=authUser?.id; if(!account)return;
     try {
       const list = await invoke<ConversationSummary[]>('conversations_list');
-      if (!Array.isArray(list)) return;
+      if (!Array.isArray(list)||authUserIdRef.current!==account) return;
       for (const item of list) { if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) rememberPreferences(item.conversationId,{pinned:item.pinned,clearedAt:item.clearedAt ?? null,pinnedMessageIds:item.pinnedMessageIds}); }
       setConversations(list.map((item) => ({
         ...item,
+        lastMessage:item.lastMessage&&visibleAfterClear(item.conversationId,item.lastMessage.createdAt)?item.lastMessage:null,
         peer: { ...item.peer, status: presenceSnapshotRef.current[item.peer.id]?.status ?? item.peer.status, lastSeenAt: presenceSnapshotRef.current[item.peer.id]?.lastSeenAt ?? item.peer.lastSeenAt ?? null },
       })));
     } catch {
@@ -1504,17 +1559,19 @@ export default function App() {
     catch (error) { announce(localizeError(String(error))); }
   };
   const clearConversation = async () => {
-    if (!conversationId || clearBusy) return;
-    const id = conversationId; setClearBusy(true);
+    const target=clearConfirm,account=authUser?.id;
+    if(!target||target.mode==='choose'||!account||clearBusy||conversationIdRef.current!==target.id)return;
+    const id=target.id;setClearBusy(true);
     try {
-      const value = await invoke<ConversationPreferences>('conversation_clear', { conversationId:id });
-      if (!value?.clearedAt) throw new Error(t('chat.clearFailed'));
+      const value=await invoke<ConversationPreferences>(target.mode==='both'?'conversation_clear_both':'conversation_clear',target.mode==='both'?{conversationId:id,confirmBoth:true}:{conversationId:id});
+      if(!value?.clearedAt)throw new Error(t('chat.clearFailed'));
+      if(authUserIdRef.current!==account)return;
       rememberPreferences(id,value);
-      if (conversationIdRef.current === id) { setMessages(current => current.filter(item => item.pending || visibleAfterClear(id,item.createdAt))); setHasMoreHistory(false); setAttachmentsByMessage({}); attachmentPreviewsRef.current = {}; setAttachmentPreviews({}); setReplyTarget(null); setEditingMessageId(null); }
+      if(value.localCacheCleanupPending)announce(t('chat.clearCachePending'));
       void loadConversationsRef.current();
-      setClearConfirm(false);
-    } catch (error) { announce(localizeError(String(error))); }
-    finally { setClearBusy(false); }
+      setClearConfirm(null);
+    } catch(error){announce(localizeError(String(error)));}
+    finally{setClearBusy(false);}
   };
   const openFriends = async () => {
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
@@ -1538,8 +1595,8 @@ export default function App() {
     setReplyTarget(null); setEditingMessageId(null); setMessageMenu(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
-      try { rememberPreferences(conversation.conversationId, await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId})); } catch {}
-      if(request !== conversationOpenSeq.current)return;
+      try {const preference=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId});if(request===conversationOpenSeq.current&&authUserIdRef.current===authUser?.id)rememberPreferences(conversation.conversationId,preference);} catch {}
+      if(request !== conversationOpenSeq.current||authUserIdRef.current!==authUser?.id)return;
       setDraft(chatDraftsRef.current[conversation.conversationId]||'');
       conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
       const mapped = conversation.messages.map((item) => ({
@@ -2130,7 +2187,7 @@ export default function App() {
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
         <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
-        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><button type="button" className="stage-action" aria-label={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} title={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} disabled={!conversationId} onClick={() => void toggleConversationPin()}>{conversationId && conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button><button type="button" className="stage-action" title={t('chat.clearHistory')} aria-label={t('chat.clearHistory')} disabled={!conversationId} onClick={() => setClearConfirm(true)}><Trash2 size={16}/></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
+        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><button type="button" className="stage-action" aria-label={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} title={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} disabled={!conversationId} onClick={() => void toggleConversationPin()}>{conversationId && conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button><button type="button" className="stage-action" title={t('chat.clearHistory')} aria-label={t('chat.clearHistory')} disabled={!conversationId} onClick={() => conversationId&&setClearConfirm({id:conversationId,peerName,mode:'choose'})}><Trash2 size={16}/></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
@@ -2144,7 +2201,7 @@ export default function App() {
         <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
-          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && (conversationPreferences[conversationId]?.pinnedMessageIds.length ?? 0) > 0 && <div className="pinned-message-list">{messages.filter(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)).map(item => <button key={item.id} type="button" className="oc-btn" onClick={() => document.getElementById('message-' + item.id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/>{messagePreview(item)}</button>)}{!messages.some(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)) && <span>{t('chat.loadOlder')}</span>}</div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && conversationPreferences[conversationId]?.clearedAt && messages.some(message=>isE2eeUndecryptableText(message.text)) && <div className="clear-recovery-banner" role="status"><ShieldCheck size={18}/><span>{t('chat.clearRecoveryHint')}</span><button type="button" className="oc-btn" onClick={()=>void showSafetyNumber()}>{t('safety.title')}</button></div>}{conversationId && (conversationPreferences[conversationId]?.pinnedMessageIds.length ?? 0) > 0 && <div className="pinned-message-list">{messages.filter(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)).map(item => <button key={item.id} type="button" className="oc-btn" onClick={() => document.getElementById('message-' + item.id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/>{messagePreview(item)}</button>)}{!messages.some(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)) && <span>{t('chat.loadOlder')}</span>}</div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
@@ -2206,7 +2263,9 @@ export default function App() {
     })()}
     {recordingKind && <MediaMessageRecorder kind={recordingKind} onClose={()=>setRecordingKind(null)} onSend={sendRecordedMessage}/>}
     {voiceCall.busyInvite && <div className="busy-call-popup" role="status"><Phone size={20}/><div><strong>{t('call.busyIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.busyInvite?.peerId)?.peer.displayName || t('peer.privateContact')}</span></div><button type="button" className="plain-icon" aria-label={t('common.close')} onClick={voiceCall.dismissBusyInvite}><X size={16}/></button></div>}
-    {clearConfirm && <Modal title={t('chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={() => !clearBusy && setClearConfirm(false)} footer={<><button type="button" className="oc-btn" onClick={() => setClearConfirm(false)} disabled={clearBusy}>{t('common.cancel')}</button><button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy} onClick={() => void clearConversation()}>{t('common.confirm')}</button></>}><p>{t('chat.clearConfirm')}</p></Modal>}
+    {clearConfirm && <Modal title={t(clearConfirm.mode==='both'?'chat.clearBothTitle':'chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={()=>!clearBusy&&setClearConfirm(null)} footer={<><button type="button" className="oc-btn" onClick={()=>setClearConfirm(null)} disabled={clearBusy}>{t('common.cancel')}</button>{clearConfirm.mode!=='choose'&&<button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy||conversationId!==clearConfirm.id} onClick={()=>void clearConversation()}>{t(clearConfirm.mode==='both'?'chat.clearBothConfirmAction':'common.confirm')}</button>}</>}>
+      {clearConfirm.mode==='choose'?<div className="clear-history-options"><p>{t('chat.clearChoose',{name:clearConfirm.peerName})}</p><button type="button" className="oc-btn" onClick={()=>setClearConfirm({...clearConfirm,mode:'me'})}>{t('chat.clearOnlyMe')}</button><button type="button" className="oc-btn oc-btn--danger" onClick={()=>setClearConfirm({...clearConfirm,mode:'both'})}>{t('chat.clearBoth')}</button></div>:<p>{clearConfirm.mode==='both'?t('chat.clearBothWarning',{name:clearConfirm.peerName}):t('chat.clearConfirm')}</p>}
+    </Modal>}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
     {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
       <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>

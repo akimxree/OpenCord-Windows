@@ -6,6 +6,14 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'chat.clearRecoveryHint': 'После очистки непрочитанная цепочка ключей может мешать расшифровке новых сообщений. Сверьте код безопасности с собеседником. Если проблема останется, сбросьте E2EE-сессию вручную. Сброс может сделать другие старые сообщения нечитаемыми.',
+  'chat.clearCachePending': 'Сервер подтвердил очистку. Локальный кэш будет повторно очищен при синхронизации.',
+  'chat.clearChoose': 'Выберите, у кого очистить историю переписки с {name}.',
+  'chat.clearOnlyMe': 'Очистить только у меня',
+  'chat.clearBoth': 'Очистить у обоих',
+  'chat.clearBothTitle': 'Очистка переписки у обоих',
+  'chat.clearBothWarning': 'История переписки до момента удаления исчезнет у вас и у {name}. Это действие нельзя отменить в приложении. Новые сообщения сохранятся. Скачанные файлы и резервные копии не удаляются.',
+  'chat.clearBothConfirmAction': 'Удалить историю у обоих',
   'remote.captureRestricted': 'Для управления мышью и клавиатурой требуется подтверждённая демонстрация всего единственного монитора. Иначе доступен только безопасный просмотр или передача файлов.',
   'notifications.updateAvailable': 'Доступно обновление',
   'qr.myQr': 'Мой QR-код',
@@ -544,6 +552,14 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'chat.clearRecoveryHint': 'After clearing history, an unread key-chain gap may prevent new messages from decrypting. Compare the safety code with the other participant. If needed, reset the E2EE session manually; this may render other old messages unreadable.',
+  'chat.clearCachePending': 'History was cleared on the server. Local cache cleanup will retry on synchronization.',
+  'chat.clearChoose': 'Choose whose conversation history with {name} to clear.',
+  'chat.clearOnlyMe': 'Clear only for me',
+  'chat.clearBoth': 'Clear for both',
+  'chat.clearBothTitle': 'Clear both participants’ history',
+  'chat.clearBothWarning': 'The conversation up to the deletion time will disappear for both you and {name}. This cannot be undone in the app. New messages remain. Downloaded files and backups are not deleted.',
+  'chat.clearBothConfirmAction': 'Delete history for both',
   'remote.captureRestricted': 'Mouse and keyboard control require a verified full single-monitor share. Other captures allow only safe viewing or file transfer.',
   'notifications.updateAvailable': 'Update available',
   'qr.myQr': 'My QR code',

@@ -41,7 +41,7 @@
     "test:ui:visual": "node tests/ui-v6.mjs",
     "test:ui:p2p": "node tests/ui-p2p.mjs",
     "test:ui:call": "node tests/ui-call-share.mjs",
-    "test:ui:050": "node tests/ui-050.mjs"
+    "test:ui:050": "node tests/ui-050.mjs && node tests/ui-clear-both.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

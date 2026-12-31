@@ -729,7 +729,9 @@ struct ConversationSummaryDto {
 }
 
 #[tauri::command]
-async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto) -> Result<(), String> {
+async fn local_history_save(app: tauri::AppHandle, mut cache: DirectConversationDto) -> Result<(), String> {
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if let Some(boundary)=known_clear_boundary(&app,&cache.conversation_id).await? {cache.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
     storage::save_json(&app, "history-cache.json", &cache).await?;
     history_cache_set(Some(cache));
     Ok(())
@@ -737,8 +739,9 @@ async fn local_history_save(app: tauri::AppHandle, cache: DirectConversationDto)
 
 #[tauri::command]
 async fn local_history_load(app: tauri::AppHandle) -> Result<Option<DirectConversationDto>, String> {
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     let mut conversation = history_cache_get(&app).await?;
-    if let Some(cached) = conversation.as_mut() { sanitize_conversation_for_ui(cached); }
+    if let Some(cached) = conversation.as_mut() { if let Some(boundary)=known_clear_boundary(&app,&cached.conversation_id).await? {cached.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));} sanitize_conversation_for_ui(cached); }
     Ok(conversation)
 }
 
@@ -763,7 +766,7 @@ async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
     sessions_cache_clear(); decrypted_plaintext_clear();
     roster_cache_clear();
     clear_device_signing_key_cache();
-    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "decrypted-messages.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json", "cache-schema.json"]).await
+    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "decrypted-messages.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json", "cache-schema.json", "clear-history-cutoffs.json"]).await
 }
 
 /// Ensures the encrypted ratchet state and plaintext vault are durable before
@@ -2903,6 +2906,7 @@ async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &str) -> Opt
 
 async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &str, message: &MessageDto) {
     if message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
+    if let Ok(Some(boundary))=known_clear_boundary(app,conversation_id).await {if !message_after_boundary(&message.created_at,&boundary){return;}}
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
@@ -3391,7 +3395,7 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
     let token = read_session_token()?;
     let mut request = http_client()
         .get(format!("{api_base}/messages/direct"))
-        .bearer_auth(token);
+        .bearer_auth(&token);
     if let Some(user_id) = user_id.as_deref() {
         request = request.query(&[("user_id", user_id)]);
     }
@@ -3403,7 +3407,9 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
     }
     let mut conversation: DirectConversationDto = response.json().await
         .map_err(|_| "Сервер вернул некорректные данные переписки.".to_string())?;
+    if read_session_token()?!=token || crate::api_base()?!=api_base {return Err("Current account changed.".into());}
     let conversation_id = conversation.conversation_id.clone();
+    if let Some(boundary)=known_clear_boundary(&app,&conversation_id).await? {conversation.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
     for message in &mut conversation.messages {
         let _ = decrypt_message_content(&app, &conversation_id, message).await;
     }
@@ -3421,6 +3427,8 @@ struct ConversationPreferencesDto {
     pinned: bool,
     cleared_at: Option<String>,
     pinned_message_ids: Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    local_cache_cleanup_pending:Option<bool>,
 }
 
 fn valid_resource_id(id: &str) -> bool {
@@ -3430,17 +3438,22 @@ fn valid_resource_id(id: &str) -> bool {
 async fn conversation_preferences_request(method: reqwest::Method, path: String, body: Option<serde_json::Value>) -> Result<ConversationPreferencesDto, String> {
     let base = api_base()?;
     let token = read_session_token()?;
-    let mut request = http_client().request(method, format!("{base}{path}")).bearer_auth(token);
+    let mut request = http_client().request(method, format!("{base}{path}")).bearer_auth(&token);
     if let Some(value) = body { request = request.json(&value); }
     let response = request.send().await.map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
-    response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())
+    let value=response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
+    if read_session_token()?!=token || api_base()?!=base {return Err("Current account changed.".into());}
+    Ok(value)
 }
 
 #[tauri::command]
-async fn conversation_preferences(conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+async fn conversation_preferences(app:tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
     if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
-    conversation_preferences_request(reqwest::Method::GET, format!("/messages/conversations/{conversation_id}/preferences"), None).await
+    let token=read_session_token()?;let base=api_base()?;
+    let mut value=conversation_preferences_request(reqwest::Method::GET,format!("/messages/conversations/{conversation_id}/preferences"),None).await?;
+    reconcile_verified_preferences(&app,&conversation_id,&mut value,&token,&base).await;
+    Ok(value)
 }
 
 #[tauri::command]
@@ -3463,19 +3476,45 @@ fn message_after_boundary(created_at: &str, cleared_at: &str) -> bool {
     }
 }
 
+const CLEAR_HISTORY_CUTOFFS:&str="clear-history-cutoffs.json";
+async fn boundary_key(app:&tauri::AppHandle, conversation_id:&str)->Result<String,String>{
+    let account=storage::load_json::<UserDto>(app,"user-cache.json").await?.ok_or_else(||"Local account identity missing.".to_string())?;
+    if account.id.is_empty(){return Err("Local account identity missing.".into());}
+    Ok(format!("{}\n{}\n{}",api_base()?,account.id,conversation_id))
+}
+async fn known_clear_boundary(app:&tauri::AppHandle,conversation_id:&str)->Result<Option<String>,String>{
+    let Some(records)=storage::load_json::<std::collections::HashMap<String,String>>(app,CLEAR_HISTORY_CUTOFFS).await? else{return Ok(None);};
+    if records.is_empty(){return Ok(None);}
+    let key=boundary_key(app,conversation_id).await?;
+    Ok(records.get(&key).cloned())
+}
+async fn persist_clear_boundary(app:&tauri::AppHandle,conversation_id:&str,cutoff:&str)->Result<String,String>{
+    use time::{OffsetDateTime,format_description::well_known::Rfc3339};
+    OffsetDateTime::parse(cutoff,&Rfc3339).map_err(|_|"Invalid clear-history timestamp.".to_string())?;
+    let key=boundary_key(app,conversation_id).await?;
+    let mut records=storage::load_json::<std::collections::HashMap<String,String>>(app,CLEAR_HISTORY_CUTOFFS).await?.unwrap_or_default();
+    if let Some(existing)=records.get(&key) {if OffsetDateTime::parse(existing,&Rfc3339).is_ok()&&!message_after_boundary(cutoff,existing) {return Ok(existing.clone());}}
+    records.insert(key,cutoff.to_string());
+    storage::save_json(app,CLEAR_HISTORY_CUTOFFS,&records).await?;
+    Ok(cutoff.to_string())
+}
+
 fn purge_plaintext_before(records: &mut Vec<DecryptedPlaintextRecord>, conversation_id: &str, cutoff: &str) -> bool {
     let count=records.len();
     records.retain(|record| record.conversation_id != conversation_id || record.created_at.as_deref().is_some_and(|created| message_after_boundary(created,cutoff)));
     count != records.len()
 }
 
-async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, cutoff: &str) -> Result<(),String> {
+async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, cutoff: &str, expected_token:&str, expected_base:&str) -> Result<String,String> {
     let serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if read_session_token()?!=expected_token || api_base()?!=expected_base {return Err("Current account changed.".into());}
+    let boundary=persist_clear_boundary(app,conversation_id,cutoff).await?;
+    let cutoff=boundary.as_str();
     if let Some(mut history)=history_cache_get(app).await? {
         if history.conversation_id==conversation_id {
+            let count=history.messages.len();
             history.messages.retain(|message| message_after_boundary(&message.created_at,cutoff));
-            storage::save_json(app,"history-cache.json",&history).await?;
-            history_cache_set(Some(history));
+            if count!=history.messages.len() {storage::save_json(app,"history-cache.json",&history).await?;history_cache_set(Some(history));}
         }
     }
     let _=load_decrypted_plaintext(app).await?;
@@ -3486,14 +3525,37 @@ async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, cu
     }
     flush_decrypted_plaintext(app).await?;
     drop(serial);
-    Ok(())
+    Ok(boundary)
+}
+
+async fn reconcile_verified_preferences(app:&tauri::AppHandle,id:&str,value:&mut ConversationPreferencesDto,expected_token:&str,expected_base:&str){
+    if let Some(cutoff)=value.cleared_at.clone().or(known_clear_boundary(app,id).await.ok().flatten()){
+        // The server already completed the mutation. Do not treat a local
+        // cache error as a server failure, which could prompt another delete
+        // and erase newer messages. Retry through the GET/summary path.
+        match purge_cleared_history(app,id,&cutoff,expected_token,expected_base).await {
+            Ok(boundary)=>{value.cleared_at=Some(boundary);value.local_cache_cleanup_pending=None;},
+            Err(_)=>{value.cleared_at=Some(cutoff);value.local_cache_cleanup_pending=Some(true);}
+        }
+    }
 }
 
 #[tauri::command]
 async fn conversation_clear(app: tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
     if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
-    let prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear"),None).await?;
-    if let Some(cutoff)=prefs.cleared_at.as_deref() { purge_cleared_history(&app,&conversation_id,cutoff).await?; }
+    let token=read_session_token()?;let base=api_base()?;
+    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear"),None).await?;
+    reconcile_verified_preferences(&app,&conversation_id,&mut prefs,&token,&base).await;
+    Ok(prefs)
+}
+
+#[tauri::command]
+async fn conversation_clear_both(app:tauri::AppHandle,conversation_id:String,confirm_both:bool)->Result<ConversationPreferencesDto,String>{
+    if !valid_resource_id(&conversation_id){return Err("Invalid conversation id.".into());}
+    if !confirm_both{return Err("Explicit confirmation is required to clear history for both participants.".into());}
+    let token=read_session_token()?;let base=api_base()?;
+    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear-both"),Some(serde_json::json!({"confirmBoth":true}))).await?;
+    reconcile_verified_preferences(&app,&conversation_id,&mut prefs,&token,&base).await;
     Ok(prefs)
 }
 
@@ -3503,7 +3565,7 @@ async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSum
     let token = read_session_token()?;
     let response = http_client()
         .get(format!("{api_base}/messages/conversations"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .send().await
         .map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
     if !response.status().is_success() {
@@ -3511,7 +3573,17 @@ async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSum
     }
     let mut items: Vec<ConversationSummaryDto> = response.json().await
         .map_err(|_| "Сервер вернул некорректный список переписок.".to_string())?;
+    if read_session_token()?!=token || crate::api_base()?!=api_base {return Err("Current account changed.".into());}
     for item in &mut items {
+        if let Some(cutoff)=item.cleared_at.clone().or(known_clear_boundary(&app,&item.conversation_id).await.ok().flatten()){
+            let boundary=purge_cleared_history(&app,&item.conversation_id,&cutoff,&token,&api_base).await.unwrap_or(cutoff);
+            if item.last_message.as_ref().is_some_and(|message|!message_after_boundary(&message.created_at,&boundary)){item.last_message=None;}
+            item.cleared_at=Some(boundary);
+            // Older compatible servers may omit pin metadata; the remembered
+            // confirmed cutoff still must reach the UI.
+            item.pinned.get_or_insert(false);
+            item.pinned_message_ids.get_or_insert_with(Vec::new);
+        }
         if let Some(message) = item.last_message.as_mut() {
             let _ = decrypt_message_content(&app, &item.conversation_id, message).await;
         }
@@ -3526,7 +3598,7 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
     let token = read_session_token()?;
     let mut request = http_client()
         .get(format!("{api_base}/messages"))
-        .bearer_auth(token)
+        .bearer_auth(&token)
         .query(&[("limit", "50")]);
     // Without the conversation filter the server falls back to "the most
     // recently updated direct chat". Refresh-on-reconnect then merged messages
@@ -3543,7 +3615,9 @@ async fn messages_history(app: tauri::AppHandle, before: Option<String>, convers
     }
     let mut messages: Vec<MessageDto> = response.json().await
         .map_err(|_| "Сервер вернул некорректную историю сообщений.".to_string())?;
+    if read_session_token()?!=token || crate::api_base()?!=api_base {return Err("Current account changed.".into());}
     if let Some(conversation_id) = conversation_id {
+        if let Some(boundary)=known_clear_boundary(&app,&conversation_id).await?{messages.retain(|message|message_after_boundary(&message.created_at,&boundary));}
         for message in &mut messages {
             let _ = decrypt_message_content(&app, &conversation_id, message).await;
         }
@@ -4338,6 +4412,8 @@ async fn websocket_loop(
                                         if let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(&text) {
                                             if payload.get("event").and_then(|v| v.as_str()) == Some("call.signal") {
                                                 let _ = app.emit("call-event", payload);
+                                            } else if payload.get("event").and_then(|v| v.as_str()) == Some("conversation.preferences") {
+                                                let _=app.emit("conversation-preferences",payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("friends.changed") {
                                                 let _ = app.emit("friends-changed", payload);
                                             } else if payload.get("event").and_then(|v| v.as_str()) == Some("presence.updated") {
@@ -4462,7 +4538,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, message_pin, conversation_clear, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, message_pin, conversation_clear, conversation_clear_both, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
