@@ -123,6 +123,19 @@ try{
  await evaluate(guest,()=>window.qa.session.sendText('after restored connection'));
  await host.page.waitForFunction(()=>window.qa.messages.some(m=>m.text==='after restored connection'));
  pass(true,'restored owner and guest exchange real DataChannel messages');
+ // Reproduce a pending host PC failing before any DataChannel opens, then
+ // replace it by an explicitly newer authenticated same-device generation.
+ const verifiedBeforeRetry=await saved(guest);
+ const freshFromSaved=()=>evaluate(guest,async record=>{const q=window.qa;q.session.close();const result=await q.P2PSession.restore(q.identity,q.account,record,q.events);q.session=result.session;return result.offerCode;},verifiedBeforeRetry);
+ const failedOffer=await freshFromSaved();
+ await accept(host,failedOffer,'guest',true);
+ await evaluate(host,()=>{const q=window.qa;const link=[...q.session.pending.values()][0];if(!link)throw new Error('Pending peer missing');link.pc.close();link.pc.dispatchEvent(new Event('connectionstatechange'));});
+ pass(await evaluate(host,()=>window.qa.session.pending.size===0),'failed pending ICE generation releases host slot before DataChannel');
+ const retryOffer=await freshFromSaved();const retryAnswer=await accept(host,retryOffer,'guest',true);
+ await assert.rejects(accept(host,failedOffer,'guest',true),/Stale community reconnect generation/);
+ pass(true,'old signed generation cannot displace newer verified reconnect');
+ await complete(guest,retryAnswer,'owner');await waitSaved(guest);
+ pass(await evaluate(guest,()=>window.qa.session.isConnected()&&window.qa.messages.some(m=>m.text==='saved owner history')),'fresh retry establishes real DataChannel and preserves verified history');
  await evaluate(expelled,async record=>{const q=window.qa;const result=await q.P2PSession.restore(q.identity,q.account,record,q.events);q.session=result.session;window.qa.reoffer=result.offerCode;},expelledRecord);
  await assert.rejects(accept(host,await evaluate(expelled,()=>window.qa.reoffer),'expelled',true));pass(true,'banned former guest cannot reconnect after host restart');
  const renewed=await evaluate(host,()=>window.qa.session.renewInvite());

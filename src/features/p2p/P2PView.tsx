@@ -256,7 +256,14 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   }
 
   const reopenSaved=(record:SavedCommunity)=>operation(async scope=>{await activateSaved(record,scope,true);});
-  const retryGuest=()=>operation(async scope=>{const pending=pendingGuest.current;if(pending)await sendGuestExchange(pending,scope);});
+  const retryGuest=()=>operation(async scope=>{
+    const current=sessionRef.current;
+    const saved=roomsRef.current.find(room=>room.role==='guest'&&room.roomId===current?.invite.roomId&&room.hostAccountVerified===true&&room.hostAccountId);
+    // After an answer was consumed, re-sending the old offer cannot restart
+    // ICE. A saved verified guest explicitly starts a fresh PC/exchange.
+    if(saved&&current&&!current.isConnected()){await activateSaved(saved,scope,true);return;}
+    const pending=pendingGuest.current;if(pending&&!pending.sent)await sendGuestExchange(pending,scope);
+  });
 
   const acceptOffer=()=>operation(async()=>{
     const session=sessionRef.current;if(!session)return;
@@ -421,9 +428,11 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           const answer=await session.acceptOfferCode(c.code,c.senderId,!explicit);
           if(sessionRef.current!==session)return;
           response=makeControl(accountId,c.senderId,'answer',c.roomId,answer,c.exchangeId,Math.min(c.expiresAt,Date.now()+5*60_000));
+          for(const [id,queued] of pendingAnswers.current){if(queued.roomId===c.roomId&&queued.targetId===c.senderId&&queued.exchangeId!==c.exchangeId)pendingAnswers.current.delete(id);}
           pendingAnswers.current.set(receipt.messageId,response);
         }
         await sendControl(response,scope);pendingAnswers.current.delete(receipt.messageId);
+        if(sessionRef.current===session&&!session.hasConnectedMemberAccount(c.senderId))setStatus(tr("Ответ отправлен в защищённой переписке. Ожидаем соединения.","Answer sent in your encrypted chat. Waiting for connection."));
       }
       processed.current.add(receipt.messageId);
     });
@@ -824,7 +833,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         {mode!=='home'&&activeRoomId&&<div className="p2p-room-footer"><span>{sessionRef.current?.invite.title}</span><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-active" disabled={busy} onClick={()=>setDeleteId(activeRoomId)}>{mode==='host'?tr("Удалить сообщество","Delete community"):tr("Покинуть сообщество","Leave community")}</button></div>}
         {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("История и данные будут удалены. Владелец уведомляет подключённых участников и подтверждённые аккаунты. Офлайн-участники получат уведомление после доставки; другие могут удалить локальную копию вручную.","Saved history and community data will be removed. Owner deletion is sent to connected members and verified accounts; offline members receive it when the notice is delivered. Manual-only or unreachable members may still need to remove their local copy.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
         {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
-        {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" onClick={()=>{attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
+        {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" data-testid="p2p-retry-connection" onClick={()=>{const session=sessionRef.current;if(session?.role==='guest'&&roomsRef.current.some(room=>room.roomId===session.invite.roomId&&room.hostAccountVerified===true)){void retryGuest();return;}attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
         {error && <div className="auth-error" role="alert">{error}</div>}
       </div>
     </div>

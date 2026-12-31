@@ -25,7 +25,7 @@ export type SessionEvents = {
   onRemoved?: (roomId: string) => void;
 };
 
-type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
+type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; offerCreatedAt?:number; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
 type FileAssembly = { name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number };
 type VoiceFlags = { inVoice: boolean; sharing: boolean };
 
@@ -36,7 +36,7 @@ function sanitizeFileName(raw: string): string {
   return base.replace(pattern, "_").slice(0, 120) || "file";
 }
 
-function waitIce(pc: RTCPeerConnection, timeoutMs = 4000): Promise<void> {
+function waitIce(pc: RTCPeerConnection, timeoutMs = 8000): Promise<void> {
   if (pc.iceGatheringState === 'complete') return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', check); resolve(); };
@@ -56,7 +56,8 @@ export class P2PSession {
   private readonly roomKey: CryptoKey;
   private readonly events: SessionEvents;
   private readonly peers = new Map<string, PeerLink>();
-  private readonly pending = new Map<string, { pc: RTCPeerConnection; name: string }>();
+  private readonly pending = new Map<string, PeerLink>();
+  private readonly latestOffer = new Map<string, number>();
   private readonly seen = new Set<string>();
   private readonly banned = new Set<string>();
   private readonly memberRoles = new Map<string, string[]>();
@@ -165,6 +166,32 @@ export class P2PSession {
     return this.role === 'host' && !this.closed && [...this.memberAccounts].some(([pub, id]) =>
       pub !== this.identity.pub && id === accountId && this.memberRoles.has(pub) && !this.banned.has(pub));
   }
+  hasConnectedMemberAccount(accountId:string):boolean {
+    return this.role==='host'&&[...this.peers.values()].some(link=>link.verifiedAccountId===accountId&&link.channelOpen);
+  }
+  private isCurrentLink(link:PeerLink):boolean {
+    return this.role==='guest'?this.hostLink===link:this.peers.get(link.pub)===link||this.pending.get(link.pub)===link;
+  }
+  private retireHostLink(link:PeerLink):void {
+    const active=this.peers.get(link.pub)===link;
+    if(active){this.peers.delete(link.pub);this.voiceState.delete(link.pub);}
+    if(this.pending.get(link.pub)===link)this.pending.delete(link.pub);
+    link.channelOpen=false;
+    try{link.dc?.close();link.pc.close();}catch{/* already closed */}
+    if(active)void this.publishRoster();
+  }
+  // Install at PC creation, not after ondatachannel: a host can fail ICE
+  // before ever receiving a DataChannel, leaving a stale pending slot.
+  private watchLink(link:PeerLink):void {
+    link.pc.onconnectionstatechange=()=>{
+      if(this.closed||this.kicked||!this.isCurrentLink(link))return;
+      if(link.pc.connectionState==='failed'||link.pc.connectionState==='closed'){
+        if(this.role==='host')this.retireHostLink(link);
+        else{link.channelOpen=false;this.events.onStatus('Соединение с владельцем потеряно.');}
+        this.events.onError('WebRTC-соединение не установлено. Проверьте сеть и повторите подключение.');
+      }
+    };
+  }
   getSavedCommunity(): SavedCommunity | null {
     if (this.closed || this.kicked || this.deleting || !this.account.id) return null;
     if (this.role === 'guest' && !this.guestRosterProof) return null;
@@ -200,12 +227,14 @@ export class P2PSession {
       const dc = pc.createDataChannel('oc', { ordered: true });
       const link: PeerLink = { pub: this.invite.hostPub, name: this.invite.hostName, pc, dc, channelOpen: false };
       this.hostLink = link;
+      this.watchLink(link);
       this.attach(dc, link);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await waitIce(pc);
       if (this.closed) throw new Error('Community is closed.');
-      return await createOfferCode(this.identity, this.invite, this.myName, pc.localDescription?.sdp ?? '', { username: this.account.username, id: this.account.id }, reconnect);
+      const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp))throw new Error('No ICE candidates gathered. Check the network and retry.');
+      return await createOfferCode(this.identity, this.invite, this.myName, sdp, { username: this.account.username, id: this.account.id }, reconnect);
     } catch (error) {
       this.close();
       try { pc.close(); } catch { /* already closed */ }
@@ -219,11 +248,12 @@ export class P2PSession {
   private attach(dc: RTCDataChannel, link: PeerLink): void {
     link.dc = dc;
     dc.onopen = () => {
-      if (this.closed || this.kicked) { dc.close(); return; }
+      if (this.closed || this.kicked || !this.isCurrentLink(link)) { dc.close(); return; }
       link.channelOpen = true;
       if (this.role === 'host') {
         this.pending.delete(link.pub);
         this.peers.set(link.pub, link);
+        if(link.offerCreatedAt!==undefined)this.latestOffer.set(link.pub,link.offerCreatedAt);
         if (!this.memberRoles.has(link.pub)) this.memberRoles.set(link.pub, ['member']);
         if (link.verifiedAccountId) this.memberAccounts.set(link.pub, link.verifiedAccountId);
         this.voiceState.set(link.pub, { inVoice: false, sharing: false });
@@ -234,24 +264,20 @@ export class P2PSession {
       }
     };
     dc.onclose = () => {
-      if (this.closed || this.kicked) return;
+      if (this.closed || this.kicked || !this.isCurrentLink(link)) return;
       link.channelOpen = false;
       if (this.role === 'host') {
-        if (this.peers.get(link.pub) !== link) return;
-        this.peers.delete(link.pub);
-        this.pending.delete(link.pub);
-        this.voiceState.delete(link.pub);
-        void this.publishRoster();
-        this.events.onStatus('Участник ' + link.name + ' отключился.');
+        const wasActive=this.peers.get(link.pub)===link;
+        this.retireHostLink(link);
+        if(wasActive)this.events.onStatus('Участник '+link.name+' отключился.');
+        else this.events.onError('Канал подключения закрыт. Участник может повторить подключение.');
       } else if (!this.kicked) {
         this.events.onStatus('Соединение с владельцем сообщества закрыто.');
+        this.events.onError('Соединение закрыто. Повторите подключение.');
       }
     };
-    dc.onerror = () => { if (!this.closed && this.role === 'guest' && !this.kicked) this.events.onError('Ошибка канала данных.'); };
-    dc.onmessage = (event) => { void this.onWire(link, String(event.data)); };
-    link.pc.onconnectionstatechange = () => {
-      if (!this.closed && link.pc.connectionState === 'failed') this.events.onError('WebRTC-соединение не установлено (проверьте сеть или брандмауэр).');
-    };
+    dc.onerror = () => { if (!this.closed && this.role === 'guest' && !this.kicked && this.isCurrentLink(link)) this.events.onError('Ошибка канала данных.'); };
+    dc.onmessage = (event) => { if(this.isCurrentLink(link))void this.onWire(link, String(event.data)); };
   }
 
   /** Host: accepts a signed offer code from a guest and returns the answer code to send back. */
@@ -270,24 +296,38 @@ export class P2PSession {
     if (!this.memberRoles.has(offer.from) && new Set([...this.memberRoles.keys(), ...this.banned, ...this.pending.keys()]).size >= P2P_LIMITS.maxSavedMembers) throw new Error("Community membership limit reached.");
     const active = this.peers.get(offer.from);
     const waiting = this.pending.get(offer.from);
-    if (active?.channelOpen || waiting) throw new Error('Этот участник уже подключён или ожидает ответа.');
+    const previousGeneration=this.latestOffer.get(offer.from);
+    const verifiedReconnect=offer.reconnect===true&&!!expectedAccountId&&previousAccount===expectedAccountId&&this.memberRoles.has(offer.from);
+    if(verifiedReconnect&&previousGeneration!==undefined&&(offer.createdAt===undefined||offer.createdAt<=previousGeneration))throw new Error('Stale community reconnect generation; request a fresh connection.');
+    if(active||waiting){
+      // A deliberately requested newer signed reconnect from the exact
+      // already bound device may replace its stale ICE generation, even
+      // while the prior PC is still in "connecting". No unrelated member
+      // or repeated/unverified/manual offer can displace an existing link.
+      if(!verifiedReconnect||offer.createdAt===undefined)throw new Error('Этот участник уже подключён или ожидает ответ.');
+      if(active)this.retireHostLink(active);
+      if(waiting&&waiting!==active)this.retireHostLink(waiting);
+    }
     if (this.peers.size + this.pending.size >= this.invite.max - 1) {
       throw new Error('Достигнут лимит участников сообщества: ' + this.invite.max + '.');
     }
     const pc = this.newPc();
-    const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, verifiedAccountId: expectedAccountId, pc, dc: null, channelOpen: false };
-    this.pending.set(offer.from, { pc, name: offer.name });
+    const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, verifiedAccountId: expectedAccountId, offerCreatedAt: offer.createdAt, pc, dc: null, channelOpen: false };
+    this.pending.set(offer.from, link);
+    if(verifiedReconnect&&offer.createdAt!==undefined)this.latestOffer.set(offer.from,offer.createdAt);
+    this.watchLink(link);
     try {
-    pc.ondatachannel = (event) => { this.attach(event.channel, link); };
+    pc.ondatachannel = (event) => { if(this.isCurrentLink(link))this.attach(event.channel, link);else event.channel.close(); };
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     await waitIce(pc);
-    if (this.closed) { pc.close(); throw new Error("Community is closed."); }
+    if (this.closed||!this.isCurrentLink(link)) { pc.close(); throw new Error("Community is closed or connection replaced."); }
 
-    const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, pc.localDescription?.sdp ?? '', { username: this.account.username, id: this.account.id });
-    if (this.closed) throw new Error("Community is closed.");
-    this.events.onStatus('Подготовлен ответ для ' + offer.name + '. Передайте ему код ответа.');
+    const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp))throw new Error('No ICE candidates gathered. Check the network and retry.');
+    const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, sdp, { username: this.account.username, id: this.account.id });
+    if (this.closed||!this.isCurrentLink(link)) throw new Error("Community is closed or connection replaced.");
+    this.events.onStatus(expectedAccountId ? "Ответ подготовлен. Отправляем через защищённую переписку…" : "Подготовлен ответ для "+offer.name+". Передайте ему код ответа.");
     return answerCode;
     } catch (error) {
       if (this.pending.get(offer.from)?.pc === pc) this.pending.delete(offer.from);
@@ -438,7 +478,7 @@ export class P2PSession {
   }
 
   private async onWire(link: PeerLink, raw: string): Promise<void> {
-    if (this.closed) return;
+    if(this.closed||!this.isCurrentLink(link))return;
     let parsed: { t?: string } | null = null;
     try { parsed = JSON.parse(raw) as { t?: string }; } catch { return; }
     if (!parsed) return;
@@ -479,7 +519,7 @@ export class P2PSession {
     const sender = verified.envelope.pub;
     if (this.role === 'host') {
       // A peer may only submit its own envelopes; other peers are never trusted to impersonate a relay.
-      if (sender !== link.pub || !this.peers.has(sender)) return;
+      if (sender !== link.pub || this.peers.get(sender)!==link) return;
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
       await this.handleInner(verified.inner);
