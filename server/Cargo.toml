@@ -1,6 +1,6 @@
 [package]
 name = "opencord-server"
-version = "0.5.2"
+version = "0.5.4"
 description = "Self-hosted Axum backend for OpenCord"
 license = "MIT"
 repository = "https://github.com/akimxree/OpenCord-Windows"
