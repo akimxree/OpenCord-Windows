@@ -96,6 +96,24 @@ function stubDisplayMedia() {
     return new MediaStream([...audio.getAudioTracks(),track]);
   };
   window.__displayCalls = [];
+  window.__displayActivations = [];
+  window.__captureAudioContexts = [];
+  const NativeAudioContext = window.AudioContext;
+  window.AudioContext = new Proxy(NativeAudioContext, {
+    construct(target, args) {
+      const context = Reflect.construct(target, args, target);
+      if (window.__trackCaptureAudio) {
+        window.__captureAudioContexts.push(context);
+        // Simulate an audio unlock blocked until a future gesture. The screen
+        // picker must still be called on the current click.
+        Object.defineProperty(context, 'state', {get: () => context.__closed ? 'closed' : 'suspended'});
+        context.resume = () => new Promise(() => {});
+        const close = context.close.bind(context);
+        context.close = async () => { await close(); context.__closed=true; };
+      }
+      return context;
+    },
+  });
   window.__screenSenderParameters = [];
   window.__allSenderParameters = [];
   window.__forceCpuLimit = false;
@@ -135,6 +153,8 @@ function stubDisplayMedia() {
   };
   navigator.mediaDevices.getDisplayMedia = async (constraints) => {
     window.__displayCalls.push(structuredClone(constraints));
+    window.__displayActivations.push(navigator.userActivation.isActive);
+    if (window.__displayFailure) throw new DOMException(window.__displayFailure.message,window.__displayFailure.name);
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 360;
     const context = canvas.getContext('2d');
@@ -250,6 +270,34 @@ try {
   await b.locator('.oc-dialog--av .oc-dialog__close').click();
   check('live call remains active after closing audio/video settings',await b.locator('.video-call-panel').isVisible());
 
+  // Explicit cancellation must not retry or disable optional system audio.
+  const shareButton = a.locator('.call-control[title="Демонстрация экрана"]');
+  await a.evaluate(()=>{window.__trackCaptureAudio=true;window.__displayFailure={name:'NotAllowedError',message:'Permission denied'};});
+  await shareButton.click();
+  await a.waitForFunction(()=>window.__displayCalls.length===1 && window.__captureAudioContexts.length>0 && window.__captureAudioContexts.every(c=>c.state==='closed'));
+  await a.waitForTimeout(100);
+  check('cancelled screen picker prompts no second request or hidden capture',await a.evaluate(()=>window.__displayCalls.length===1&&!!window.__displayCalls[0].audio&&!window.__displayStream&&window.__displayActivations[0]));
+  check('denied screen picker does not end existing WebRTC call',await a.locator('.video-call-panel--connected').isVisible());
+  await a.evaluate(()=>window.__displayFailure={name:'NotReadableError',message:'Could not start video source'});
+  await shareButton.click();
+  await a.waitForFunction(()=>window.__displayCalls.length===2 && window.__captureAudioContexts.every(c=>c.state==='closed'));
+  check('video-source failure is not misclassified as optional audio',await a.evaluate(()=>window.__displayCalls.length===2&&!!window.__displayCalls[1].audio&&!window.__displayStream));
+  await a.locator('.call-control[title="Включить камеру"]').click();
+  await a.locator('.call-control[title="Выключить камеру"]').waitFor();
+  await a.evaluate(()=>{
+    const pc=window.__peerConnections.find(pc=>pc.connectionState==='connected');
+    window.__tracksBeforeDisplayFailure=pc.getSenders().map(sender=>sender.track).filter(Boolean);
+    window.__displayFailure={name:'NotReadableError',message:'Could not start audio source'};
+  });
+  await shareButton.click();
+  await a.getByText('Не удалось захватить системный звук.',{exact:false}).first().waitFor();
+  await a.waitForFunction(()=>window.__displayCalls.length===3 && window.__captureAudioContexts.every(c=>c.state==='closed'));
+  check('audio failure closes prepared graph and requires a fresh explicit share click',await a.evaluate(()=>window.__displayCalls.length===3&&!!window.__displayCalls[2].audio&&!window.__displayStream&&window.__displayActivations.every(Boolean)));
+  check('audio failure leaves voice call connected and sends no sharing signal',await a.locator('.video-call-panel--connected').isVisible() && !relayed.some(item=>item.signalType==='screen_state'&&item.payload.sharing));
+  check('audio-specific failure preserves active camera and microphone tracks',await a.evaluate(()=>{const pc=window.__peerConnections.find(pc=>pc.connectionState==='connected');const tracks=pc.getSenders().map(sender=>sender.track).filter(Boolean);return window.__tracksBeforeDisplayFailure.some(track=>track.kind==='video')&&window.__tracksBeforeDisplayFailure.some(track=>track.kind==='audio')&&window.__tracksBeforeDisplayFailure.every(track=>track.readyState==='live'&&tracks.includes(track));}));
+  await a.evaluate(()=>{window.__displayFailure=null;window.__trackCaptureAudio=false;});
+  await a.locator('.call-control[title="Выключить камеру"]').click();
+  await b.locator('.video-call-expand').waitFor({state:'detached',timeout:15000});
   await a.locator('.call-control[title="Демонстрация экрана"]').click();
   await b.locator('.video-call-expand').waitFor({ timeout: 25000 });
   await b.waitForFunction(() => {
@@ -257,6 +305,7 @@ try {
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;
   }, null, { timeout: 25000 });
   check('remote sees decoded screen-share frames', true);
+  check('fresh picker after audio failure explicitly requests video only',await a.evaluate(()=>window.__displayCalls.length===4 && window.__displayCalls[3].audio===false && window.__displayCalls[3].systemAudio==='exclude' && window.__displayActivations[3]));
   await a.waitForFunction(() => {
     const video = document.querySelector('.video-call-self-tile video');
     return video && video.srcObject && video.srcObject.getVideoTracks().some((track) => track.readyState === 'live') && video.readyState >= 2 && video.videoWidth > 0;

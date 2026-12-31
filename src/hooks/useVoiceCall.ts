@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { t } from '../localization';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -800,12 +801,16 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const activeConnection = peerConnectionRef.current;
     const callIdAtStart = callRef.current.callId;
     const stillCurrent = () => peerConnectionRef.current === activeConnection && Boolean(activeConnection) && callRef.current.callId === callIdAtStart && callRef.current.status === 'connected';
-    const preparedAudioContext = screenAudioEnabled ? new AudioContext() : null;
+    let preparedAudioContext: AudioContext | null = null;
     screenStartBusy.current = true;
-    if (preparedAudioContext) {
+    setScreenAudioWarning('');
+    // Do not await resume(): a pending audio unlock must never consume the
+    // gesture needed for the browser's explicit screen-source picker.
+    if (screenAudioEnabled) {
       try {
-        if (preparedAudioContext.state === 'suspended') await preparedAudioContext.resume();
-      } catch { /* Retried from the next pointer/key gesture below. */ }
+        preparedAudioContext = new AudioContext();
+        if (preparedAudioContext.state === 'suspended') void preparedAudioContext.resume().catch(() => undefined);
+      } catch { /* Video remains usable if the optional audio graph is unavailable. */ }
     }
     type ExtendedDisplayMediaOptions = DisplayMediaStreamOptions & {
       systemAudio?: 'include' | 'exclude';
@@ -830,6 +835,15 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     } catch (error) {
       screenStartBusy.current = false;
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+      // Chromium/WebView2 can reject the entire display request if the optional
+      // audio source fails. Do not retry a denied/cancelled picker or silently
+      // begin capture: require a fresh click and a new source selection.
+      if (stillCurrent() && screenAudioEnabled && error instanceof DOMException &&
+          error.name === 'NotReadableError' && /audio (?:source|capture)|system audio/i.test(error.message)) {
+        setScreenAudioEnabled(false);
+        setScreenAudioWarning(t('call.screenAudioRetry'));
+        throw new Error(t('call.screenAudioRetry'));
+      }
       throw error;
     }
     const displayTrack = displayStream.getVideoTracks()[0];
@@ -874,12 +888,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (screenAudioEnabled && displayAudioTrack && screenAudioSenderRef.current && screenAudioContextRef.current) {
         const audioContext = screenAudioContextRef.current;
         if (audioContext.state === 'suspended') {
-          try { await audioContext.resume(); } catch { /* Unlocked by the next gesture. */ }
-          if (audioContext.state === 'suspended') {
-            const unlock = () => { void audioContext.resume().catch(() => undefined); };
-            window.addEventListener('pointerdown', unlock, { once: true, passive: true });
-            window.addEventListener('keydown', unlock, { once: true });
-          }
+          void audioContext.resume().catch(() => undefined);
         }
         const source = audioContext.createMediaStreamSource(new MediaStream([displayAudioTrack]));
         const gain = audioContext.createGain();
@@ -1059,7 +1068,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
 
   useEffect(() => {
-    const unlock = () => unlockCallAudio();
+    const unlock = () => {
+      unlockCallAudio();
+      const audio = screenAudioContextRef.current;
+      if (audio?.state === 'suspended') void audio.resume().catch(() => undefined);
+    };
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock);
     return () => {
