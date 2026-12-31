@@ -207,6 +207,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
   // live and unmuted in Chromium. Keep an explicit stop authoritative until
   // the next real frame (or a newer state signal) proves video is active.
   const remoteVideoStopGuardRef = useRef<number | null>(null);
+  const remoteVisualIntentRef=useRef(false);
   const callRef = useRef(call);
   const accountRef=useRef(accountId);const accountEpochRef=useRef(0);if(accountRef.current!==accountId){accountRef.current=accountId;accountEpochRef.current++;}
   const callOwnerRef=useRef<string|undefined>(undefined);
@@ -295,6 +296,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     localStreamRef.current = null;
     remoteCandidatesRef.current = [];
     remoteVideoStopGuardRef.current = null;
+    remoteVisualIntentRef.current=false;
     cameraEnabledRef.current=false;
     setRemoteStream(null);
     setRemoteScreenAudioStream(null);
@@ -498,7 +500,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
   const start = useCallback(async()=>{
     if(!accountRef.current||!peerId||!conversationId||callRef.current.status!=='idle')return;
     const callId=crypto.randomUUID();const epoch=++callEpochRef.current;const owner=accountRef.current,accountEpoch=accountEpochRef.current;callOwnerRef.current=owner;
-    remoteCandidatesRef.current=[];reconnectAttemptsRef.current=0;remoteVideoStopGuardRef.current=null;setCameraEnabled(false);setRemoteHasVideo(false);setCameraError('');
+    remoteCandidatesRef.current=[];reconnectAttemptsRef.current=0;remoteVideoStopGuardRef.current=null;remoteVisualIntentRef.current=false;setCameraEnabled(false);setRemoteHasVideo(false);setCameraError('');
     setCallState({callId,status:'connecting',error:'',media:'audio',conversationId,peerId});
     try{await acquireMedia('audio',callId,epoch);assertAttempt(callId,epoch);setStatus('outgoing');await sendSignal(peerId,callId,'invite',{media:'audio',unified:true});
       // A late HTTP acknowledgement may mean the user already hung up while
@@ -1155,6 +1157,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
       if (payload.signalType === 'screen_state') {
         const sharing = (payload.payload as { sharing?: unknown } | null)?.sharing === true;
         const camera = (payload.payload as { camera?: unknown } | null)?.camera === true;
+        remoteVisualIntentRef.current=sharing||camera;
         if (sharing || camera) {
           remoteVideoStopGuardRef.current = null;
           setRemoteHasVideo(true);
@@ -1271,71 +1274,103 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
   useEffect(() => {
     const tracks = remoteStream?.getVideoTracks() ?? [];
     const video = remoteVideoRef.current;
+    const callId=callRef.current.callId,epoch=callEpochRef.current;
+    const pc = peerConnectionRef.current;
+    let disposed = false;
     let frameCallback: number | null = null;
-    const hasActiveTrack = () => tracks.some((track) => track.readyState === 'live' && !track.muted);
+    let confirmedAt = 0;
+    let observedStopAt: number | null = null;
+    let postStopProofAt = 0;
+    let sampling = false;
+    const decodedCounts = new Map<string, number>();
+    const stillCurrent = () => !disposed && currentAttempt(callId,epoch) && peerConnectionRef.current === pc;
+
+    // A reserved receive-only video transceiver can be live and even unmuted
+    // before transmitting a single video frame. Neither track flags nor a
+    // video element's stale dimensions/metadata prove a visual call.
     const updateFromTrack = () => {
-      if (remoteVideoStopGuardRef.current !== null) {
-        setRemoteHasVideo(false);
-        return;
-      }
-      setRemoteHasVideo(hasActiveTrack());
+      if (!stillCurrent()) return;
+      if (remoteVisualIntentRef.current) { setRemoteHasVideo(true); return; }
+      if (remoteVideoStopGuardRef.current !== null) { confirmedAt = 0; setRemoteHasVideo(false); return; }
+      const live = tracks.some(track => track.readyState === 'live');
+      const unmuted = tracks.some(track => track.readyState === 'live' && !track.muted);
+      if (!live || (!unmuted && performance.now() - confirmedAt > 2000)) confirmedAt = 0;
+      setRemoteHasVideo(confirmedAt > 0);
     };
-    const updateFromFrames = () => {
-      if (remoteVideoStopGuardRef.current !== null) return;
-      if (tracks.some((track) => track.readyState === 'live')) setRemoteHasVideo(true);
-    };
-    const updateFromPresentedFrame = () => {
+
+    const confirmFrame = () => {
+      if (!stillCurrent() || !tracks.some(track => track.readyState === 'live')) return;
+      const now = performance.now();
       const stoppedAt = remoteVideoStopGuardRef.current;
-      // Ignore a frame already queued by the browser when the stop signal
-      // arrives. A new camera stream keeps presenting frames after the guard.
-      if (stoppedAt !== null && performance.now() - stoppedAt < 750) return;
-      if (stoppedAt !== null) remoteVideoStopGuardRef.current = null;
-      updateFromFrames();
+      if (stoppedAt !== null) {
+        // Do not resurrect stopped video from a frame already queued for
+        // rendering, or one delayed packet. Require renewed frame delivery.
+        if (stoppedAt !== observedStopAt) { observedStopAt = stoppedAt; postStopProofAt = 0; }
+        if (now - stoppedAt < 750) return;
+        if (!postStopProofAt) { postStopProofAt = now; return; }
+        if (now - postStopProofAt < 120) return;
+        remoteVideoStopGuardRef.current = null;
+      }
+      confirmedAt = now;
+      setRemoteHasVideo(true);
     };
+
+    const sampleDecoded = async () => {
+      if (!stillCurrent() || !pc || sampling) return;
+      sampling = true;
+      try {
+        const report = await pc.getStats();
+        if (!stillCurrent()) return;
+        let newFrames = false;
+        report.forEach(raw => {
+          const stat = raw as RTCStats & { kind?: string; mediaType?: string; framesDecoded?: number };
+          if (stat.type !== 'inbound-rtp' || (stat.kind !== 'video' && stat.mediaType !== 'video') || typeof stat.framesDecoded !== 'number') return;
+          const previous = decodedCounts.get(stat.id);
+          // First sample proves a frame only on a fresh/non-stopped stream.
+          // After explicit stop, establish the baseline before counting a delta.
+          if ((previous === undefined && remoteVideoStopGuardRef.current === null && stat.framesDecoded > 0) ||
+              (previous !== undefined && stat.framesDecoded > previous)) newFrames = true;
+          decodedCounts.set(stat.id, stat.framesDecoded);
+        });
+        if (newFrames) confirmFrame();
+        else updateFromTrack();
+      } catch { /* a decoded frame callback can still provide proof */ }
+      finally { sampling = false; }
+    };
+
     updateFromTrack();
-    // A sender that replaces its video track with null does not end the
-    // negotiated receiver track. Some WebView/WebRTC builds also omit the
-    // corresponding `mute` event, so poll the track state as a bounded
-    // fallback to remove the stale remote image and its Expand action.
-    // No video track at all (an audio-only call): nothing to poll, and
-    // polling would only re-render the app four times a second.
-    const stateTimer = tracks.length ? window.setInterval(updateFromTrack, 250) : null;
-    tracks.forEach((track) => {
+    const stateTimer = tracks.length ? window.setInterval(updateFromTrack, 500) : null;
+    const statsTimer = tracks.length && pc ? window.setInterval(() => void sampleDecoded(), 1000) : null;
+    if (statsTimer !== null) void sampleDecoded();
+    tracks.forEach(track => {
       track.addEventListener('mute', updateFromTrack);
       track.addEventListener('unmute', updateFromTrack);
       track.addEventListener('ended', updateFromTrack);
     });
     const retryPlayback = () => {
-      if (!video || video.srcObject !== remoteStream) return;
-      updateFromFrames();
+      if (!stillCurrent() || !video || video.srcObject !== remoteStream) return;
       if (video.paused) void video.play().catch(() => undefined);
     };
     video?.addEventListener('loadedmetadata', retryPlayback);
     video?.addEventListener('loadeddata', retryPlayback);
     video?.addEventListener('canplay', retryPlayback);
-    video?.addEventListener('playing', updateFromFrames);
-    video?.addEventListener('resize', updateFromFrames);
-
-    // Some Android WebViews do not emit `unmute` for the reserved WebRTC
-    // video transceiver. A decoded frame is direct proof that a remote image
-    // is available, so use it as an additional signal while retaining the
-    // mute/ended events for prompt teardown.
-    const frameVideo = video as (HTMLVideoElement & {
-      requestVideoFrameCallback?: (callback: () => void) => number;
-      cancelVideoFrameCallback?: (handle: number) => void;
-    }) | null;
     const watchFrames = () => {
-      if (!frameVideo?.requestVideoFrameCallback || tracks.every((track) => track.readyState !== 'live')) return;
-      frameCallback = frameVideo.requestVideoFrameCallback(() => {
-        updateFromPresentedFrame();
+      if (!stillCurrent() || !video?.requestVideoFrameCallback || tracks.every(track => track.readyState !== 'live')) return;
+      frameCallback = video.requestVideoFrameCallback((_now, metadata) => {
         frameCallback = null;
+        // RTP timestamp identifies a genuinely received WebRTC video frame.
+        // On WebViews lacking this metadata, inbound framesDecoded is the
+        // fallback; synthetic/stale playing and resize events are not evidence.
+        if (video.srcObject === remoteStream && typeof (metadata as VideoFrameCallbackMetadata & { rtpTimestamp?: number }).rtpTimestamp === 'number') confirmFrame();
         watchFrames();
       });
     };
     watchFrames();
     return () => {
+      disposed = true;
       if (stateTimer !== null) window.clearInterval(stateTimer);
-      tracks.forEach((track) => {
+      if (statsTimer !== null) window.clearInterval(statsTimer);
+      tracks.forEach(track => {
         track.removeEventListener('mute', updateFromTrack);
         track.removeEventListener('unmute', updateFromTrack);
         track.removeEventListener('ended', updateFromTrack);
@@ -1343,11 +1378,9 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
       video?.removeEventListener('loadedmetadata', retryPlayback);
       video?.removeEventListener('loadeddata', retryPlayback);
       video?.removeEventListener('canplay', retryPlayback);
-      video?.removeEventListener('playing', updateFromFrames);
-      video?.removeEventListener('resize', updateFromFrames);
-      if (frameCallback !== null) frameVideo?.cancelVideoFrameCallback?.(frameCallback);
+      if (frameCallback !== null) video?.cancelVideoFrameCallback?.(frameCallback);
     };
-  }, [remoteStream]);
+  }, [remoteStream, currentAttempt]);
 
   // Captured system audio arrives on the reserved second audio transceiver.
   // It is played by its own hidden <audio> element with an independent

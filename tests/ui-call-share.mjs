@@ -264,6 +264,21 @@ try {
   check('switching sidebar chats and closing returns to call peer without dropping call', await a.locator('.video-call-panel--connected').isVisible());
 
   check('WebRTC call connects on both peers', true);
+  const reserved=await a.evaluate(()=>{
+    const pc=window.__peerConnections.find(pc=>pc.connectionState==='connected');
+    const videoTrack=pc?.getReceivers().find(r=>r.track.kind==='video')?.track;
+    const video=document.querySelector('.video-call-remote-video');
+    if(!videoTrack||!video)return false;
+    window.__reservedFixture={videoTrack,video};
+    Object.defineProperty(videoTrack,'muted',{configurable:true,get:()=>false});
+    for(const [name,value] of [['videoWidth',640],['videoHeight',360],['readyState',2]])Object.defineProperty(video,name,{configurable:true,get:()=>value});
+    videoTrack.dispatchEvent(new Event('unmute'));for(const name of ['loadedmetadata','loadeddata','canplay','playing','resize'])video.dispatchEvent(new Event(name));return videoTrack.readyState==='live';
+  });
+  check('fixture exposes live unmuted reserved receiver and stale video metadata',reserved);
+  await a.waitForTimeout(1400);
+  check('reserved video track and stale metadata do not show false video or Expand action',await a.locator('.call-panel--audio').isVisible()&&await a.locator('.video-call-expand').count()===0);
+  await a.evaluate(()=>{const {videoTrack,video}=window.__reservedFixture;delete videoTrack.muted;for(const name of ['videoWidth','videoHeight','readyState'])delete video[name];});
+
   await a.evaluate(()=>window.__emit('call-event',{event:'call.signal',callId:'other-call',conversationId:'other-chat',fromUserId:'third-user',signalType:'invite',payload:{media:'audio'}}));
   await a.locator('.busy-call-popup').waitFor();
   check('a second call surfaces a busy notice without interrupting the active call', await a.locator('.video-call-panel--connected').isVisible());
