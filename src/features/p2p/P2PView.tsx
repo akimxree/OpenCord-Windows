@@ -67,7 +67,7 @@ function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean })
 
 type CommunityFriend = { id: string; username: string; displayName: string };
 type CommunityProps = { account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
-  selectedInviteId?: string | null; onSelectedInviteHandled?: () => void; onControlsChanged?: () => void };
+  selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
@@ -108,6 +108,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const [advanced, setAdvanced] = useState(false);
   const [friendId, setFriendId] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [switchPrompt,setSwitchPrompt]=useState<{from:string;to:string}|null>(null);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
   const [retryVersion, setRetryVersion] = useState(0);
   const [connected, setConnected] = useState(false);
@@ -121,11 +122,25 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const processed = useRef(new Set<string>());
   const attempted = useRef(new Set<string>());
   const selectedHandled = useRef<string | null>(null);
+  const selectedInviteRef = useRef(selectedInviteId);
+  selectedInviteRef.current = selectedInviteId;
+  const switchDecision=useRef<{selection:string|null|undefined;resolve:(confirmed:boolean)=>void}|null>(null);
   const fileUrls = useRef(new Set<string>());
   const activeAccount = useRef(accountId);
   activeAccount.current = accountId;
 
+  function settleSwitch(confirmed:boolean):void {
+    const pending=switchDecision.current;if(!pending)return;
+    switchDecision.current=null;setSwitchPrompt(null);pending.resolve(confirmed);
+  }
+  function confirmMediaSwitch(from:string,to:string):Promise<boolean>{
+    settleSwitch(false);
+    return new Promise(resolve=>{switchDecision.current={selection:selectedInviteRef.current,resolve};setSwitchPrompt({from,to});});
+  }
+  useEffect(()=>{const pending=switchDecision.current;if(pending&&pending.selection!==selectedInviteId)settleSwitch(false);},[selectedInviteId]);
+
   function stopRoom(): void {
+    settleSwitch(false);
     sessionEpoch.current += 1;
     mediaRef.current?.dispose(); mediaRef.current = null;
     sessionRef.current?.close(); sessionRef.current = null;
@@ -242,10 +257,11 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     if(pendingGuest.current===pending){pending.sent=true;setStatus(tr("Запрос отправлен. Ожидается владелец сообщества.","Request sent. Waiting for the community owner."));}
   }
 
-  async function activateSaved(record:SavedCommunity,scope:number,sendReconnect:boolean):Promise<P2PSession|null>{
-    if(!identity)return null;
+  async function activateSaved(record:SavedCommunity,scope:number,sendReconnect:boolean,stillSelected:()=>boolean=()=>true):Promise<P2PSession|null>{
+    if(!identity||!stillSelected())return null;
     resetRoom();const epoch=sessionEpoch.current;
     const result=await P2PSession.restore(identity,account,record,events(scope,epoch));
+    if(!stillSelected()){result.session.close();return null;}
     if(!install(result.session,identity,scope,epoch))return null;
     setInviteCode(result.inviteCode??'');setOfferCode(result.offerCode??'');setTab(record.role==='guest'?'connect':'members');
     if(record.role==='guest'&&result.offerCode&&record.hostAccountVerified===true&&record.hostAccountId&&sendReconnect){
@@ -302,21 +318,42 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     setStatus(tr("Приглашение отправлено в личный чат.","Invitation sent in your direct chat."));
   });
 
-  const acceptInvitation=(receipt:CommunityReceipt)=>operation(async scope=>{
+  const acceptInvitation=(receipt:CommunityReceipt,selectedMessageId?:string)=>operation(async scope=>{
     if(!identity||!validReceipt(receipt,accountId))return;
+    const stillSelected=()=>!selectedMessageId||selectedInviteRef.current===selectedMessageId;
+    if(!stillSelected()||(selectedMessageId!==undefined&&receipt.messageId!==selectedMessageId))return;
     const c=receipt.control;
     if(c.kind!=='invite'||c.senderId===accountId||c.targetId!==accountId||c.expiresAt<=Date.now())throw new Error(tr("Приглашение истекло или недействительно.","Invitation expired or is invalid."));
-    if(sessionRef.current)throw new Error(tr("Сначала вернитесь к списку сообществ.","Return to the community list before joining another room."));
     const invite=await decodeInvite(c.code,identity);
-    if(invite.roomId!==c.roomId||c.expiresAt>invite.expiresAt)throw new Error('Invitation room or expiration mismatch.');
+    if(invite.roomId!==c.roomId||c.expiresAt>invite.expiresAt||c.expiresAt<=Date.now())throw new Error('Invitation room or expiration mismatch.');
+    if(!stillSelected()||scope!==scopeRef.current||activeAccount.current!==accountId)return;
     const known=roomsRef.current.find(room=>room.roomId===c.roomId);
-    if(known&&known.invite.hostPub!==invite.hostPub)throw new Error('Saved community owner key mismatch.');
+    if(known&&(known.invite.hostPub!==invite.hostPub||known.invite.secret!==invite.secret))throw new Error('Saved community owner key or secret mismatch.');
     if(known?.hostAccountId&&known.hostAccountId!==c.senderId)throw new Error('Saved community owner account mismatch.');
+    const active=sessionRef.current;
+    if(active?.invite.roomId===c.roomId){
+      if(active.invite.hostPub!==invite.hostPub||active.invite.secret!==invite.secret||active.role!=='guest')throw new Error('Active community identity mismatch.');
+      // A repeated card on the connected room only opens the existing UI.
+      // An identical still-pending exchange also should not create another
+      // PeerConnection or resend its offer unless the user retries explicitly.
+      if(active.isConnected()||(pendingGuest.current?.exchangeId===c.exchangeId&&pendingGuest.current.hostId===c.senderId&&pendingGuest.current.expiresAt>Date.now()))return;
+    }
+    // Never close an active microphone or presentation just because a
+    // different valid invitation was selected. Confirm the exact transition.
+    const manager=mediaRef.current;
+    if(active&&active.invite.roomId!==c.roomId&&manager&&(manager.isInVoice()||manager.isSharing()||manager.isVoicePending()||manager.isScreenPending())){
+      if(!await confirmMediaSwitch(active.invite.title,invite.title))return;
+      if(!stillSelected()||scope!==scopeRef.current||activeAccount.current!==accountId||sessionRef.current!==active||mediaRef.current!==manager)return;
+      if(c.expiresAt<=Date.now()||invite.expiresAt<=Date.now())throw new Error(tr("Приглашение истекло.","Invitation expired."));
+    }
+    // A verified explicit acceptance may switch rooms. The old encrypted
+    // registry record stays intact; resetRoom closes only the live session.
     if(known){
       // Never re-create an already saved guest session from a bearer invite:
       // that would replace its encrypted history and prior admission proof.
       const automatic=known.hostAccountVerified===true&&known.hostAccountId===c.senderId;
-      await activateSaved(known,scope,automatic);
+      const restored=await activateSaved(known,scope,automatic,stillSelected);
+      if(!restored||!stillSelected())return;
       if(!automatic){
         setAdvanced(true);setStatus(tr("Сообщество уже сохранено. Для ранее ручного подключения используйте расширенный раздел, чтобы сохранить историю.","This community is already saved. Use Advanced for a previously manual connection to retain its history."));
       }
@@ -324,6 +361,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     }
     resetRoom();const epoch=sessionEpoch.current;
     const result=await P2PSession.guest(identity,account,c.code,events(scope,epoch));
+    if(!stillSelected()){result.session.close();return;}
     if(!install(result.session,identity,scope,epoch))return;
     setOfferCode(result.offerCode);setTab('connect');
     const offer=makeControl(accountId,c.senderId,'offer',c.roomId,result.offerCode,c.exchangeId,Math.min(c.expiresAt,Date.now()+5*60_000));
@@ -383,11 +421,13 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     &&!liveReceipts.some(other=>other.control.kind==='offer'&&other.control.senderId===accountId&&other.control.exchangeId===receipt.control.exchangeId&&other.control.roomId===receipt.control.roomId));
 
   useEffect(()=>{
-    if(!storageReady||!identity||!selectedInviteId||selectedHandled.current===selectedInviteId||busyRef.current)return;
-    const receipt=liveReceipts.find(r=>(r.messageId===selectedInviteId||r.control.exchangeId===selectedInviteId)&&r.control.kind==='invite'&&r.control.targetId===accountId);
+    if(!selectedInviteId){selectedHandled.current=null;return;}
+    if(!storageReady||!identity||selectedHandled.current===selectedInviteId||busyRef.current)return;
+    const receipt=liveReceipts.find(r=>r.messageId===selectedInviteId&&r.control.kind==='invite'&&r.control.targetId===accountId);
     if(!receipt)return;
     selectedHandled.current=selectedInviteId;
-    void acceptInvitation(receipt).finally(()=>onSelectedInviteHandled?.());
+    const handledId=selectedInviteId;
+    void acceptInvitation(receipt,handledId).finally(()=>onSelectedInviteHandled?.(handledId));
   },[selectedInviteId,storageReady,identity,controls,busy]);
 
   useEffect(()=>{
@@ -838,6 +878,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           </div>
         )}
         {mode!=='home'&&activeRoomId&&<div className="p2p-room-footer"><span>{sessionRef.current?.invite.title}</span><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-active" disabled={busy} onClick={()=>setDeleteId(activeRoomId)}>{mode==='host'?tr("Удалить сообщество","Delete community"):tr("Покинуть сообщество","Leave community")}</button></div>}
+        {switchPrompt&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Сменить активное сообщество","Switch active community")} data-testid="p2p-switch-confirm"><div><h3>{tr("Перейти в другое сообщество?","Switch to another community?")}</h3><p>{switchPrompt.from} → {switchPrompt.to}</p><p>{tr("Текущий голосовой канал или демонстрация экрана будут остановлены. Сообщество и история останутся сохранены.","Your current voice channel or screen share will stop. The community and its history will stay saved.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" data-testid="p2p-cancel-switch" onClick={()=>settleSwitch(false)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-primary" data-testid="p2p-confirm-switch" onClick={()=>settleSwitch(true)}>{tr("Перейти","Switch")}</button></div></div></div>}
         {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("История и данные будут удалены. Владелец уведомляет подключённых участников и подтверждённые аккаунты. Офлайн-участники получат уведомление после доставки; другие могут удалить локальную копию вручную.","Saved history and community data will be removed. Owner deletion is sent to connected members and verified accounts; offline members receive it when the notice is delivered. Manual-only or unreachable members may still need to remove their local copy.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
         {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
         {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" data-testid="p2p-retry-connection" onClick={()=>{const session=sessionRef.current;if(session?.role==='guest'&&roomsRef.current.some(room=>room.roomId===session.invite.roomId&&room.hostAccountVerified===true)){void retryGuest();return;}attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
