@@ -28,7 +28,10 @@ export type SessionEvents = {
 type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
 
 type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; offerCreatedAt?:number; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
-type FileAssembly = { name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number };
+type FileAssembly = { sender:string; name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number; expiresAt:number };
+const MAX_INCOMING_FILES=16;
+const MAX_INCOMING_FILES_PER_MEMBER=4;
+const FILE_ASSEMBLY_TTL_MS=5*60_000;
 type VoiceFlags = { inVoice: boolean; sharing: boolean };
 
 function sanitizeFileName(raw: string): string {
@@ -600,8 +603,8 @@ export class P2PSession {
         return;
       }
       if((inner.t!=='chat'&&inner.t!=='file'&&inner.t!=='chunk')||!this.canPublish(sender,'chat'))return;
-      await this.handleInner(inner);
-      if(!this.isCurrentLink(link)||!this.canPublish(sender,'chat'))return;
+      const accepted=await this.handleInner(inner);
+      if(accepted===false||!this.isCurrentLink(link)||!this.canPublish(sender,'chat'))return;
       for (const peer of this.peers.values()) {
         if (peer.pub !== sender && peer.dc && peer.channelOpen) { try { peer.dc.send(raw); } catch { /* link is closing */ } }
       }
@@ -617,7 +620,10 @@ export class P2PSession {
   private rosterHas(pub: string): boolean { return this.rosterKnown.has(pub); }
   noteRoster(members: RosterMember[]): void { this.rosterKnown = new Set(members.map((member) => member.pub)); }
 
-  private async handleInner(inner: Record<string, unknown>): Promise<void> {
+  private pruneIncomingFiles():void {
+    const now=Date.now();for(const [id,file] of this.files)if(file.expiresAt<=now)this.files.delete(id);
+  }
+  private async handleInner(inner: Record<string, unknown>): Promise<void|boolean> {
     const from = String(inner.from ?? '');
     if (!from) return;
     if (inner.t === 'rtc') {
@@ -661,30 +667,40 @@ export class P2PSession {
       if (this.history.some((item) => item.id === entry.id)) return;
       await this.deliver(entry);
     } else if (inner.t === 'file') {
-      if (!this.canPublish(from,'chat')) return;
-      const id = String(inner.id ?? '');
-      const size = Number(inner.size);
-      if (!id || !Number.isFinite(size) || size < 0 || size > P2P_LIMITS.maxFileBytes) {
-        this.events.onError('Файл отклонён: допустимый размер до ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
-        return;
-      }
-      this.files.set(from+"\0"+id, { name: sanitizeFileName(String(inner.fileName ?? 'file')), mime: String(inner.mime ?? 'application/octet-stream').slice(0, 100), size, parts: [], received: 0 });
+      if (!this.canPublish(from,'chat')) return false;
+      this.pruneIncomingFiles();
+      const id=typeof inner.id==='string'?inner.id:'';
+      const size=inner.size;
+      if (!id||id.length>128||typeof size!=='number'||!Number.isSafeInteger(size)||size<0||size>P2P_LIMITS.maxFileBytes)return false;
+      const key=from+'\0'+id;
+      // Bound incomplete transfers; duplicate metadata cannot reset a live assembly.
+      if(this.files.has(key)||this.files.size>=MAX_INCOMING_FILES||[...this.files.values()].filter(item=>item.sender===from).length>=MAX_INCOMING_FILES_PER_MEMBER)return false;
+      const total=Math.max(1,Math.ceil(size/P2P_LIMITS.fileChunkBytes));
+      this.files.set(key,{sender:from,name:sanitizeFileName(String(inner.fileName??'file')),mime:String(inner.mime??'application/octet-stream').slice(0,100),size,parts:new Array(total),received:0,expiresAt:Date.now()+FILE_ASSEMBLY_TTL_MS});
+      return true;
     } else if (inner.t === 'chunk') {
-      if(!this.canPublish(from,'chat'))return;
-      const id = String(inner.id ?? '');const fileKey=from+"\0"+id;
-      const assembly = this.files.get(fileKey);
-      if (!assembly) return;
-      const seq = Number(inner.seq);
-      const total = Number(inner.total);
-      if (!Number.isInteger(seq) || !Number.isInteger(total) || seq < 0 || total <= 0 || total > 512) { this.files.delete(fileKey); return; }
-      if (!assembly.parts[seq]) assembly.received += 1;
-      assembly.parts[seq] = b64ToBytes(String(inner.data ?? ''));
-      if (assembly.received >= total) {
-        const blob = new Blob(assembly.parts.map((part) => part ?? new Uint8Array()) as BlobPart[], { type: assembly.mime });
-        const url = URL.createObjectURL(blob);
-        this.files.delete(fileKey);
-        this.events.onFile({ id, name: assembly.name, mime: assembly.mime, size: assembly.size, url });
+      if(!this.canPublish(from,'chat'))return false;
+      this.pruneIncomingFiles();
+      const id=typeof inner.id==='string'?inner.id:'';
+      if(!id||id.length>128)return false;
+      const key=from+'\0'+id,assembly=this.files.get(key);
+      if(!assembly)return false;
+      const seq=inner.seq,total=inner.total,data=inner.data;
+      if(typeof seq!=='number'||!Number.isInteger(seq)||seq<0||seq>=assembly.parts.length||total!==assembly.parts.length||assembly.parts[seq]!==undefined)return false;
+      const expected=Math.min(P2P_LIMITS.fileChunkBytes,assembly.size-seq*P2P_LIMITS.fileChunkBytes);
+      if(typeof data!=='string'||data.length!==4*Math.ceil(expected/3))return false;
+      let chunk:Uint8Array;
+      try{chunk=b64ToBytes(data);}catch{return false;}
+      if(chunk.length!==expected)return false;
+      assembly.parts[seq]=chunk;assembly.received++;
+      if(assembly.received===assembly.parts.length){
+        this.files.delete(key);
+        const blob=new Blob(assembly.parts as BlobPart[],{type:assembly.mime});
+        if(blob.size!==assembly.size)return false;
+        const url=URL.createObjectURL(blob);
+        this.events.onFile({id,name:assembly.name,mime:assembly.mime,size:assembly.size,url});
       }
+      return true;
     }
   }
 
@@ -786,5 +802,6 @@ export class P2PSession {
     if (this.hostLink) { try { this.hostLink.dc?.close(); this.hostLink.pc.close(); } catch { /* already closed */ } }
     this.peers.clear();
     this.pending.clear();
+    this.files.clear();
   }
 }
