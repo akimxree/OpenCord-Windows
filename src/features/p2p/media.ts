@@ -14,6 +14,7 @@ type Peer = {
   pc: RTCPeerConnection;
   polite: boolean;
   makingOffer: boolean;
+  answeringOffer:boolean;
   ignoreOffer: boolean;
   streams: MediaStream[];
   pendingCandidates: RTCIceCandidateInit[];
@@ -36,6 +37,7 @@ export class P2PMedia {
   private readonly onError: (text: string) => void;
   private readonly onScreenEnded?:()=>void;
   private readonly peers = new Map<string, Peer>();
+  private readonly earlyCandidates=new Map<string,RTCIceCandidateInit[]>();
   private readonly members = new Map<string,MediaMember>();
   private micStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
@@ -77,6 +79,30 @@ export class P2PMedia {
   private canCapture(kind:'voice'|'screen'):boolean {
     const self=this.members.get(this.identity.pub);return !!self&&!self.muted&&(kind==='voice'?self.canSpeak:self.canScreen);
   }
+  // Initial voice-only negotiation has exactly one initiator even when both
+  // devices obtain the microphone at the same instant. Starting two offers
+  // can trigger a Chromium/WebView rollback that gathers no answer ICE.
+  private canInitiateMedia(pub:string,member:MediaMember):boolean{
+    if(this.peers.has(pub)||this.screenStream)return true;
+    return !!this.micStream&&member.inVoice&&!member.sharing&&this.identity.pub<pub;
+  }
+  private queueCandidate(queue:RTCIceCandidateInit[],candidate:RTCIceCandidateInit):void{
+    if(queue.some(old=>old.candidate===candidate.candidate&&old.sdpMid===candidate.sdpMid&&old.sdpMLineIndex===candidate.sdpMLineIndex&&old.usernameFragment===candidate.usernameFragment))return;
+    if(queue.length>=64)queue.shift();
+    queue.push(candidate);
+  }
+  private candidateMatches(peer:Peer,candidate:RTCIceCandidateInit):boolean{
+    const sdp=peer.pc.remoteDescription?.sdp;
+    if(!sdp)return false;
+    return !candidate.usernameFragment||sdp.split(/\r?\n/).some(line=>line==='a=ice-ufrag:'+candidate.usernameFragment);
+  }
+  private async flushCandidates(peer:Peer):Promise<void>{
+    for(const candidate of peer.pendingCandidates.splice(0)){
+      if(this.closed||this.peers.get(peer.pub)!==peer)return;
+      if(!this.candidateMatches(peer,candidate)){this.queueCandidate(peer.pendingCandidates,candidate);continue;}
+      try{await peer.pc.addIceCandidate(candidate);}catch{/* stale/ignored ICE candidate */}
+    }
+  }
   /** Applies the signed roster, including distinct speak/screen permissions. */
   syncMembers(members:MediaMember[]): void {
     if (this.closed) return;
@@ -86,11 +112,11 @@ export class P2PMedia {
     if((this.screenStream||this.screenPending)&&!this.canCapture('screen'))this.stopScreen();
     for(const [pub,member] of this.members){
       if(pub===this.identity.pub)continue;
-      if(member.muted){this.closePeer(pub);continue;}
+      if(member.muted){this.closePeer(pub);this.earlyCandidates.delete(pub);continue;}
       // A member displaying a screen need not join voice. Receive-only peers
       // preserve the incoming media connection and can see the screen.
       if(this.screenStream||member.sharing||(this.micStream&&member.inVoice)) {
-        if(this.screenStream||this.micStream||this.peers.has(pub)){
+        if(this.canInitiateMedia(pub,member)){
           const peer=this.ensurePeer(pub);
           if(this.micStream)for(const track of this.micStream.getAudioTracks()){
             const sender=peer.pc.getSenders().find(item=>item.track===track);
@@ -101,23 +127,26 @@ export class P2PMedia {
       } else this.closePeer(pub);
     }
     for(const pub of [...this.peers.keys()])if(!this.members.has(pub))this.closePeer(pub);
+    for(const pub of [...this.earlyCandidates.keys()])if(!this.members.has(pub)||this.members.get(pub)?.muted)this.earlyCandidates.delete(pub);
     this.emit();
   }
 
-  private ensurePeer(pub: string): Peer {
+  private ensurePeer(pub: string,answeringOffer=false): Peer {
     const existing = this.peers.get(pub);
     if (existing) return existing;
     const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
     const peer: Peer = {
       pub, pc,
       polite: this.identity.pub > pub,
-      makingOffer: false, ignoreOffer: false, streams: [], pendingCandidates: [], hasRemoteDescription: false,
+      makingOffer: false, answeringOffer, ignoreOffer: false, streams: [], pendingCandidates: this.earlyCandidates.get(pub)??[], hasRemoteDescription: false,
       senderCaps: new Map(),
     };
-    this.peers.set(pub, peer);
+    this.earlyCandidates.delete(pub);this.peers.set(pub, peer);
     pc.onnegotiationneeded = () => {
       void (async () => {
         try {
+          // Tracks added for an incoming initial offer must be included in the answer, not trigger another offer.
+          if(this.closed||this.peers.get(pub)!==peer||peer.answeringOffer)return;
           peer.makingOffer = true;
           await pc.setLocalDescription();
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: pub, description: pc.localDescription.toJSON() });
@@ -148,7 +177,7 @@ export class P2PMedia {
   private closePeer(pub: string): void {
     const peer = this.peers.get(pub);
     if (!peer) return;
-    this.peers.delete(pub);
+    this.peers.delete(pub);this.earlyCandidates.delete(pub);
     try { peer.pc.onnegotiationneeded = null; peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.onconnectionstatechange = null; peer.pc.close(); } catch { /* already closed */ }
   }
 
@@ -166,11 +195,12 @@ export class P2PMedia {
     if (inner.kind === 'description') {
       const description = inner.description as RTCSessionDescriptionInit | undefined;
       if (!description || !description.type) return;
-      const peer = this.ensurePeer(from);
+      const peer = this.ensurePeer(from,description.type==='offer');
       const pc = peer.pc;
       const offerCollision = description.type === 'offer' && (peer.makingOffer || pc.signalingState !== 'stable');
       peer.ignoreOffer = !peer.polite && offerCollision;
       if (peer.ignoreOffer) return;
+      if(description.type==='offer')peer.answeringOffer=true;
       try {
         if (offerCollision && peer.polite) {
           await Promise.all([pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit), pc.setRemoteDescription(description)]);
@@ -183,15 +213,22 @@ export class P2PMedia {
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: from, description: pc.localDescription.toJSON() });
         }
         this.applySenderCaps(peer);
-        for (const candidate of peer.pendingCandidates.splice(0)) { try { await pc.addIceCandidate(candidate); } catch { /* stale candidate */ } }
+        await this.flushCandidates(peer);
         this.emit();
-      } catch { if (!this.closed) this.onError('Не удалось установить медиасоединение с участником.'); }
+      } catch { if (!this.closed) this.onError('Не удалось установить медиасоединение с участником.'); } finally { if(description.type==='offer')peer.answeringOffer=false; }
     } else if (inner.kind === 'candidate') {
-      const peer = this.peers.get(from);
-      const candidate = inner.candidate as RTCIceCandidateInit | undefined;
-      if (!peer || !candidate) return;
-      if (!peer.hasRemoteDescription) { peer.pendingCandidates.push(candidate); return; }
-      try { await peer.pc.addIceCandidate(candidate); } catch { /* candidate for an ignored offer */ }
+      const candidate=inner.candidate as RTCIceCandidateInit|undefined;
+      if(!candidate||typeof candidate.candidate!=='string')return;
+      const peer=this.peers.get(from);
+      // Sealed asynchronous signaling can deliver candidates before the
+      // first description. Keep a bounded queue only for signed roster peers.
+      if(!peer){
+        let queue=this.earlyCandidates.get(from);
+        if(!queue){queue=[];this.earlyCandidates.set(from,queue);}
+        this.queueCandidate(queue,candidate);return;
+      }
+      if(!this.candidateMatches(peer,candidate)){this.queueCandidate(peer.pendingCandidates,candidate);return;}
+      try{await peer.pc.addIceCandidate(candidate);}catch{/* candidate for an ignored offer */}
     }
   }
 
@@ -216,6 +253,7 @@ export class P2PMedia {
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
       if (!member.inVoice && !member.sharing && !this.screenStream) continue;
+      if(!this.canInitiateMedia(pub,member))continue;
       const peer = this.ensurePeer(pub);
       for (const track of stream.getTracks()) {
         if (member.inVoice&&!peer.pc.getSenders().some((sender) => sender.track === track)) peer.pc.addTrack(track, stream);
@@ -334,6 +372,6 @@ export class P2PMedia {
     if (mic) for (const track of mic.getTracks()) track.stop();
     if (screen) for (const track of screen.getTracks()) track.stop();
     for (const pub of [...this.peers.keys()]) this.closePeer(pub);
-    this.members.clear();
+    this.members.clear();this.earlyCandidates.clear();
   }
 }
