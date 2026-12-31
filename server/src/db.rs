@@ -21,7 +21,7 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 pub async fn reset_presence(pool: &PgPool) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM presence_connections").execute(&mut *tx).await?;
-    sqlx::query("UPDATE users SET status='offline', last_seen_at=CASE WHEN status <> 'offline' THEN now() ELSE last_seen_at END, updated_at=now() WHERE status <> 'offline'")
+    sqlx::query("UPDATE users SET status='offline', last_seen_at=CASE WHEN status <> 'offline' AND status_preference <> 'offline' THEN now() ELSE last_seen_at END, updated_at=now() WHERE status <> 'offline'")
         .execute(&mut *tx).await?;
     tx.commit().await
 }

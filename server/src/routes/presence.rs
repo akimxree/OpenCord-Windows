@@ -38,6 +38,18 @@ pub struct PresenceDto {
     last_seen_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Account presence is public only when both the persistent profile toggle
+/// and the current preference allow it. Actual offline status alone is not
+/// Invisible: normal disconnected users retain their permitted last-seen.
+pub(super) fn visible_last_seen(show_last_seen: bool, preference: &str, last_seen_at: Option<chrono::DateTime<chrono::Utc>>) -> Option<chrono::DateTime<chrono::Utc>> {
+    if show_last_seen && preference != "offline" { last_seen_at } else { None }
+}
+
+pub(super) fn row_last_seen(row: &sqlx::postgres::PgRow) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    let show: bool = row.try_get("show_last_seen")?;
+    let preference: String = row.try_get("status_preference")?;
+    Ok(visible_last_seen(show, &preference, row.try_get("last_seen_at")?))
+}
 fn emit_presence(state: &AppState, user_id: Uuid, status: String, last_seen_at: Option<chrono::DateTime<chrono::Utc>>) {
     let _ = state.presence_events.send(PresenceEvent { user_id, status, last_seen_at });
 }
@@ -76,14 +88,13 @@ pub async fn socket_connected(state: &AppState, user_id: Uuid, session_id: Uuid,
         .await?;
 
     let row = sqlx::query(
-        "UPDATE users SET status = CASE WHEN status_preference='offline' THEN 'offline' ELSE status_preference END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen"
+        "UPDATE users SET status = CASE WHEN status_preference='offline' THEN 'offline' ELSE status_preference END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen,status_preference"
     )
     .bind(user_id)
     .fetch_one(&mut *tx)
     .await?;
     let status: String = row.try_get("status")?;
-    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
-    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
+    let last_seen_at = row_last_seen(&row)?;
     tx.commit().await?;
 
     if previous != status {
@@ -116,15 +127,14 @@ pub async fn socket_disconnected(state: &AppState, user_id: Uuid, connection_id:
         .await?;
 
     let row = if remaining {
-        sqlx::query("SELECT status,last_seen_at,show_last_seen FROM users WHERE id=$1")
+        sqlx::query("SELECT status,last_seen_at,show_last_seen,status_preference FROM users WHERE id=$1")
             .bind(user_id).fetch_one(&mut *tx).await?
     } else {
-        sqlx::query("UPDATE users SET status='offline', last_seen_at=now(), updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen")
+        sqlx::query("UPDATE users SET status='offline', last_seen_at=CASE WHEN status_preference <> 'offline' THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen,status_preference")
             .bind(user_id).fetch_one(&mut *tx).await?
     };
     let status: String = row.try_get("status")?;
-    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
-    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
+    let last_seen_at = row_last_seen(&row)?;
     tx.commit().await?;
 
     if previous != status {
@@ -183,14 +193,13 @@ pub async fn revoke_session(state: &AppState, token_hash: &str) -> Result<bool, 
         .await?;
 
     let row = sqlx::query(
-        "UPDATE users SET status=CASE WHEN status_preference='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN status_preference ELSE 'offline' END, last_seen_at=CASE WHEN status_preference='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen"
+        "UPDATE users SET status=CASE WHEN status_preference='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN status_preference ELSE 'offline' END, last_seen_at=CASE WHEN status_preference<>'offline' AND NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING status,last_seen_at,show_last_seen,status_preference"
     )
     .bind(uid)
     .fetch_one(&mut *tx)
     .await?;
     let status: String = row.try_get("status")?;
-    let last_seen_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("last_seen_at")?;
-    let last_seen_at = if row.try_get::<bool, _>("show_last_seen")? { last_seen_at } else { None };
+    let last_seen_at = row_last_seen(&row)?;
     tx.commit().await?;
 
     if previous != status {
@@ -214,7 +223,7 @@ pub async fn update(
     };
 
     let row = sqlx::query(
-        "UPDATE users SET status_preference=$2, status=CASE WHEN $2='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN $2 ELSE 'offline' END, last_seen_at=CASE WHEN $2='offline' OR NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING id,status,last_seen_at,show_last_seen"
+        "UPDATE users SET status_preference=$2, status=CASE WHEN $2='offline' THEN 'offline' WHEN EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN $2 ELSE 'offline' END, last_seen_at=CASE WHEN $2='offline' AND status_preference<>'offline' AND status<>'offline' THEN now() WHEN status_preference='offline' OR $2='offline' THEN last_seen_at WHEN NOT EXISTS(SELECT 1 FROM presence_connections WHERE user_id=$1) THEN now() ELSE last_seen_at END, updated_at=now() WHERE id=$1 RETURNING id,status,last_seen_at,show_last_seen,status_preference"
     )
     .bind(uid)
     .bind(preference)
@@ -225,7 +234,7 @@ pub async fn update(
     let dto = PresenceDto {
         user_id: row.try_get("id").map_err(|_| AppError::Internal)?,
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
-        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
+        last_seen_at: row_last_seen(&row).map_err(|_| AppError::Internal)?,
     };
     emit_presence(&state, dto.user_id, dto.status.clone(), dto.last_seen_at.clone());
     Ok(Json(dto))
@@ -234,7 +243,7 @@ pub async fn update(
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<PresenceDto>>, AppError> {
     let uid = user_id(&state, &headers).await?;
     let rows = sqlx::query(
-        "SELECT u.id,u.status,u.last_seen_at,u.show_last_seen FROM users u WHERE u.id<>$1 AND EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=u.id) ORDER BY u.created_at"
+        "SELECT u.id,u.status,u.last_seen_at,u.show_last_seen,u.status_preference FROM users u WHERE u.id<>$1 AND EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=u.id) ORDER BY u.created_at"
     )
     .bind(uid)
     .fetch_all(&state.db)
@@ -244,7 +253,27 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Result<J
     let values = rows.into_iter().map(|row| Ok(PresenceDto {
         user_id: row.try_get("id").map_err(|_| AppError::Internal)?,
         status: row.try_get("status").map_err(|_| AppError::Internal)?,
-        last_seen_at: if row.try_get::<bool, _>("show_last_seen").map_err(|_| AppError::Internal)? { row.try_get("last_seen_at").map_err(|_| AppError::Internal)? } else { None },
+        last_seen_at: row_last_seen(&row).map_err(|_| AppError::Internal)?,
     })).collect::<Result<Vec<_>, AppError>>()?;
     Ok(Json(values))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invisible_masks_last_seen_without_modifying_profile_preference() {
+        let last = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        for show in [false, true] {
+            assert_eq!(visible_last_seen(show, "offline", Some(last)), None);
+            for preference in ["online", "dnd", "playing"] {
+                assert_eq!(visible_last_seen(show, preference, Some(last)), show.then_some(last));
+                assert_eq!(visible_last_seen(show, preference, None), None);
+            }
+        }
+        // Exiting Invisible returns to the original persistent toggle.
+        assert_eq!(visible_last_seen(true, "online", Some(last)), Some(last));
+        assert_eq!(visible_last_seen(false, "dnd", Some(last)), None);
+    }
 }

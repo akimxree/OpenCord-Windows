@@ -140,17 +140,20 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             presence = presence_events.recv() => {
                 match presence {
                     Ok(event) if event.user_id != user_id => {
-                        let can_see = sqlx::query_scalar::<_, bool>(
-                            "SELECT EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=$2)"
+                        // Recheck the target's current preference under the same
+                        // conversation visibility condition before delivering a queued event.
+                        let privacy = sqlx::query_as::<_, (String, bool)>(
+                            "SELECT u.status_preference,u.show_last_seen FROM users u WHERE u.id=$2 AND EXISTS (SELECT 1 FROM conversation_members mine JOIN conversation_members theirs ON theirs.conversation_id=mine.conversation_id WHERE mine.user_id=$1 AND theirs.user_id=$2)"
                         )
                         .bind(user_id)
                         .bind(event.user_id)
-                        .fetch_one(&state.db)
-                        .await
-                        .unwrap_or(false);
-                        if can_see {
+                        .fetch_optional(&state.db)
+                        .await;
+                        if let Ok(Some((preference, show_last_seen))) = privacy {
                             if !session_is_active(&state,session_id).await { break; }
-                            let payload = serde_json::json!({"event":"presence.updated","userId":event.user_id,"status":event.status,"lastSeenAt":event.last_seen_at});
+                            let status = if preference == "offline" { "offline" } else { event.status.as_str() };
+                            let last_seen_at = super::presence::visible_last_seen(show_last_seen, &preference, event.last_seen_at);
+                            let payload = serde_json::json!({"event":"presence.updated","userId":event.user_id,"status":status,"lastSeenAt":last_seen_at});
                             if let Ok(json) = serde_json::to_string(&payload) {
                                 if socket.send(Message::Text(json.into())).await.is_err() { break; }
                             }
