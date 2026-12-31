@@ -149,6 +149,7 @@ export class P2PMedia {
           if(this.closed||this.peers.get(pub)!==peer||peer.answeringOffer)return;
           peer.makingOffer = true;
           await pc.setLocalDescription();
+          if(this.closed||this.peers.get(pub)!==peer)return;
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: pub, description: pc.localDescription.toJSON() });
           this.applySenderCaps(peer);
         } catch { if (!this.closed) this.onError('Не удалось согласовать медиасоединение с участником.'); }
@@ -156,7 +157,7 @@ export class P2PMedia {
       })();
     };
     pc.onicecandidate = (event) => {
-      if (event.candidate) this.send({ t: 'rtc', kind: 'candidate', from: this.identity.pub, to: pub, candidate: event.candidate.toJSON() });
+      if (event.candidate&&!this.closed&&this.peers.get(pub)===peer) this.send({ t: 'rtc', kind: 'candidate', from: this.identity.pub, to: pub, candidate: event.candidate.toJSON() });
     };
     pc.ontrack = (event) => {
       const stream = event.streams[0];
@@ -207,9 +208,11 @@ export class P2PMedia {
         } else {
           await pc.setRemoteDescription(description);
         }
+        if(this.closed||this.peers.get(from)!==peer)return;
         peer.hasRemoteDescription = true;
         if (description.type === 'offer') {
           await pc.setLocalDescription();
+          if(this.closed||this.peers.get(from)!==peer)return;
           if (pc.localDescription) this.send({ t: 'rtc', kind: 'description', from: this.identity.pub, to: from, description: pc.localDescription.toJSON() });
         }
         this.applySenderCaps(peer);
