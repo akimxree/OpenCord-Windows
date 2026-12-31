@@ -22,6 +22,11 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 input[type=file]::file-selector-button {border:1px solid var(--oc-border-strong);background:var(--oc-hover);color:var(--oc-text-strong);border-radius:8px;padding:8px 12px;margin-inline-end:8px;font:inherit;cursor:pointer;}
 input[type=range],input[type=checkbox],input[type=radio] {accent-color:var(--oc-blue);}
 .stage-id-text,.stage-identity,.stage-name {min-width:0;overflow:hidden;}
+/* The desktop header clips long identity text. Reserve the complete 1px
+   outline + 3px gap inside the avatar slot instead of clipping the ring at
+   the identity boundary. Header avatars have no overhanging status badge. */
+.oc-runtime--desktop .stage-header .stage-avatar {display:grid;place-items:center;flex:none;width:50px;height:50px;padding:5px;line-height:0;}
+.oc-runtime--desktop .stage-header .stage-avatar > .oc-avatar {overflow:hidden;}
 .stage-name {text-overflow:ellipsis;white-space:nowrap;}
 .stage-actions {flex-shrink:0;}
 .shared-stat--action {width:100%;text-align:left;color:inherit;font:inherit;cursor:pointer;border:1px solid transparent;background:transparent;min-width:0;}
