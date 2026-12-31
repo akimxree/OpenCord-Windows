@@ -16,6 +16,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify immutable historic SQL migration bytes
+        run: cd server/migrations && sha384sum -c ../tests/production-historical-migrations.sha384
       - name: Build production Docker image from exact source
         run: |
           set -euxo pipefail
