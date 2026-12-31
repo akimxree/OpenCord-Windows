@@ -22,7 +22,7 @@ impl Permissions {
     }
 }
 
-struct Grant { controller: Uuid, host: Uuid, requested: Permissions, granted: Option<Permissions>, expires: Instant }
+struct Grant { controller: Uuid, host: Uuid, requested: Permissions, granted: Option<Permissions>, unicode_keyboard: bool, expires: Instant }
 struct Call { inviter: Uuid, invited: Uuid, active: bool, shares: [bool;2], expires: Instant, grant: Option<Grant> }
 
 #[derive(Default)]
@@ -64,7 +64,7 @@ impl RemoteGate {
                 if !call.shares[1-idx] || call.grant.is_some() {return false;}
                 let requested=Permissions::parse(&body["permissions"]);
                 if !requested.any() {return false;}
-                call.grant=Some(Grant{controller:sender,host:target,requested,granted:None,expires:now+REQUEST_TTL});
+                call.grant=Some(Grant{controller:sender,host:target,requested,granted:None,unicode_keyboard:false,expires:now+REQUEST_TTL});
                 true
             }
             "remote_consent" => {
@@ -73,6 +73,7 @@ impl RemoteGate {
                 if body["accepted"].as_bool()==Some(false) {call.grant=None;return true;}
                 let permissions=Permissions::parse(&body["permissions"]);
                 if body["accepted"].as_bool()!=Some(true) || !permissions.any() || !permissions.subset(grant.requested) {return false;}
+                grant.unicode_keyboard=permissions.keyboard && body["unicodeKeyboard"].as_bool()==Some(true);
                 grant.granted=Some(permissions);
                 grant.expires=now+GRANT_TTL;
                 true
@@ -84,6 +85,7 @@ impl RemoteGate {
                 // Native code separately checks exact action bounds, sequence and local permission.
                 match body["action"]["kind"].as_str() {
                     Some("key") => permissions.keyboard,
+                    Some("unicodeKey") => permissions.keyboard && grant.unicode_keyboard && body["action"]["text"].as_str().is_some_and(|s| {let mut chars=s.chars();matches!(chars.next(),Some('A'..='Z'|'a'..='z'|'А'..='Я'|'а'..='я'|'Ё'|'ё'))&&chars.next().is_none()}),
                     Some("mouseMove"|"mouseButton"|"mouseWheel") => permissions.mouse,
                     _ => false,
                 }
@@ -99,6 +101,20 @@ mod tests {
     use super::*;
     use serde_json::json;
     fn signed(body: Value) -> Value { json!({"body":body.to_string(),"signature":"test-envelope"}) }
+    #[test]
+    fn unicode_letters_require_explicit_keyboard_grant_and_advertised_support() {
+        let gate=RemoteGate::default(); let convo=Uuid::new_v4();let call=Uuid::new_v4();let a=Uuid::new_v4();let b=Uuid::new_v4();let other=Uuid::new_v4();
+        let req=signed(json!({"permissions":{"view":true,"keyboard":true}}));
+        let letter=|text:&str|signed(json!({"seq":0,"action":{"kind":"unicodeKey","text":text}}));
+        assert!(gate.allows(convo,call,a,b,"invite",&json!({})));assert!(gate.allows(convo,call,b,a,"accept",&json!({})));assert!(gate.allows(convo,call,b,a,"screen_state",&json!({"sharing":true})));
+        for (keyboard,support) in [(false,true),(true,false),(true,true)] {
+            assert!(gate.allows(convo,call,a,b,"remote_request",&req));assert!(!gate.allows(convo,call,a,b,"remote_input",&letter("я")));
+            let consent=signed(json!({"accepted":true,"permissions":{"view":true,"keyboard":keyboard},"unicodeKeyboard":support}));assert!(gate.allows(convo,call,b,a,"remote_consent",&consent));
+            for c in ["ё","Я","a","Z"] {assert_eq!(gate.allows(convo,call,a,b,"remote_input",&letter(c)),keyboard&&support);}
+            for c in ["","ab","яё","\n","9","💡","é"] {assert!(!gate.allows(convo,call,a,b,"remote_input",&letter(c)));}
+            assert!(!gate.allows(convo,call,b,a,"remote_input",&letter("я")));assert!(!gate.allows(convo,call,other,b,"remote_input",&letter("я")));assert!(gate.allows(convo,call,b,a,"remote_stop",&json!({})));assert!(!gate.allows(convo,call,a,b,"remote_input",&letter("я")));
+        }
+    }
     #[test]
     fn only_accepted_sharing_owner_can_grant_and_stop_revokes() {
         let gate=RemoteGate::default(); let convo=Uuid::new_v4();let call=Uuid::new_v4();let a=Uuid::new_v4();let b=Uuid::new_v4();let outsider=Uuid::new_v4();
