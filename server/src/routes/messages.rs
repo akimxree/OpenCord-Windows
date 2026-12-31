@@ -337,6 +337,28 @@ pub async fn conversation_by_id(
     Ok(Json(ConversationDto { conversation_id, peer, messages }))
 }
 
+/// Resolve one visible message for a pinned preview without loading the entire
+/// conversation. The ID is scoped to the requested direct chat and caller.
+pub async fn conversation_message_by_id(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((conversation_id, message_id)): Path<(Uuid, Uuid)>,
+) -> Result<axum::response::Response, AppError> {
+    use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
+    let user_id = authenticated_user(&state, &headers).await?;
+    let row = sqlx::query(
+        "SELECT m.id,m.sender_id,m.content,m.created_at,m.edited_at,m.deleted_at,m.reply_to_message_id, \
+         (SELECT u.display_name FROM messages original JOIN users u ON u.id=original.sender_id WHERE original.id=m.reply_to_message_id AND original.conversation_id=c.id AND (cm.cleared_at IS NULL OR original.created_at>cm.cleared_at)) AS reply_to_author, \
+         (SELECT CASE WHEN original.deleted_at IS NOT NULL THEN 'Сообщение удалено' ELSE original.content END FROM messages original WHERE original.id=m.reply_to_message_id AND original.conversation_id=c.id AND (cm.cleared_at IS NULL OR original.created_at>cm.cleared_at)) AS reply_to_content \
+         FROM messages m JOIN conversations c ON c.id=m.conversation_id AND c.type='direct' \
+         JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$3 \
+         WHERE c.id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)"
+    ).bind(conversation_id).bind(message_id).bind(user_id).fetch_optional(&state.db).await
+      .map_err(|e| { tracing::error!(%e, "scoped message preview query failed"); AppError::Internal })?.ok_or(AppError::NotFound)?;
+    let message = message_from_row(&row)?;
+    Ok(([(CACHE_CONTROL,"private, no-store")], Json(message)).into_response())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConversationSummaryDto {
