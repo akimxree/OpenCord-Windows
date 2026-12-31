@@ -36,7 +36,7 @@
     "test:ui:shells": "node tests/ui-v3.mjs",
     "test:ui:views": "node tests/ui-v4.mjs",
     "loadtest": "node scripts/loadtest.mjs",
-    "icons": "python scripts/generate_icons.py",
+    "icons": "node scripts/generate_icons.mjs",
     "update-keygen": "node scripts/generate_update_key.mjs",
     "update-sign": "node scripts/sign_update_manifest.mjs",
     "test:ui:visual": "node tests/ui-v6.mjs",
