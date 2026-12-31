@@ -1,4 +1,4 @@
-import { ArrowLeft, Bell, BellRing, Check, Phone, Volume2 } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, Check, Phone, Volume2, UserPlus, Download } from 'lucide-react';
 import { t, useLocale, type MessageKey, e2eeDisplayText } from '../../localization';
 import { formatMessageTime, type InboxNotification } from '../../features/chat/types';
 import type { UiSoundCategory, UiSoundPreferences } from '../../features/sounds/uiSounds';
@@ -13,6 +13,7 @@ export type NotificationsViewProps = {
   onVolume: (value: number) => void;
   onCategory: (category: UiSoundCategory, value: boolean) => void;
   onMarkRead: () => void;
+  onOpen?: (item:InboxNotification) => void;
   onClose: () => void;
 };
 
@@ -22,7 +23,7 @@ function NotificationSwitch({ checked, label, disabled = false, onChange }: { ch
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled} className={`notif-switch${checked ? ' is-on' : ''}`} onClick={() => onChange(!checked)}><span /></button>;
 }
 
-export function NotificationsView({ notifications, notifyMessages, notifyCalls, notifySounds, soundPreferences, onUpdateNotification, onVolume, onCategory, onMarkRead, onClose }: NotificationsViewProps) {
+export function NotificationsView({ notifications, notifyMessages, notifyCalls, notifySounds, soundPreferences, onUpdateNotification, onVolume, onCategory, onMarkRead, onOpen, onClose }: NotificationsViewProps) {
   useLocale();
   const hasUnread = notifications.some((item) => !item.read);
   const soundLabel = (category: UiSoundCategory) => t(`sound.${category}` as MessageKey);
@@ -48,12 +49,12 @@ export function NotificationsView({ notifications, notifyMessages, notifyCalls, 
         </header>
         {notifications.length === 0
           ? <div className="notif-empty"><span><BellRing size={24} /></span><strong>{t('notifications.quiet')}</strong><p>{t('notifications.quietHint')}</p></div>
-          : <div className="notif-feed">{notifications.map((item) => <article key={item.id} className={`notif-item${item.read ? '' : ' notif-item--unread'}`}>
-            <span className="notif-item-icon"><Bell size={16} /></span>
+          : <div className="notif-feed">{notifications.map((item) => <button type="button" onClick={()=>onOpen?.(item)} key={item.id} className={`notif-item${item.read ? '' : ' notif-item--unread'}`}>
+            <span className="notif-item-icon">{item.kind==='friend'?<UserPlus size={16}/>:item.kind==='call'?<Phone size={16}/>:item.kind==='update'?<Download size={16}/>:<Bell size={16}/>}</span>
             <div className="notif-item-body"><strong>{item.senderName}</strong><p>{e2eeDisplayText(item.preview)}</p></div>
             <time>{formatMessageTime(item.createdAt)}</time>
             {!item.read && <i className="notif-unread-dot" aria-hidden="true" />}
-          </article>)}</div>}
+          </button>)}</div>}
       </section>
 
       <div className="notif-side">

@@ -25,6 +25,7 @@ jobs:
             try { Invoke-WebRequest -UseBasicParsing http://127.0.0.1:1420/ | Out-Null; break } catch { Start-Sleep -Seconds 1 }
           }
       - run: npm run test:ui
+      - run: npm run test:ui:050
       - name: Stop Vite dev server
         if: always()
         shell: pwsh
@@ -52,7 +53,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - run: npm run build
       - run: cargo test --lib --locked
+        working-directory: src-tauri
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+      - run: cargo build --locked
         working-directory: src-tauri
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"

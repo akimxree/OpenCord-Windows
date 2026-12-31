@@ -29,6 +29,8 @@ export interface CallPanelProps {
   remoteScreenActive: boolean;
   remoteScreenAudioActive: boolean;
   remoteScreenVolume: number;
+  remoteVolume: number;
+  onRemoteVolumeChange: (volume:number) => void;
   remoteScreenAudioRef: RefObject<HTMLAudioElement | null>;
   chatOpen: boolean;
   unreadChatCount: number;
@@ -85,7 +87,7 @@ export function CallPanel({
   contactName, avatarUrl, isAndroidRuntime = false, status, error, muted, cameraEnabled,
   remoteHasVideo, cameraWarning, screenSharing, screenAudioEnabled, screenAudioVolume,
   screenAudioAvailable, screenAudioWarning, screenQualityLabel, pingMs, remoteScreenActive, remoteScreenAudioActive,
-  remoteScreenVolume, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
+  remoteScreenVolume, remoteVolume, onRemoteVolumeChange, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
   chatOpen, unreadChatCount, remotePhase, remoteGranted,
   remoteIncoming, remoteSelection, remoteFileBusy, onAccept, onReject, onToggleMute,
   onToggleCamera, onToggleScreenShare, onToggleChat, onEndCall, onScreenAudioEnabledChange,
@@ -226,6 +228,7 @@ export function CallPanel({
       </div> : <div className="video-call-dock-wrap">
         {showOptions && status === 'connected' && <div className="call-options-popover" role="dialog" aria-label={t('call.mediaOptions')}>
           <div className="call-options-heading"><span><Settings2 size={15} />{t('call.mediaOptions')}</span><button type="button" className="call-options-close" aria-label={t('common.close')} onClick={() => setShowOptions(false)}>×</button></div>
+          <label className="call-option-range"><span><Volume2 size={12}/> {t('call.peerVolume')}</span><input type="range" min="0" max="1" step="0.01" aria-label={t('call.peerVolume')} value={remoteVolume} onChange={(event) => onRemoteVolumeChange(Number(event.target.value))}/><output>{Math.round(remoteVolume * 100)}%</output></label>
           <label className="call-option-toggle"><input type="checkbox" checked={screenAudioEnabled} disabled={screenSharing || status !== 'connected'} onChange={(event) => onScreenAudioEnabledChange(event.target.checked)} /><span>{t('call.shareSystemAudio')}</span></label>
           {screenSharing && screenAudioAvailable && <label className="call-option-range"><span>{t('call.yourAudioVolume')}</span><input type="range" min="0" max="1" step="0.01" value={screenAudioVolume} onChange={(event) => onScreenAudioVolumeChange(Number(event.target.value))} /></label>}
           {remoteScreenAudioActive && <label className="call-option-range"><span><Volume2 size={12} /> {t('call.remoteScreenAudio')}</span><input type="range" min="0" max="1" step="0.01" value={remoteScreenVolume} aria-label={t('call.remoteScreenAudio')} onChange={(event) => onRemoteScreenVolumeChange(Number(event.target.value))} /><output>{Math.round(remoteScreenVolume * 100)}%</output></label>}

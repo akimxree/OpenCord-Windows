@@ -1,12 +1,14 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowLeft, Ban, Check, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { ArrowLeft, Ban, Check, LoaderCircle, MessageCircle, Search, UserCheck, UserMinus, UserPlus, Users, X, QrCode, ScanLine } from 'lucide-react';
 import { Avatar, StatusIndicator } from '../ui';
 import { DevBadge } from '../ui/DevBadge';
 import { t, useLocale } from '../../localization';
+import { FriendQr } from '../../features/friend-qr/FriendQr';
 import type { FriendUser, FriendsOverview } from '../modals/AppModals';
 
 export type FriendsViewProps = {
   overview: FriendsOverview | null;
+  ownUsername?: string;
   query: string;
   results: FriendUser[];
   error: string;
@@ -45,9 +47,10 @@ function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl
   </div>;
 }
 
-export function FriendsView({ overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
+export function FriendsView({ ownUsername = '', overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
   useLocale();
   const [tab, setTab] = useState<FriendsTab>('all');
+  const [qrMode,setQrMode] = useState<'show'|'scan'|null>(null);
   const data = overview ?? EMPTY_OVERVIEW;
   const online = data.friends.filter((user) => user.status === 'online' || user.status === 'playing');
   const requestCount = data.incoming.length + data.outgoing.length;
@@ -111,6 +114,8 @@ export function FriendsView({ overview, query, results, error, loading, onQuery,
       <button type="submit" className="oc-btn oc-btn--primary" disabled={loading || !query.trim()}>{t('friends.find')}</button>
     </form>
 
+    <div className="friends-qr-actions"><button type="button" className="oc-btn" disabled={!ownUsername} onClick={()=>setQrMode('show')}><QrCode size={16}/>{t('qr.myQr')}</button><button type="button" className="oc-btn" onClick={()=>setQrMode('scan')}><ScanLine size={16}/>{t('qr.scan')}</button></div>
+    {qrMode&&<FriendQr mode={qrMode} username={ownUsername} onClose={()=>setQrMode(null)} onUsername={onQuery}/>}
     {error && <p className="friends-alert" role="alert">{error}</p>}
 
     {results.length > 0 && <section className="friends-group friends-results">

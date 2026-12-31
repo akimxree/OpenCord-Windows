@@ -562,3 +562,6 @@ button.footer-user:hover { background: rgba(255, 255, 255, .04); }
 .account-identity > div:nth-child(2) > strong { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 48px); }
 .account-identity .oc-dev-badge,
 .footer-user .oc-dev-badge { width: fit-content; margin-left: 0; justify-self: start; align-self: center; flex: 0 0 auto; white-space: nowrap; }
+
+button.notif-item{width:100%;text-align:left;color:inherit;cursor:pointer;}
+button.notif-item:hover{background:rgba(255,255,255,.05);}

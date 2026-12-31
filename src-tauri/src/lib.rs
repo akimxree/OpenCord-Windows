@@ -274,6 +274,15 @@ fn forget_session_token() {
     }
 }
 
+async fn auth_rate_limit(response: reqwest::Response) -> String {
+    let header = response.headers().get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok()).and_then(|value| value.parse::<u64>().ok());
+    let body = response.json::<serde_json::Value>().await.ok();
+    let seconds = body.as_ref().and_then(|value| value.get("retryAfterSeconds")).and_then(serde_json::Value::as_u64)
+        .or(header).unwrap_or(60).clamp(1, 86_400);
+    format!("OPENCORD_RATE_LIMIT:{seconds}")
+}
+
 #[tauri::command]
 async fn auth_login(app: tauri::AppHandle, username: String, password: String) -> Result<UserDto, String> {
     let api_base = api_base()?;
@@ -291,11 +300,11 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
         .await
         .map_err(|_| "Не удалось подключиться к серверу OpenCord.".to_string())?;
 
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS { return Err(auth_rate_limit(response).await); }
     if !response.status().is_success() {
         return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             "Неверный логин или пароль.".to_string()
-        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            "Слишком много попыток входа. Попробуйте через минуту.".to_string()
+
         } else {
             format!("Сервер вернул ошибку: HTTP {}", response.status())
         });
@@ -351,11 +360,11 @@ async fn auth_register(app: tauri::AppHandle, username: String, password: String
         Some(value) => value,
         None => return Err(format!("Не удалось подключиться к серверу OpenCord ({url}): {}.", last_error.map(|error| error.to_string()).unwrap_or_else(|| "нет ответа".to_string()))),
     };
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS { return Err(auth_rate_limit(response).await); }
     if !response.status().is_success() {
         return Err(if response.status() == reqwest::StatusCode::BAD_REQUEST {
             "Не удалось зарегистрироваться: имя пользователя занято или данные не соответствуют требованиям.".to_string()
-        } else if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            "Слишком много попыток регистрации. Попробуйте позже.".to_string()
+
         } else {
             format!("Сервер вернул ошибку: HTTP {}", response.status())
         });
@@ -711,6 +720,12 @@ struct ConversationSummaryDto {
     last_message: Option<MessageDto>,
     #[serde(default, alias = "updated_at")]
     updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned: Option<bool>,
+    #[serde(default)]
+    cleared_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_message_ids: Option<Vec<String>>,
 }
 
 #[tauri::command]
@@ -3382,6 +3397,70 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
 /// message. Only the preview message of each conversation is decrypted here
 /// (with that conversation's own E2EE session), so the sidebar never shows
 /// raw envelopes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConversationPreferencesDto {
+    pinned: bool,
+    cleared_at: Option<String>,
+    pinned_message_ids: Vec<String>,
+}
+
+fn valid_resource_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+async fn conversation_preferences_request(method: reqwest::Method, path: String, body: Option<serde_json::Value>) -> Result<ConversationPreferencesDto, String> {
+    let base = api_base()?;
+    let token = read_session_token()?;
+    let mut request = http_client().request(method, format!("{base}{path}")).bearer_auth(token);
+    if let Some(value) = body { request = request.json(&value); }
+    let response = request.send().await.map_err(|_| "Не удалось подключиться к серверу сообщений.".to_string())?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())
+}
+
+#[tauri::command]
+async fn conversation_preferences(conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
+    conversation_preferences_request(reqwest::Method::GET, format!("/messages/conversations/{conversation_id}/preferences"), None).await
+}
+
+#[tauri::command]
+async fn conversation_pin(conversation_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
+    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
+    conversation_preferences_request(reqwest::Method::PATCH, format!("/messages/conversations/{conversation_id}/preferences"), Some(serde_json::json!({"pinned": pinned}))).await
+}
+
+#[tauri::command]
+async fn message_pin(message_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
+    if !valid_resource_id(&message_id) { return Err("Invalid message id.".into()); }
+    conversation_preferences_request(reqwest::Method::PUT, format!("/messages/{message_id}/pin"), Some(serde_json::json!({"pinned": pinned}))).await
+}
+
+#[tauri::command]
+async fn conversation_clear(app: tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
+    let prefs = conversation_preferences_request(reqwest::Method::POST, format!("/messages/conversations/{conversation_id}/clear"), None).await?;
+    if let Some(cutoff) = prefs.cleared_at.as_deref() {
+        if let Some(mut history) = history_cache_get(&app).await? {
+            if history.conversation_id == conversation_id {
+                history.messages.retain(|message| message.created_at.as_str() > cutoff);
+                storage::save_json(&app, "history-cache.json", &history).await?;
+                history_cache_set(Some(history));
+            }
+        }
+        // The decrypted vault has no creation time; preserve only other
+        // conversations, never resurrect any cleared content from this one.
+        let _ = load_decrypted_plaintext(&app).await?;
+        if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
+            if let Some(records) = cache.as_mut() { records.retain(|record| record.conversation_id != conversation_id); }
+            DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst);
+        }
+        flush_decrypted_plaintext(&app).await?;
+    }
+    Ok(prefs)
+}
+
 #[tauri::command]
 async fn conversations_list(app: tauri::AppHandle) -> Result<Vec<ConversationSummaryDto>, String> {
     let api_base = api_base()?;
@@ -3924,11 +4003,31 @@ async fn attachments_upload_clipboard(
 }
 
 #[tauri::command]
+async fn attachments_upload_recorded(app: tauri::AppHandle, conversation_id: String, mime_type: String, data_base64: String) -> Result<AttachmentUploadResult, String> {
+    use base64::Engine;
+    const LIMIT: usize = 19 * 1024 * 1024;
+    let prefix = match mime_type.as_str() {
+        "audio/webm" => "voice",
+        "video/webm" => "video-message",
+        _ => return Err("Unsupported recording format.".to_string()),
+    };
+    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
+    if data_base64.len() > LIMIT.div_ceil(3) * 4 { return Err("Recording exceeds the 19 MiB limit.".into()); }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64.as_bytes()).map_err(|_| "Invalid recording.".to_string())?;
+    if bytes.len() < 4 || bytes.len() > LIMIT || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]) { return Err("Invalid WebM recording.".into()); }
+    let filename = format!("{prefix}-{}.webm", uuid::Uuid::new_v4());
+    let (encrypted,key) = encrypt_attachment_bytes(&bytes)?;
+    let uploaded = upload_attachment_data(app.clone(),conversation_id.clone(),"encrypted-file".into(),"application/octet-stream".into(),encrypted,true).await?;
+    let attachment_id = uploaded.attachment.id.clone();
+    finalize_encrypted_attachment(&app,&conversation_id,&filename,&mime_type,&attachment_id,&key,uploaded).await
+}
+
+#[tauri::command]
 async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String) -> Result<String, String> {
     let api_base = api_base()?;
     use base64::Engine;
     const PREVIEW_LIMIT: u64 = 20 * 1024 * 1024;
-    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/")) {
+    if !(mime_type.starts_with("image/") || mime_type.starts_with("video/") || mime_type.starts_with("audio/")) {
         return Err("Предпросмотр доступен только для изображений и видео.".to_string());
     }
     let token = read_session_token()?;
@@ -4274,11 +4373,59 @@ pub fn run() {
                     let _ = window.set_icon(icon);
                 }
             }
+            #[cfg(windows)]
+            {
+                use tauri::menu::{Menu, MenuItem};
+                use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+                let open = MenuItem::with_id(app, "open", "Open OpenCord / Открыть", true, None::<&str>)?;
+                let quit = MenuItem::with_id(app, "quit", "Exit / Выход", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&open, &quit])?;
+                let tray = TrayIconBuilder::with_id("opencord")
+                    .icon(app.default_window_icon().cloned().expect("bundled application icon"))
+                    .tooltip("OpenCord")
+                    .menu(&menu)
+                    .show_menu_on_left_click(false)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "open" => { if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.unminimize(); let _ = window.set_focus(); } }
+                        "quit" => {
+                            let app = app.clone();
+                            tauri::async_runtime::spawn(async move {
+                                if flush_e2ee_sessions(&app).await.is_ok() { app.exit(0); }
+                                else if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
+                            });
+                        }
+                        _ => {}
+                    })
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                            if let Some(window) = tray.app_handle().get_webview_window("main") { let _ = window.show(); let _ = window.unminimize(); let _ = window.set_focus(); }
+                        }
+                    })
+                    .build(app)?;
+                app.manage(tray);
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    // Synchronously revoke native input before hiding; the UI
+                    // also clears its controller state and notifies the peer.
+                    let state = window.state::<RemoteInputManager>();
+                    let revoked = state.sessions.lock().map(|mut sessions| {
+                        for session in sessions.values_mut() { session.on_call_or_screen_ended(); }
+                        sessions.clear();
+                    }).is_ok();
+                    if !revoked { let _ = window.emit("window-hide-blocked", ()); }
+                    else { let _ = window.emit("window-remote-revoked", ()); let _ = window.hide(); }
+                }
+            }
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, message_pin, conversation_clear, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

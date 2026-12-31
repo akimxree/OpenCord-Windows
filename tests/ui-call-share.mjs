@@ -175,7 +175,7 @@ try {
   }
   await a.waitForTimeout(400);
 
-  await a.locator('.stage-actions button').first().click();
+  await a.getByRole('button', {name:'Начать звонок',exact:true}).click();
   await b.locator('.call-control--incoming-accept').waitFor({ timeout: 15000 }).catch(async (error) => {
     console.error('call diagnostics', JSON.stringify({ relayed, aCalls: await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('call'))), bCalls: await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('call'))), bEvents: await b.evaluate(() => window.__eventNames()), errors, bText: (await b.locator('body').innerText()).slice(0, 800) }));
     throw error;
@@ -205,6 +205,11 @@ try {
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
   check('WebRTC call connects on both peers', true);
+  await a.evaluate(()=>window.__emit('call-event',{event:'call.signal',callId:'other-call',conversationId:'other-chat',fromUserId:'third-user',signalType:'invite',payload:{media:'audio'}}));
+  await a.locator('.busy-call-popup').waitFor();
+  check('a second call surfaces a busy notice without interrupting the active call', await a.locator('.video-call-panel--connected').isVisible());
+  check('busy rejection uses the second call context', await a.evaluate(()=>window.__mockCalls.some(call=>call.cmd==='call_signal'&&call.args.callId==='other-call'&&call.args.conversationId==='other-chat'&&call.args.targetUserId==='third-user'&&call.args.signalType==='reject')));
+  await a.locator('.busy-call-popup button').click();
   check('remote-control request is hidden before a screen share exists',
     (await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).count()) === 0
     && (await b.locator('.call-remote-strip').count()) === 0);
@@ -282,11 +287,13 @@ try {
     const stage = document.querySelector('.call-stage');
     const video = document.querySelector('.video-call-remote-video');
     const dock = document.querySelector('.video-call-dock');
-    if (!panel || !stage || !video || !dock) return null;
+    const titlebar = document.querySelector('.oc-titlebar');
+    if (!panel || !stage || !video || !dock || !titlebar) return null;
     const p = panel.getBoundingClientRect(); const s = stage.getBoundingClientRect(); const d = dock.getBoundingClientRect();
-    return { width: p.width, height: p.height, stage: [s.x, s.y, s.width, s.height], dockVisible: d.width > 0 && d.bottom <= innerHeight && d.top >= 0, videoWidth: video.videoWidth, viewport: [innerWidth, innerHeight] };
+    const controls = [...titlebar.querySelectorAll('button')]; const top = titlebar.getBoundingClientRect();
+    return { top: p.top, titlebarHeight: top.height, controlsReachable: controls.length === 3 && controls.every(button => { const r = button.getBoundingClientRect(); return document.elementFromPoint(r.x + r.width/2, r.y + r.height/2)?.closest('button') === button; }), width: p.width, height: p.height, stage: [s.x, s.y, s.width, s.height], dockVisible: d.width > 0 && d.bottom <= innerHeight && d.top >= 0, videoWidth: video.videoWidth, viewport: [innerWidth, innerHeight] };
   });
-  check('expanded share fills the viewport', expanded && Math.abs(expanded.width - expanded.viewport[0]) < 2 && Math.abs(expanded.height - expanded.viewport[1]) < 2, JSON.stringify(expanded));
+  check('expanded share reserves native window controls', expanded && Math.abs(expanded.width - expanded.viewport[0]) < 2 && Math.abs(expanded.height + expanded.titlebarHeight - expanded.viewport[1]) < 2 && Math.abs(expanded.top - expanded.titlebarHeight) < 2 && expanded.controlsReachable, JSON.stringify(expanded));
   check('expanded share keeps the call dock reachable', expanded?.dockVisible && expanded.videoWidth > 0, JSON.stringify(expanded));
   await b.keyboard.press('Escape');
   await b.waitForFunction(() => !document.body.classList.contains('oc-call-expanded'));

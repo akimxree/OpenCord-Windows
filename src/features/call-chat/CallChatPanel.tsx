@@ -90,6 +90,7 @@ export function CallChatPanel({
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
                   const isVideo = attachment.mimeType.startsWith('video/');
+                  const isAudio = attachment.mimeType.startsWith('audio/');
                   const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
                   const preview = attachmentPreviews[attachment.id];
                   return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
@@ -97,7 +98,7 @@ export function CallChatPanel({
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
                         ? <video className="attachment-video-preview" src={preview} controls preload="metadata" />
-                        : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                        : preview && isAudio ? <audio className="attachment-audio-preview" src={preview} controls preload="metadata"/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;

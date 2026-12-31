@@ -128,6 +128,7 @@ async function loadIceServers(): Promise<RTCIceServer[]> {
 
 export function useVoiceCall({ peerId, conversationId }: Options) {
   const [call, setCall] = useState<CallState>(IDLE_CALL);
+  const [busyInvite, setBusyInvite] = useState<{ peerId: string; conversationId: string; callId:string } | null>(null);
   const [muted, setMuted] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [cameraEnabled, setCameraEnabled] = useState(false);
@@ -146,6 +147,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const [audioOutputId, setAudioOutputId] = useState(initialSettings.audioOutputId);
   const [videoInputId, setVideoInputId] = useState(initialSettings.videoInputId);
   const [remoteVolume, setRemoteVolume] = useState(initialSettings.remoteVolume);
+  const peerVolumeRef = useRef<Record<string, number>>({});
+  const volumePeer = call.peerId || peerId;
+  useEffect(() => { if (!volumePeer) return; try { const raw = localStorage.getItem('opencord.call.peerVolumes.v1'); const all = JSON.parse(raw || '{}') as Record<string,number>; peerVolumeRef.current = all && typeof all === 'object' && !Array.isArray(all) ? all : {}; } catch { peerVolumeRef.current = {}; } const saved = peerVolumeRef.current[volumePeer]; setRemoteVolume(typeof saved === 'number' && Number.isFinite(saved) ? Math.min(1,Math.max(0,saved)) : initialSettings.remoteVolume); }, [volumePeer, initialSettings.remoteVolume]);
   const [remoteScreenVolume, setRemoteScreenVolume] = useState(initialSettings.remoteScreenVolume);
   const [remoteScreenAudioActive, setRemoteScreenAudioActive] = useState(false);
   const [audioProcessing, setAudioProcessing] = useState<AudioProcessing>(initialSettings.audioProcessing);
@@ -565,8 +569,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const changeRemoteVolume = useCallback((value: number) => {
     const volume = Math.max(0, Math.min(1, value));
     setRemoteVolume(volume);
+    if (volumePeer) { peerVolumeRef.current = {...peerVolumeRef.current,[volumePeer]:volume}; try { localStorage.setItem('opencord.call.peerVolumes.v1', JSON.stringify(peerVolumeRef.current)); } catch {} }
     if (remoteAudioRef.current) remoteAudioRef.current.volume = volume;
-  }, []);
+  }, [volumePeer]);
 
   const changeRemoteScreenVolume = useCallback((value: number) => {
     const volume = Math.max(0, Math.min(1, value));
@@ -1027,16 +1032,17 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   useEffect(() => {
     mountedRef.current = true;
+    let stopped = false;
     let unlisten: (() => void) | undefined;
     void listen<CallSignalEvent>('call-event', ({ payload }) => {
-      if (payload.event !== 'call.signal') return;
+      if (stopped || payload.event !== 'call.signal') return;
       const current = callRef.current;
       if (payload.signalType === 'invite') {
         // An invitation is only relevant for the chat that is open right now.
-        if (payload.conversationId !== currentConversationIdRef.current) return;
-        if (currentPeerIdRef.current && payload.fromUserId !== currentPeerIdRef.current) return;
-        if (current.status !== 'idle') {
-          void sendSignal(payload.fromUserId, payload.callId, 'reject', { reason: 'busy' });
+        if (current.status !== 'idle' || callRef.current.callId) {
+          if (current.callId === payload.callId && current.peerId === payload.fromUserId) return; // duplicate invitation
+          setBusyInvite({ peerId:payload.fromUserId,conversationId:payload.conversationId,callId:payload.callId });
+          void invoke('call_signal', { callId:payload.callId, conversationId:payload.conversationId, targetUserId:payload.fromUserId, signalType:'reject', payload:{reason:'busy'} }).catch(() => undefined);
           return;
         }
         const invitePayload = payload.payload as { media?: CallMedia };
@@ -1045,7 +1051,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         reconnectAttemptsRef.current = 0;
         callConversationIdRef.current = payload.conversationId;
         callPeerIdRef.current = payload.fromUserId;
-        setCall({ callId: payload.callId, status: 'incoming', error: '', media, conversationId: payload.conversationId, peerId: payload.fromUserId });
+        const incoming: CallState = { callId: payload.callId, status: 'incoming', error: '', media, conversationId: payload.conversationId, peerId: payload.fromUserId }; callRef.current = incoming; setCall(incoming);
         return;
       }
       // A signal for the active call is accepted even if the user has opened
@@ -1071,7 +1077,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           const pc = peerConnectionRef.current;
           switch (payload.signalType) {
             case 'accept': {
-              if (current.status !== 'outgoing') return;
+              if (callRef.current.status !== 'outgoing') return;
+              callRef.current = {...callRef.current,status:'connecting'}; setStatus('connecting');
               if (callSoundsEnabledRef.current) playCallTone('accepted', callSoundsVolumeRef.current);
               const connection = await createPeerConnection(payload.callId);
               const offer = await connection.createOffer();
@@ -1126,10 +1133,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           setStatus('error', error instanceof Error ? error.message : String(error));
         }
       })();
-    }).then((stop) => { unlisten = stop; }).catch((error) => {
-      setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
+    }).then((stop) => { if (stopped) stop(); else unlisten = stop; }).catch((error) => {
+      if (!stopped) setStatus('error', `Не удалось подписаться на события звонков: ${String(error)}`);
     });
     return () => {
+      stopped = true;
       unlisten?.();
       const current = callRef.current;
       if (current.status !== 'idle') {
@@ -1339,7 +1347,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   }, [call.status]);
 
   return {
-    call, muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
+    call, busyInvite, dismissBusyInvite: () => setBusyInvite(null), muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,

@@ -779,7 +779,7 @@ select:focus-visible {
   z-index: 60 !important;
   pointer-events: none;
 }
-.oc-titlebar-drag { inset: 0 80px 0 0 !important; }
+.oc-titlebar-drag { inset: 0 120px 0 0 !important; }
 .oc-window-controls { height: 30px !important; }
 .oc-window-controls button { width: 36px !important; height: 26px !important; border-radius: 7px !important; }
 

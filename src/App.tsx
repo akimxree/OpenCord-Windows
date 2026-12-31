@@ -7,9 +7,10 @@ import {
   Image as ImageIcon, Info, MessageCircle,
   Paperclip, PanelLeft, Phone, Search, Send, Settings2, ShieldCheck, Smile, Download, File, FileImage, Film, LoaderCircle,
   X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
-  Users, Smartphone, Radio,
+  Users, Smartphone, Radio, Square, Copy, Pin, PinOff, Mic, Video,
 } from 'lucide-react';
 import { Avatar, Modal, StatusIndicator } from './components/ui';
+import { MediaMessageRecorder, type RecordedKind } from './features/media-message/MediaMessageRecorder';
 import { P2PView } from './features/p2p/P2PView';
 import { DevBadge } from './components/ui/DevBadge';
 import './App.css';
@@ -59,6 +60,7 @@ function conversationPreviewText(message: ApiMessage | null | undefined): string
 }
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
 type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
+type ConversationPreferences = { pinned: boolean; clearedAt: string | null; pinnedMessageIds: string[] };
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
 /** Android gets its own Telegram-style shell; ?platform=android forces it for review. */
@@ -121,13 +123,24 @@ function mergeOutboxMessages(current: Message[], entries: OutboxEntry[]): Messag
 function WindowChrome() {
   useLocale();
   const appWindow = getCurrentWindow();
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    const syncMaximized = () => { void appWindow.isMaximized().then(value => { if (!disposed) setMaximized(value); }).catch(() => undefined); };
+    syncMaximized();
+    void appWindow.onResized(syncMaximized).then(stop => { if (disposed) stop(); else unsubscribe = stop; }).catch(() => undefined);
+    return () => { disposed = true; unsubscribe?.(); };
+  }, [appWindow.label]);
+  const toggleMaximized = () => { void appWindow.toggleMaximize().then(() => appWindow.isMaximized()).then(setMaximized).catch(() => undefined); };
   return <header className="oc-titlebar" aria-label={t('window.panel')}>
     <div className="oc-titlebar-drag" onMouseDown={(event) => {
-      if (event.button === 0) void appWindow.startDragging();
-    }} />
+      if (event.button === 0 && event.detail === 1) void appWindow.startDragging().catch(() => undefined);
+    }} onDoubleClick={toggleMaximized} />
     <div className="oc-window-controls">
-      <button type="button" aria-label={t('common.minimize')} title={t('common.minimize')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.minimize(); }}><Minus size={14}/></button>
-      <button type="button" className="oc-window-close" aria-label={t('common.close')} title={t('common.close')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.close(); }}><X size={15}/></button>
+      <button type="button" aria-label={t('common.minimize')} title={t('common.minimize')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.minimize().catch(() => undefined); }}><Minus size={14}/></button>
+      <button type="button" aria-label={t(maximized ? 'window.restore' : 'window.maximize')} title={t(maximized ? 'window.restore' : 'window.maximize')} onMouseDown={(event) => event.stopPropagation()} onClick={toggleMaximized}>{maximized ? <Copy size={13}/> : <Square size={13}/>}</button>
+      <button type="button" className="oc-window-close" aria-label={t('common.close')} title={t('window.closeToTray')} onMouseDown={(event) => event.stopPropagation()} onClick={() => { void appWindow.close().catch(() => undefined); }}><X size={15}/></button>
     </div>
   </header>;
 }
@@ -138,6 +151,9 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authRetryAt, setAuthRetryAt] = useState(0);
+  const [authRetrySeconds, setAuthRetrySeconds] = useState(0);
+  useEffect(() => { const update = () => setAuthRetrySeconds(Math.max(0, Math.ceil((authRetryAt - Date.now()) / 1000))); update(); if (authRetryAt <= Date.now()) return; const timer = window.setInterval(update, 500); return () => window.clearInterval(timer); }, [authRetryAt]);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [recoveryCode, setRecoveryCode] = useState('');
@@ -148,6 +164,16 @@ export default function App() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   // Inbox list: every direct conversation of the account (null until loaded).
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
+  const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({});
+  const conversationOpenSeq = useRef(0);
+  const chatDraftsRef=useRef<Record<string,string>>({});
+  const preferencesRef = useRef(conversationPreferences); preferencesRef.current = conversationPreferences;
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
+  const [recordingKind,setRecordingKind] = useState<RecordedKind|null>(null);
+  useEffect(()=>setRecordingKind(null),[conversationId]);
+  const rememberPreferences = (id: string, value: ConversationPreferences | null) => { if (!value || !Array.isArray(value.pinnedMessageIds)) return; const previous=preferencesRef.current[id]; if(previous?.clearedAt&&(!value.clearedAt||Date.parse(value.clearedAt)<Date.parse(previous.clearedAt))) return; preferencesRef.current = {...preferencesRef.current, [id]: value}; setConversationPreferences(current => ({...current,[id]: value})); if(value.clearedAt&&value.clearedAt!==previous?.clearedAt&&conversationIdRef.current===id) { const cutoff=Date.parse(value.clearedAt); setMessages(items=>items.filter(item=>item.pending||Date.parse(item.createdAt)>cutoff)); setReplyTarget(null); setHasMoreHistory(false); } };
+  const visibleAfterClear = (id: string, createdAt: string) => { const cutoff = preferencesRef.current[id]?.clearedAt; return !cutoff || Date.parse(createdAt) > Date.parse(cutoff); };
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [needsFriend, setNeedsFriend] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -209,9 +235,16 @@ export default function App() {
   }, [detailsModal]);
   const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId });
   const [notice, setNotice] = useState('');
+  useEffect(()=>{ const busy=voiceCall.busyInvite; if(busy) addActivity({id:'call-'+busy.callId,kind:'call',conversationId:busy.conversationId,senderName:t('notifications.calls'),preview:t('call.busyIncoming'),createdAt:new Date().toISOString(),read:false}); },[voiceCall.busyInvite]);
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
+  const addActivity = (item: InboxNotification) => setNotifications(current => current.some(existing => existing.id === item.id) ? current : [item, ...current].slice(0,50));
+  useEffect(()=>{setNotifications([]);},[authUser?.id]);
   const [audioVideoSettingsOpen, setAudioVideoSettingsOpen] = useState(false);
   const [safetyOpen, setSafetyOpen] = useState(false);
+  const [safetyResetConfirm, setSafetyResetConfirm] = useState(false);
+  const [safetyResetBusy, setSafetyResetBusy] = useState(false);
+  const [safetyResetDone, setSafetyResetDone] = useState(false);
+  useEffect(() => { let stopped = false; let unsubscribe: (() => void) | undefined; void listen('window-hide-blocked', () => setNotice(t('window.remoteActive'))).then(fn => { if(stopped) fn(); else unsubscribe = fn; }).catch(() => undefined); return () => { stopped = true; unsubscribe?.(); }; }, []);
   const [safetyCode, setSafetyCode] = useState('');
   const [safetyError, setSafetyError] = useState('');
   const [safetyLoading, setSafetyLoading] = useState(false);
@@ -239,13 +272,13 @@ export default function App() {
     if (!authUser?.id) return;
     let active = true;
     void invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')
-      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); } })
+      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,createdAt:new Date().toISOString(),read:false}); } })
       .catch(() => {});
     return () => { active = false; };
   }, [authUser?.id]);
   const checkUpdates = async () => {
     setUpdatesOpen(true); setUpdateCheck(null); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdateLoading(true);
-    try { setUpdateCheck(await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')); }
+    try { const result = await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates'); setUpdateCheck(result); if(result.available) addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,createdAt:new Date().toISOString(),read:false}); }
     catch (error) { setUpdateError(localizeError(String(error))); }
     finally { setUpdateLoading(false); }
   };
@@ -261,7 +294,7 @@ export default function App() {
       // they must be on disk before the installer can terminate this process.
       await invoke('local_cache_flush');
       await invoke('launch_update_installer', { path: updateDownloadPath });
-      window.alert(t('updates.installerStarted'));
+      setNotice(t('updates.installerStarted'));
       await invoke('quit_for_update');
     }
     catch (error) { setUpdateDownloadError(localizeError(String(error))); }
@@ -274,9 +307,11 @@ export default function App() {
     finally { setSafetyLoading(false); }
   };
   const resetE2eeSession = async () => {
-    if (!window.confirm(t('safety.resetConfirm'))) return;
-    try { await invoke('e2ee_reset_session', { conversationId }); window.alert(t('safety.resetDone')); }
-    catch (error) { setSafetyError(localizeError(String(error))); }
+    if (!conversationId || safetyResetBusy) return;
+    setSafetyResetBusy(true);
+    try { await invoke('e2ee_reset_session', { conversationId }); setSafetyResetDone(true); }
+    catch (error) { setSafetyError(localizeError(String(error))); setSafetyOpen(true); }
+    finally { setSafetyResetBusy(false); setSafetyResetConfirm(false); }
   };
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [profileDraft, setProfileDraft] = useState('');
@@ -443,6 +478,9 @@ export default function App() {
   const remoteInputEpochRef = useRef(0);
   const remotePhaseRef = useRef<RemotePhase>('idle');
   remotePhaseRef.current = remotePhase;
+  const activeCallRef = useRef(voiceCall.call); activeCallRef.current = voiceCall.call;
+  const localShareRef = useRef(voiceCall.screenSharing); localShareRef.current = voiceCall.screenSharing;
+  const remoteIncomingRef = useRef(remoteIncoming); remoteIncomingRef.current = remoteIncoming;
   const remoteStopRef = useRef<() => Promise<void>>(async () => {});
   const remoteNoticeAtRef = useRef(0);
   const sendRemoteSignalRef = useRef<((signalType: string, payload: Record<string, unknown>) => Promise<boolean>) | null>(null);
@@ -521,8 +559,8 @@ export default function App() {
     let unlisten: (() => void) | undefined;
     void listen<CallSignalEventPayload>('call-event', ({ payload }) => {
       if (!active || payload.event !== 'call.signal') return;
-      if (!conversationId || payload.conversationId !== conversationId) return;
-      if (peerRef.current && payload.fromUserId !== peerRef.current.id) return;
+      const matchesCall = () => { const call = activeCallRef.current; return Boolean(call.callId && call.callId === payload.callId && call.conversationId === payload.conversationId && call.peerId === payload.fromUserId && (call.status === 'connected' || call.status === 'connecting')); };
+      if (!matchesCall()) return;
       if (payload.signalType === 'screen_state') {
         // The owner reports share start/stop as a soft signal: the controller
         // auto-stops when the shared screen disappears (call ends are handled
@@ -546,28 +584,33 @@ export default function App() {
           const signature = typeof envelope.signature === 'string' ? envelope.signature : '';
           if (!body || !signature) return;
           const canonical = `opencord-remote-v1|${payload.callId}|${payload.conversationId}|${payload.fromUserId}|${payload.signalType}|${body}`;
-          const valid = await invoke<boolean>('remote_verify_peer_signal', { conversationId, payload: canonical, signature }).catch(() => false);
+          const valid = await invoke<boolean>('remote_verify_peer_signal', { conversationId: payload.conversationId, payload: canonical, signature }).catch(() => false);
           if (!valid) { notifyRemoteThrottled('call.err.remoteSignature'); return; }
+          if (!active || !matchesCall()) return;
           let data: Record<string, unknown>;
           try { data = JSON.parse(body) as Record<string, unknown>; } catch { return; }
         if (payload.signalType === 'remote_request') {
-          if (callStatusRef.current !== 'connected') return;
+          if (activeCallRef.current.status !== 'connected' || !localShareRef.current || remotePhaseRef.current !== 'idle' || remoteIncomingRef.current) return;
           const requested = data.permissions as Partial<RemotePermissions> | undefined;
           if (!requested) return;
           const permissions: RemotePermissions = { view: requested.view === true, mouse: requested.mouse === true, keyboard: requested.keyboard === true, files: requested.files === true };
           if (!REMOTE_PERMISSIONS.some((key) => permissions[key])) return;
-          void invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }).catch(() => {});
-          setRemoteIncoming({ fromUserId: payload.fromUserId, permissions });
+          const pending = { fromUserId: payload.fromUserId, permissions };
+          remoteIncomingRef.current = pending;
+          try { await invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }); } catch { remoteIncomingRef.current = null; return; }
+          if (!active || !matchesCall() || !localShareRef.current) { remoteIncomingRef.current = null; void invoke('remote_input_call_ended', {callId: payload.callId}).catch(() => {}); return; }
+          setRemoteIncoming(pending);
           // Start with every permission the peer actually requested selected.
           // The owner can still uncheck anything before granting; the Allow
           // button must not look broken merely because all boxes start empty.
           setRemoteSelection(permissions);
         } else if (payload.signalType === 'remote_consent') {
+          if (remotePhaseRef.current !== 'requesting') return;
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
           const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
           if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
-            void invoke('remote_input_grant', { callId: payload.callId, permissions: granted }).then(() => { remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint')); }).catch(() => { setRemotePhase('idle'); setRemoteGranted(null); });
-          } else { void invoke('remote_input_deny', { callId: payload.callId }).catch(() => {}); setRemotePhase('idle'); setRemoteGranted(null); }
+            remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; remotePhaseRef.current = 'active-controller'; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint'));
+          } else { remotePhaseRef.current = 'idle'; setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
           if (remotePhaseRef.current !== 'idle') logRemoteEvent('auto_stop', remoteGranted);
           void invoke('remote_input_stop', { callId: payload.callId }).catch(() => {});
@@ -578,7 +621,8 @@ export default function App() {
           // tell the controller once per burst instead of spamming.
           notifyRemoteThrottled('remote.dropFeedback');
         } else if (payload.signalType === 'remote_input') {
-          const seq = typeof data.seq === 'number' ? data.seq : null;
+          if (remotePhaseRef.current !== 'active-owner' || !localShareRef.current) return;
+          const seq = typeof data.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
           const action = data.action as Record<string, unknown> | undefined;
           const ignore = (reason: string) => {
             void sendRemoteSignalRef.current?.('remote_input_drop', { reason });
@@ -597,7 +641,9 @@ export default function App() {
       return;
     }).then((stop) => { if (active) unlisten = stop; else stop(); }).catch(() => {});
     return () => { active = false; unlisten?.(); };
-  }, [authUser?.id, conversationId]);
+  }, [authUser?.id]);
+  useEffect(() => { if (!voiceCall.screenSharing && (remotePhase === 'active-owner' || remoteIncoming)) void remoteStopRef.current(); }, [voiceCall.screenSharing, remotePhase, remoteIncoming]);
+  useEffect(() => { let stopped = false; let unsubscribe: (() => void) | undefined; void listen('window-remote-revoked', () => void remoteStopRef.current()).then(fn => { if (stopped) fn(); else unsubscribe = fn; }).catch(() => undefined); return () => { stopped = true; unsubscribe?.(); }; }, []);
   useEffect(() => {
     const retry = () => flushOutboxRef.current();
     window.addEventListener('online', retry);
@@ -615,7 +661,7 @@ export default function App() {
         outboxRef.current = valid;
         outboxLoadedRef.current = true;
         setOutbox(valid);
-        if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid));
+        if (valid.length) setMessages((current) => mergeOutboxMessages(current, valid.filter(entry => entry.conversationId === conversationIdRef.current)));
         if (wsConnectedRef.current) flushOutboxRef.current();
       })
       .catch(() => { outboxLoadedRef.current = true; });
@@ -692,7 +738,7 @@ export default function App() {
       const attachments = await invoke<Attachment[]>('attachments_list', { messageId });
       setAttachmentsByMessage((current) => ({ ...current, [messageId]: attachments }));
       await Promise.all(attachments.filter((item) =>
-        (item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')) && item.sizeBytes <= 20 * 1024 * 1024
+        (item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/') || item.mimeType.startsWith('audio/')) && item.sizeBytes <= 20 * 1024 * 1024
       ).map(async (item) => {
         if (attachmentPreviewsRef.current[item.id] || attachmentPreviewInFlightRef.current.has(item.id)) return;
         attachmentPreviewInFlightRef.current.add(item.id);
@@ -726,6 +772,7 @@ export default function App() {
       setPeer(null);
       setConversationId(null);
       setConversations(null);
+      setConversationPreferences({}); preferencesRef.current = {}; chatDraftsRef.current={}; conversationOpenSeq.current += 1;
       conversationsRef.current = null;
       messageIdsRef.current.clear();
       readReportedRef.current.clear();
@@ -737,7 +784,9 @@ export default function App() {
     void loadConversationsRef.current();
     invoke<DirectConversation>('messages_direct')
       .then(async (conversation) => {
+        try { rememberPreferences(conversation.conversationId, await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId})); } catch {}
         if (!active) return;
+        conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
         setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
         setConversationId(conversation.conversationId);
         setNeedsFriend(false);
@@ -752,7 +801,7 @@ export default function App() {
         setMessages(mapped);
         setHasMoreHistory(conversation.messages.length >= 50);
         void invoke('local_history_save', { cache: conversation }).catch(() => {});
-        setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
+        setMessages((current) => mergeOutboxMessages(current, outboxRef.current.filter(entry => entry.conversationId === conversation.conversationId)));
         const focused = document.visibilityState === 'visible' && document.hasFocus();
         const incomingIds = mapped.filter((message) => !message.mine && !message.deletedAt).map((message) => message.id);
         if (incomingIds.length) {
@@ -818,8 +867,8 @@ export default function App() {
       const historyConversationId = conversationIdRef.current;
       if (!historyConversationId) return;
       try {
-        const history = await invoke<ApiMessage[]>('messages_history', { before: null, conversationId: historyConversationId });
-        if (!active) return;
+        const history = (await invoke<ApiMessage[]>('messages_history', { before: null, conversationId: historyConversationId })).filter(item => visibleAfterClear(historyConversationId,item.createdAt));
+        if (!active || conversationIdRef.current !== historyConversationId) return;
         const incoming = history.filter((item) => !messageIdsRef.current.has(item.id));
         history.forEach((item) => messageIdsRef.current.add(item.id));
                 setMessages((current) => {
@@ -875,12 +924,13 @@ export default function App() {
     };
 
   const loadOlderHistory = async () => {
-    if (historyLoading) return;
+    if (historyLoading || !conversationId) return;
     const oldest = messagesRef.current.filter((item) => !item.pending).reduce<string | null>((min, item) => min === null || item.createdAt < min ? item.createdAt : min, null);
     if (!oldest) { setHasMoreHistory(false); return; }
     setHistoryLoading(true);
     try {
-      const older = await invoke<ApiMessage[]>('messages_history', { before: oldest, conversationId });
+      const older = (await invoke<ApiMessage[]>('messages_history', { before: oldest, conversationId })).filter(item => visibleAfterClear(conversationId,item.createdAt));
+      if(conversationIdRef.current!==conversationId)return;
       if (!older.length) { setHasMoreHistory(false); return; }
       const mapped = older.filter((item) => !messageIdsRef.current.has(item.id)).map((item) => ({
         id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
@@ -948,7 +998,7 @@ export default function App() {
           if (payload.event === 'message.updated' && payload.message.content.startsWith('📎 ') && !payload.message.deletedAt) void loadAttachmentsForMessage(payload.message.id);
           return;
         }
-        if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id)) return;
+        if (payload.event !== 'message.created' || messageIdsRef.current.has(payload.message.id) || !visibleAfterClear(payload.conversationId,payload.message.createdAt)) return;
 
         messageIdsRef.current.add(payload.message.id);
         const currentPeer = peerRef.current;
@@ -1033,7 +1083,7 @@ export default function App() {
         if (!active) return;
         void loadFriendsRef.current();
         void loadConversationsRef.current();
-        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) announce(t('friends.incomingToast'));
+        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) { announce(t('friends.incomingToast')); addActivity({id:'friend-'+event.payload.fromUserId,kind:'friend',conversationId:'',senderName:t('friends.title'),preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
       });
 
       unlistenStatus = await listen<string>('ws-status', (event) => {
@@ -1102,7 +1152,8 @@ export default function App() {
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (authBusy) return;
+    if (authBusy || Date.now() < authRetryAt) return;
+    if (authMode === 'register' && (!/^[a-z][a-z0-9._-]{2,31}$/.test(username) || !/^[\x20-\x7e]{12,128}$/.test(password))) { setAuthError(t('auth.registerInvalid')); return; }
     if (authMode === 'register' && !displayNameDraft.trim()) { setAuthError(t('auth.displayNameRequired')); return; }
     if (authMode === 'recover' && (!recoveryCode.trim() || password.length < 12)) { setAuthError(t('auth.recoverRequirements')); return; }
     setAuthBusy(true);
@@ -1118,7 +1169,11 @@ export default function App() {
         : await invoke<AuthUser>('auth_login', { username, password });
       setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online');
       setPassword(''); setDisplayNameDraft('');
-    } catch (error) { setAuthError(String(error)); } finally { setAuthBusy(false); }
+    } catch (error) {
+      const marker = /^OPENCORD_RATE_LIMIT:(\d+)$/.exec(String(error));
+      if (marker) { const seconds = Number(marker[1]); setAuthRetryAt(Date.now() + seconds * 1000); setAuthRetrySeconds(seconds); setAuthError(''); }
+      else setAuthError(String(error));
+    } finally { setAuthBusy(false); }
   };
   const signOut = async () => {
     setAuthBusy(true);
@@ -1140,10 +1195,12 @@ export default function App() {
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
     <h1>{t(('auth.heading.' + authMode + '.lead') as MessageKey)} <em>{t(('auth.heading.' + authMode + '.em') as MessageKey)}</em></h1><p>{t(authMode === 'recover' ? 'auth.recoverSubtitle' : authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
-    {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={64} /></label>
+    {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" autoCapitalize={authMode === 'register' ? 'none' : undefined} value={username} onChange={(event) => setUsername(authMode === 'register' ? event.target.value.toLowerCase() : event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={authMode === 'register' ? 32 : 64} /></label>
     {authMode === 'recover' && <label className="auth-field"><span>{t('auth.label.recoveryCode')}</span><input value={recoveryCode} onChange={(event) => setRecoveryCode(event.target.value)} placeholder={t('auth.recoveryCodePlaceholder')} required maxLength={32} /></label>}<label className="auth-field"><span>{t('auth.label.password')}</span><input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t(authMode === 'login' ? 'auth.passwordPlaceholder' : 'auth.passwordNewPlaceholder')} required /></label>
+    {authMode === 'register' && <aside className="auth-requirements" aria-label={t('auth.requirementsTitle')}><strong>{t('auth.requirementsTitle')}</strong><ul><li>{t('auth.usernameRequirements')}</li><li>{t('auth.passwordRequirements')}</li></ul></aside>}
+    {authRetrySeconds > 0 && <div className="auth-error" role="status">{t('auth.retryAfter', { seconds: authRetrySeconds })}</div>}
     {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
-    <button className="auth-submit" type="submit" disabled={authBusy || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
+    <button className="auth-submit" type="submit" disabled={authBusy || authRetrySeconds > 0 || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
     {authMode === 'login' && <button type="button" className="auth-switch" onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
   </form></main>;
 
@@ -1197,7 +1254,7 @@ export default function App() {
     announce(t(key));
   };
   const logRemoteEvent = (event: string, permissions?: RemotePermissions | null) => {
-    void invoke('remote_control_log', { event, peerId: peer?.id ?? '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
+    void invoke('remote_control_log', { event, peerId: activeCallRef.current.peerId || '', permissions: permissions ? REMOTE_PERMISSIONS.filter((key) => permissions[key]) : [] }).catch(() => {});
   };
   // Transport result for one remote-control signal. Remote input is sent as a
   // stream of separate signed HTTP requests, so the server's rate limiter can
@@ -1240,18 +1297,17 @@ export default function App() {
     const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
     try {
       remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
-      await invoke('remote_input_begin', { id: voiceCall.call.callId, requesterId: authUser.id, permissions });
-      await sendRemoteSignal('remote_request', { permissions });
-      setRemotePhase('requesting');
+      remotePhaseRef.current = 'requesting'; setRemotePhase('requesting');
+      if (!(await sendRemoteSignal('remote_request', { permissions }))) { remotePhaseRef.current = 'idle'; setRemotePhase('idle'); return; }
       logRemoteEvent('request', permissions);
     } catch (error) { announce(localizeError(String(error))); }
   };
   const grantRemoteControl = async () => {
-    if (!remoteIncoming || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
+    if (!remoteIncoming || !localShareRef.current || activeCallRef.current.status !== 'connected' || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
     try {
       await invoke('remote_input_grant', { callId: voiceCall.call.callId, permissions: remoteSelection });
-      await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection });
-      setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+      if (!localShareRef.current || !(await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection }))) { await invoke('remote_input_stop', { callId: voiceCall.call.callId }).catch(() => {}); return; }
+      remotePhaseRef.current = 'active-owner'; setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
       announce(t('call.remoteActiveHint'));
       logRemoteEvent('consent_granted', remoteSelection);
     } catch (error) { announce(localizeError(String(error))); }
@@ -1265,10 +1321,12 @@ export default function App() {
     logRemoteEvent('consent_denied', null);
   };
   const stopRemoteControl = async () => {
-    if (remotePhase !== 'idle' || remoteIncoming) { await sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
-    try { await invoke('remote_input_stop', { callId: voiceCall.call.callId }); } catch { /* no active Tauri session */ }
+    const wasActive = remotePhaseRef.current !== 'idle' || remoteIncomingRef.current;
+    remotePhaseRef.current = 'idle'; remoteIncomingRef.current = null;
     remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
+    try { await invoke('remote_input_stop', { callId: activeCallRef.current.callId }); } catch { /* no active Tauri session */ }
+    if (wasActive) { void sendRemoteSignal('remote_stop', {}); logRemoteEvent('stop', remoteGranted); }
   };
   remoteStopRef.current = stopRemoteControl;
   const drainRemoteInputQueue = async (epoch: number): Promise<void> => {
@@ -1389,7 +1447,7 @@ export default function App() {
   };
   const loadFriends = async () => {
     setFriendsError('');
-    try { setFriendsOverview(await invoke<FriendsOverview>('friends_overview')); }
+    try { const overview = await invoke<FriendsOverview>('friends_overview'); setFriendsOverview(overview); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
     catch (error) { setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
@@ -1405,6 +1463,7 @@ export default function App() {
     try {
       const list = await invoke<ConversationSummary[]>('conversations_list');
       if (!Array.isArray(list)) return;
+      for (const item of list) { if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) rememberPreferences(item.conversationId,{pinned:item.pinned,clearedAt:item.clearedAt ?? null,pinnedMessageIds:item.pinnedMessageIds}); }
       setConversations(list.map((item) => ({
         ...item,
         peer: { ...item.peer, status: presenceSnapshotRef.current[item.peer.id]?.status ?? item.peer.status, lastSeenAt: presenceSnapshotRef.current[item.peer.id]?.lastSeenAt ?? item.peer.lastSeenAt ?? null },
@@ -1414,6 +1473,31 @@ export default function App() {
     }
   };
   loadConversationsRef.current = loadConversations;
+  const toggleConversationPin = async () => {
+    if (!conversationId) return;
+    const id = conversationId;
+    try { rememberPreferences(id, await invoke<ConversationPreferences>('conversation_pin', { conversationId: id, pinned: !preferencesRef.current[id]?.pinned })); }
+    catch (error) { announce(localizeError(String(error))); }
+  };
+  const toggleMessagePin = async (messageId: string) => {
+    if (!conversationId) return;
+    const id = conversationId; setMessageMenu(null);
+    try { rememberPreferences(id, await invoke<ConversationPreferences>('message_pin', { messageId, pinned: !preferencesRef.current[id]?.pinnedMessageIds.includes(messageId) })); }
+    catch (error) { announce(localizeError(String(error))); }
+  };
+  const clearConversation = async () => {
+    if (!conversationId || clearBusy) return;
+    const id = conversationId; setClearBusy(true);
+    try {
+      const value = await invoke<ConversationPreferences>('conversation_clear', { conversationId:id });
+      if (!value?.clearedAt) throw new Error(t('chat.clearFailed'));
+      rememberPreferences(id,value);
+      if (conversationIdRef.current === id) { setMessages(current => current.filter(item => item.pending || visibleAfterClear(id,item.createdAt))); setHasMoreHistory(false); setAttachmentsByMessage({}); attachmentPreviewsRef.current = {}; setAttachmentPreviews({}); setReplyTarget(null); setEditingMessageId(null); }
+      void loadConversationsRef.current();
+      setClearConfirm(false);
+    } catch (error) { announce(localizeError(String(error))); }
+    finally { setClearBusy(false); }
+  };
   const openFriends = async () => {
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
     setFriendsOverview(null); setFriendsResults([]); setFriendsQuery(''); setFriendsError(''); setFriendsLoading(true);
@@ -1427,13 +1511,19 @@ export default function App() {
     finally { setFriendsLoading(false); }
   };
   const openFriendChat = async (userId: string) => {
+    if(sending||uploading||sendingClipboardImage||clearBusy){announce(t('media.uploadBusy'));return;}
+    const request=++conversationOpenSeq.current;
+    if(conversationId)chatDraftsRef.current[conversationId]=draft;
     setFriendsError('');
-    // A call is pinned to its own conversation and peer. Opening another
-    // chat mid-call would leave the call stage showing the wrong contact
-    // and route the call controls to the wrong conversation.
-    if (voiceCall.call.status !== 'idle' && userId !== voiceCall.call.peerId) { announce(t('call.err.switchDuringCall')); return; }
+    // The active call stays pinned; the side chat may show the selected friend.
+    if (voiceCall.call.status !== 'idle' && userId !== voiceCall.call.peerId) setCallChatOpen(true);
+    setReplyTarget(null); setEditingMessageId(null); setMessageMenu(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
+      try { rememberPreferences(conversation.conversationId, await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId})); } catch {}
+      if(request !== conversationOpenSeq.current)return;
+      setDraft(chatDraftsRef.current[conversation.conversationId]||'');
+      conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
       const mapped = conversation.messages.map((item) => ({
         id: item.id, text: item.content, time: formatMessageTime(item.createdAt), mine: item.senderId === authUser!.id,
         createdAt: item.createdAt, editedAt: item.editedAt, deletedAt: item.deletedAt,
@@ -1445,7 +1535,7 @@ export default function App() {
       messageIdsRef.current = new Set(mapped.map((item) => item.id));
       readReportedRef.current.clear();
       setMessages(mapped);
-      setMessages((current) => mergeOutboxMessages(current, outboxRef.current));
+      setMessages((current) => mergeOutboxMessages(current, outboxRef.current.filter(entry => entry.conversationId === conversation.conversationId)));
       setHasMoreHistory(conversation.messages.length >= 50);
       setMessagesError('');
       setNeedsFriend(false);
@@ -1667,7 +1757,7 @@ export default function App() {
       }].sort((a, b) => a.createdAt.localeCompare(b.createdAt)));
     }
     setAttachmentsByMessage((current) => ({ ...current, [item.id]: [result.attachment] }));
-    if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
+    if ((result.attachment.mimeType.startsWith('image/') || result.attachment.mimeType.startsWith('video/') || result.attachment.mimeType.startsWith('audio/')) && result.attachment.sizeBytes <= 20 * 1024 * 1024) {
       try {
         const preview = await invoke<string>('attachments_preview', { attachmentId: result.attachment.id, mimeType: result.attachment.mimeType });
         setAttachmentPreviews((current) => ({ ...current, [result.attachment.id]: preview }));
@@ -1679,6 +1769,19 @@ export default function App() {
     playSound('fileSuccess');
   };
 
+  const sendRecordedMessage = async (blob: Blob) => {
+    if (!conversationId || uploading) throw new Error(t('media.uploadBusy'));
+    const target = conversationId;
+    setUploading(true);
+    try {
+      const file = new globalThis.File([blob], 'recorded.webm', {type:blob.type});
+      const dataBase64 = await readFileAsBase64(file);
+      if (target !== conversationIdRef.current) throw new Error(t('media.uploadBusy'));
+      const result = await invoke<AttachmentUploadResult>('attachments_upload_recorded',{conversationId:target,mimeType:blob.type,dataBase64});
+      if (target === conversationIdRef.current) await applyUploadedAttachment(result);
+      else void loadConversationsRef.current();
+    } finally {setUploading(false);}
+  };
   const sendClipboardImage = async () => {
     if (!clipboardImage || !conversationId || sendingClipboardImage) return;
     setSendingClipboardImage(true);
@@ -1807,7 +1910,7 @@ export default function App() {
     const needle = query.trim().toLowerCase();
     return rows
       .filter((row) => !needle || (row.peer.displayName || '').toLowerCase().includes(needle) || (row.peer.username || '').toLowerCase().includes(needle))
-      .sort((a, b) => b.stamp.localeCompare(a.stamp));
+      .sort((a,b) => Number(Boolean(preferencesRef.current[b.key]?.pinned)) - Number(Boolean(preferencesRef.current[a.key]?.pinned)) || b.stamp.localeCompare(a.stamp));
   })();
 
   const renderChatComposer = () => <div className="composer-zone">
@@ -1822,6 +1925,8 @@ export default function App() {
     </div>}
     <div className="composer-shell">
       <div className="composer-tools">
+        <button type="button" className="composer-tool" aria-label={t('media.voice')} title={t('media.voice')} disabled={!conversationId || uploading} onClick={()=>setRecordingKind('voice')}><Mic size={17}/></button>
+        <button type="button" className="composer-tool" aria-label={t('media.video')} title={t('media.video')} disabled={!conversationId || uploading} onClick={()=>setRecordingKind('video')}><Video size={17}/></button>
         <button type="button" className="composer-tool" aria-label={t('composer.attach')} title={t('composer.attach')} onClick={() => void uploadAttachment()} disabled={!conversationId || uploading || sendingClipboardImage}>{uploading ? <LoaderCircle size={17} className="attachment-spinner" /> : <Paperclip size={17} />}</button>
         <span className="composer-emoji-wrap">
           <button type="button" className="composer-tool" aria-label={t('composer.chooseEmoji')} title={t('composer.emojiTitle')} aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen((open) => !open)}><Smile size={17} /></button>
@@ -1929,7 +2034,9 @@ export default function App() {
     {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
     {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onClose={() => setUpdatesOpen(false)} />}
       {historyTransferOpen && <HistoryTransferModal onClose={() => setHistoryTransferOpen(false)} onImported={() => setConversationVersion((value) => value + 1)} />}
-    {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => void resetE2eeSession()} onClose={() => setSafetyOpen(false)} />}
+    {safetyResetConfirm && <Modal title={t('common.confirm')} closeLabel={t('common.close')} onClose={() => !safetyResetBusy && setSafetyResetConfirm(false)} size="sm" footer={<><button type="button" className="oc-btn" disabled={safetyResetBusy} onClick={() => setSafetyResetConfirm(false)}>{t('common.cancel')}</button><button type="button" className="oc-btn oc-btn--primary" disabled={safetyResetBusy} onClick={() => void resetE2eeSession()}>{t('common.confirm')}</button></>}><p>{t('safety.resetConfirm')}</p></Modal>}
+    {safetyResetDone && <Modal title="OpenCord" closeLabel={t('common.close')} onClose={() => setSafetyResetDone(false)} size="sm"><p>{t('safety.resetDone')}</p></Modal>}
+    {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => { setSafetyOpen(false); setSafetyResetConfirm(true); }} onClose={() => setSafetyOpen(false)} />}
     <nav ref={androidRailRef} tabIndex={-1} id="oc-primary-rail" className="icon-rail" aria-label={t('nav.main')} aria-hidden={isAndroidRuntime && !androidDrawerOpen ? true : undefined} inert={isAndroidRuntime && !androidDrawerOpen ? true : undefined} onClick={(event) => { if (isAndroidRuntime && (event.target as HTMLElement).closest('button')) setAndroidDrawerOpen(false); }}>
       <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
       <div className="rail-group">
@@ -1980,7 +2087,7 @@ export default function App() {
           };
           return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={false} /></div>
-            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong><DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
+            <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinnedChat')} />}<DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
         })}
       </div> : <div className="inbox-empty"><Search size={18} /><span>{t('inbox.notFound')}</span></div>}
@@ -1998,18 +2105,18 @@ export default function App() {
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
       {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
-      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
-      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView ownUsername={authUser.username} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onOpen={(item)=>{setNotifications(items=>items.map(previous=>previous.id===item.id?{...previous,read:true}:previous));if(item.kind==='friend')void openFriends();else if(item.kind==='update')void checkUpdates();else {const chat=conversations?.find(row=>row.conversationId===item.conversationId);if(chat)void openFriendChat(chat.peer.id);}}} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
         <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
-        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
+        <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><button type="button" className="stage-action" aria-label={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} title={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} disabled={!conversationId} onClick={() => void toggleConversationPin()}>{conversationId && conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button><button type="button" className="stage-action" title={t('chat.clearHistory')} aria-label={t('chat.clearHistory')} disabled={!conversationId} onClick={() => setClearConfirm(true)}><Trash2 size={16}/></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel avatarUrl={peerAvatarUrl} isAndroidRuntime={isAndroidRuntime} contactName={peerName} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => void uploadAttachment()} onRemoteInput={sendRemoteInput} />
+          <CallPanel avatarUrl={voiceCall.call.peerId === peer?.id ? peerAvatarUrl : avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.privateContact')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} remoteVolume={voiceCall.remoteVolume} onRemoteVolumeChange={voiceCall.changeRemoteVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => { if (voiceCall.call.conversationId === conversationId) void uploadAttachment(); else announce(t('call.err.switchDuringCall')); }} onRemoteInput={sendRemoteInput} />
         </div>
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
@@ -2019,17 +2126,18 @@ export default function App() {
         <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
-          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && (conversationPreferences[conversationId]?.pinnedMessageIds.length ?? 0) > 0 && <div className="pinned-message-list">{messages.filter(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)).map(item => <button key={item.id} type="button" className="oc-btn" onClick={() => document.getElementById('message-' + item.id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/>{messagePreview(item)}</button>)}{!messages.some(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)) && <span>{t('chat.loadOlder')}</span>}</div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
+              const isAudio = attachment.mimeType.startsWith('audio/');
               const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
               const preview = attachmentPreviews[attachment.id];
               return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                 {preview && isImage ? <button className="attachment-image-preview" onClick={() => setSelectedPreview({ url: preview, name: attachment.originalFilename })} title={t('chat.openImage')}>
                   <img src={preview} alt={attachment.originalFilename} loading="lazy" />
-                </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
+                </button> : preview && isVideo ? <video className="attachment-video-preview" src={preview} controls preload="metadata" /> : preview && isAudio ? <audio className="attachment-audio-preview" src={preview} controls preload="metadata"/> : <span className="attachment-icon"><AttachmentIcon size={20} /></span>}
                 <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)} · {isImage ? t('chat.kind.image') : isVideo ? t('chat.kind.video') : t('chat.kind.file')}{(isImage || isVideo) && !preview && attachment.sizeBytes > 20 * 1024 * 1024 ? ` · ${t('chat.previewUnavailable')}` : ''}</small></span>
                 <button className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => void downloadAttachment(attachment)}><Download size={16} /></button>
               </div>;
@@ -2048,7 +2156,7 @@ export default function App() {
       <div className="context-scroll">
       <div className="context-header"><span>{t('chat.details')}</span><button className="plain-icon" aria-label={t('common.close')} onClick={() => setInfoOpen(false)}><X size={16} /></button></div>
       <div className="context-profile"><div className="context-profile-orbit"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="xl" status={peerStatus} showStatus={false} /></div><h2>{peerName} <DevBadge username={peer?.username} /></h2><p><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}</p><div className="context-profile-note">{peer?.username || t('peer.privateContact')}</div></div>
-      <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/')).length}</b></div></div>
+      <div className="context-section"><div className="context-section-heading"><span>{t('chat.sharedSpace')}</span></div><div className="shared-stat"><span className="shared-stat-icon"><FileText size={16} /></span><span><strong>{t('chat.files')}</strong><small>{t('chat.filesCount', { count: Object.values(attachmentsByMessage).flat().length })}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => !item.mimeType.startsWith('image/') && !item.mimeType.startsWith('video/')).length}</b></div><div className="shared-stat"><span className="shared-stat-icon"><ImageIcon size={16} /></span><span><strong>{t('chat.media')}</strong><small>{t('chat.mediaHint')}</small></span><b>{Object.values(attachmentsByMessage).flat().filter((item) => item.mimeType.startsWith('image/') || item.mimeType.startsWith('video/') || item.mimeType.startsWith('audio/')).length}</b></div></div>
       <div className="context-section context-security"><div className="context-section-heading"><span>{t('chat.connection')}</span></div><div className="security-card"><ShieldCheck size={17} /><div><strong>{t('chat.privateConnection')}</strong><small>{t('chat.privateConnectionHint')}</small></div></div><button type="button" className="context-safety-btn" disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={14} /><span>{t('safety.title')}</span></button></div>
       <div className="context-bottom"><span>OPENCORD / 01</span><span>MADE FOR TWO</span></div>
       </div>
@@ -2070,6 +2178,7 @@ export default function App() {
           </div>}
           <div className="message-menu-actions">
             <button type="button" role="menuitem" onClick={() => beginReply(selected)}><Reply size={15} /> {t('chat.reply')}</button>
+            {!selected.pending && !selected.deletedAt && <button type="button" role="menuitem" onClick={() => void toggleMessagePin(selected.id)}>{conversationId && conversationPreferences[conversationId]?.pinnedMessageIds.includes(selected.id) ? <><PinOff size={15}/>{t('chat.unpinMessage')}</> : <><Pin size={15}/>{t('chat.pinMessage')}</>}</button>}
             {selected.mine && (attachmentsByMessage[selected.id]?.length ?? 0) === 0 && <button type="button" role="menuitem" onClick={() => { setEditingMessageId(selected.id); setEditingDraft(selected.text); setMessageMenu(null); }}><Pencil size={15} /> {t('chat.edit')}</button>}
             {selected.mine && <button type="button" role="menuitem" className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(selected.id); setMessageMenu(null); }}><Trash2 size={15} /> {t('chat.delete')}</button>}
             <button type="button" role="menuitem" className="message-menu-cancel" onClick={() => setMessageMenu(null)}>{t('common.cancel')}</button>
@@ -2077,6 +2186,9 @@ export default function App() {
         </div>
       </>;
     })()}
+    {recordingKind && <MediaMessageRecorder kind={recordingKind} onClose={()=>setRecordingKind(null)} onSend={sendRecordedMessage}/>}
+    {voiceCall.busyInvite && <div className="busy-call-popup" role="status"><Phone size={20}/><div><strong>{t('call.busyIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.busyInvite?.peerId)?.peer.displayName || t('peer.privateContact')}</span></div><button type="button" className="plain-icon" aria-label={t('common.close')} onClick={voiceCall.dismissBusyInvite}><X size={16}/></button></div>}
+    {clearConfirm && <Modal title={t('chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={() => !clearBusy && setClearConfirm(false)} footer={<><button type="button" className="oc-btn" onClick={() => setClearConfirm(false)} disabled={clearBusy}>{t('common.cancel')}</button><button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy} onClick={() => void clearConversation()}>{t('common.confirm')}</button></>}><p>{t('chat.clearConfirm')}</p></Modal>}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}
     {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
       <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>

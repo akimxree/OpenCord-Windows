@@ -1541,3 +1541,26 @@ textarea:focus-visible,
 
 /* Inbox: every direct conversation is listed and the sidebar scrolls. */
 .conversation-list{display:flex;flex-direction:column;gap:2px;min-width:0}
+
+.auth-screen .oc-titlebar-drag { right: 138px !important; }
+
+.auth-requirements { padding: 10px 12px; border: 1px solid rgba(255,255,255,.13); border-radius: 10px; text-align: left; color: #b7bfcc; font-size: 12px; line-height: 1.4; }
+.auth-requirements strong { color: #e4e6eb; }
+.auth-requirements ul { margin: 6px 0 0; padding-left: 18px; }
+
+.pinned-message-list { display:flex; flex-direction:column; gap:5px; padding: 8px; border-left:2px solid #ff6a00; }
+.pinned-message-list button { display:flex; gap:8px; justify-content:flex-start; text-align:left; overflow-wrap:anywhere; }
+
+.busy-call-popup { position:fixed; z-index:10001; top:40px; right:14px; max-width: min(390px, calc(100vw - 28px)); display:flex; align-items:center; gap:12px; border: 1px solid rgba(255,255,255,.15); border-radius:12px; background:#14151b; box-shadow:0 12px 40px #0009; color:#f2f3f5; padding: 14px; }
+.busy-call-popup div { display:flex; flex-direction:column; gap:5px; }
+.busy-call-popup span { color:#b7bfcc; }
+
+.media-recorder { display:grid; gap:12px; text-align:center; }
+.media-recorder video { width:min(240px, 100%); aspect-ratio:1; object-fit:cover; border-radius:50%; justify-self:center; }
+.media-recorder audio,.attachment-audio-preview { max-width:100%; }
+
+.friends-qr-actions{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;}
+.friend-qr {display:grid;gap:12px;justify-items:center;text-align:center;}
+.friend-qr img,.friend-qr video{max-width:100%;border-radius:8px;}
+.friend-qr .qr-video--idle{display:none;}
+.friend-qr input {display:block;max-width:100%;margin-top:8px;}

@@ -40,17 +40,21 @@
     "update-sign": "node scripts/sign_update_manifest.mjs",
     "test:ui:visual": "node tests/ui-v6.mjs",
     "test:ui:p2p": "node tests/ui-p2p.mjs",
-    "test:ui:call": "node tests/ui-call-share.mjs"
+    "test:ui:call": "node tests/ui-call-share.mjs",
+    "test:ui:050": "node tests/ui-050.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-opener": "^2",
+    "jsqr": "^1.4.0",
     "lucide-react": "^1.94.0",
+    "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
     "@vitejs/plugin-react": "^6.0.2",
