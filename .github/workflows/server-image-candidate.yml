@@ -1,0 +1,57 @@
+name: Build and verify OpenCord 0.5.1 server candidate
+on:
+  push:
+    branches: ['stem/opencord-0.5.1-server']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend-image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build production Docker image from exact source
+        run: |
+          set -euxo pipefail
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t opencord-backend:stem-0.5.1-candidate .
+          docker image inspect opencord-backend:stem-0.5.1-candidate --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
+      - name: Test production image against disposable PostgreSQL 17
+        run: |
+          set -euo pipefail
+          docker network create oc051qa
+          docker run -d --name oc051pg --network oc051qa -e POSTGRES_DB=opencord_qa -e POSTGRES_USER=opencord_qa -e POSTGRES_PASSWORD=local_test_only postgres:17-alpine
+          for i in $(seq 1 60); do
+            if docker exec oc051pg pg_isready -U opencord_qa -d opencord_qa; then break; fi
+            sleep 1
+          done
+          docker run -d --name oc051api --network oc051qa -p 127.0.0.1:55430:3000 -e DATABASE_URL=postgres://opencord_qa:local_test_only@oc051pg:5432/opencord_qa -e OPENCORD_REGISTRATION_MODE=open opencord-backend:stem-0.5.1-candidate
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:55430/health/ready >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:55430/health/ready
+          python3 -m pip install --user websockets
+          python3 server/tests/qa_preferences.py
+          if test -f server/tests/qa_hotfix_051.py; then python3 server/tests/qa_hotfix_051.py; fi
+      - name: Clean disposable services
+        if: always()
+        run: |
+          docker rm -f oc051api oc051pg || true
+          docker network rm oc051qa || true
+      - name: Save tested image and content digest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oc-server-image"
+          cd "$RUNNER_TEMP/oc-server-image"
+          docker save opencord-backend:stem-0.5.1-candidate | gzip -1 > opencord-server-0.5.1.tar.gz
+          sha256sum opencord-server-0.5.1.tar.gz > SHA256SUMS
+          docker image inspect opencord-backend:stem-0.5.1-candidate --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' > IMAGE_ID
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCord-server-0.5.1-${{ github.sha }}
+          path: ${{ runner.temp }}/oc-server-image/
+          if-no-files-found: error
+          retention-days: 7
