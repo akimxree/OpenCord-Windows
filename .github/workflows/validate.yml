@@ -4,6 +4,8 @@ on:
     branches: [test, stable, 'stem/opencord-0.5.0-*']
   pull_request:
     branches: [test, stable]
+permissions:
+  contents: read
 jobs:
   frontend:
     runs-on: windows-latest
