@@ -45,6 +45,14 @@ The 0.5.4 release series expanded persistent community admission/retry, local me
   <img src="docs/screenshots/profile.png" alt="Contact profile on Windows" width="49%">
 </p>
 
+<p align="center">
+  <img src="docs/screenshots/call-chat-preview.png" alt="Call and chat simultaneously on Windows" width="49%">
+  <img src="docs/screenshots/community.png" alt="Private community room on Windows" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/attachments.png" alt="Shared attachments on Windows" width="49%">
+  <img src="docs/screenshots/av-settings.png" alt="Audio and video preferences on Windows" width="49%">
+</p>
 Product screenshots are captured from the application with synthetic UI fixtures; UI copy is shown in the fixture locale.
 
 ### Download and install
