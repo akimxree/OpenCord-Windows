@@ -220,7 +220,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function events(scope:number,epoch:number):SessionEvents {
     const live=()=>scope===scopeRef.current&&epoch===sessionEpoch.current&&activeAccount.current===accountId;
     return {
-      onStatus: (text) => {if(live()){setStatus(text);setConnected(sessionRef.current?.isConnected()??false);}},
+      onStatus: (text) => {if(live()){setStatus(text);const online=sessionRef.current?.isConnected()??false;setConnected(online);if(!online){const manager=mediaRef.current;if(manager?.isInVoice()||manager?.isVoicePending()||manager?.isMicSwitchPending())manager.leaveVoice();if(manager?.isSharing()||manager?.isScreenPending())manager.stopScreen();manager?.closePeerConnections();}}},
       onMessage: (entry) => {if(live())setMessages(current=>current.some(item=>item.id===entry.id)?current:[...current,entry].slice(-P2P_LIMITS.maxHistory));},
       onRoster: (members,roles) => {
         if(!live())return;
