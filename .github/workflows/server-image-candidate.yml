@@ -13,6 +13,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Build production Docker image from exact source
         run: |
           set -euxo pipefail
@@ -22,7 +25,7 @@ jobs:
         run: |
           set -euo pipefail
           docker network create oc051qa
-          docker run -d --name oc051pg --network oc051qa -e POSTGRES_DB=opencord_qa -e POSTGRES_USER=opencord_qa -e POSTGRES_PASSWORD=local_test_only postgres:17-alpine
+          docker run -d --name oc051pg --network oc051qa -p 127.0.0.1:55439:5432 -e POSTGRES_DB=opencord_qa -e POSTGRES_USER=opencord_qa -e POSTGRES_PASSWORD=local_test_only postgres:17-alpine
           for i in $(seq 1 60); do
             if docker exec oc051pg pg_isready -U opencord_qa -d opencord_qa; then break; fi
             sleep 1
@@ -33,9 +36,10 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:55430/health/ready
-          python3 -m pip install --user websockets
+          python3 -m pip install websockets
+          if ! command -v psql >/dev/null; then sudo apt-get update && sudo apt-get install -y postgresql-client; fi
           python3 server/tests/qa_preferences.py
-          if test -f server/tests/qa_hotfix_051.py; then python3 server/tests/qa_hotfix_051.py; fi
+          QA_PORT=55430 QA_DBPORT=55439 QA_DBNAME=opencord_qa PGUSER=opencord_qa PGPASSWORD=local_test_only python3 server/tests/qa_hotfix_051.py
       - name: Clean disposable services
         if: always()
         run: |
