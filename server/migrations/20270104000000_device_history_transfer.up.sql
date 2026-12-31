@@ -23,3 +23,4 @@ CREATE TABLE device_history_transfers (
 CREATE INDEX device_history_transfers_user_idx ON device_history_transfers (user_id, created_at DESC);
 CREATE INDEX device_history_transfers_target_idx ON device_history_transfers (target_device_id, claimed_by_device_id);
 CREATE UNIQUE INDEX device_history_transfers_code_hash_idx ON device_history_transfers (code_hash) WHERE revoked_at IS NULL AND claimed_at IS NULL;
+

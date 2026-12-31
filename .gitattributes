@@ -1,0 +1,2 @@
+# SQLx checksums are byte-sensitive. Keep migration files LF on all platforms.
+server/migrations/*.sql text eol=lf
