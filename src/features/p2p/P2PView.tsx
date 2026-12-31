@@ -188,7 +188,8 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
       onRoster: (members,roles) => {
         if(!live())return;
         setRoster(members);setRoleDefs(roles);setConnected(sessionRef.current?.isConnected()??false);
-        mediaRef.current?.syncMembers(members.map(member=>({pub:member.pub,inVoice:!!member.inVoice,muted:!!member.muted})));
+        const permitted=(member:RosterMember,permission:P2PPermission)=>member.roles.includes('owner')||roles.some(role=>member.roles.includes(role.id)&&role.permissions.includes(permission));
+        mediaRef.current?.syncMembers(members.map(member=>({pub:member.pub,inVoice:!!member.inVoice,sharing:!!member.sharing,muted:!!member.muted,canSpeak:permitted(member,'speak'),canScreen:permitted(member,'screen')})));
         setExpandedMember(current=>current&&members.some(member=>member.pub===current)?current:null);
       },
       onFile: file=>{if(live()){fileUrls.current.add(file.url);setFiles(current=>[...current,file]);}else URL.revokeObjectURL(file.url);},
@@ -211,8 +212,8 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function install(session:P2PSession,key:P2PIdentity,scope:number,epoch:number):boolean {
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId){session.close();return false;}
     sessionRef.current=session;setActiveRoomId(session.invite.roomId);setMode(session.role);setConnected(session.isConnected());
-    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);}});
-    mediaRef.current=manager;manager.syncMembers([{pub:key.pub,inVoice:false,muted:false}]);setMedia(manager.snapshot());return true;
+    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);},onScreenEnded:()=>{if(epoch===sessionEpoch.current&&sessionRef.current===session&&mediaRef.current===manager)void session.setVoiceState(manager.isInVoice(),false).catch(()=>{});}});
+    mediaRef.current=manager;manager.syncMembers([{pub:key.pub,inVoice:false,sharing:false,muted:false,canSpeak:session.role==='host',canScreen:session.role==='host'}]);setMedia(manager.snapshot());return true;
   }
   async function operation(run:(scope:number)=>Promise<void>):Promise<void>{
     if(busyRef.current||!storageReady||!identity)return;
@@ -443,7 +444,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     setError('');
     try {
       if (manager.isInVoice()) { manager.leaveVoice(); await session.setVoiceState(false, manager.isSharing()); setStatus(tr("Вы вышли из голосового канала.","You left the voice channel.")); }
-      else { await manager.joinVoice(); await session.setVoiceState(true, manager.isSharing()); setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
+      else { if(myMuted||!myPerm('speak'))return;await manager.joinVoice();if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isInVoice())return;await session.setVoiceState(true, manager.isSharing());setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
     } catch (err) { fail(err); }
   };
 
@@ -453,7 +454,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     setError('');
     try {
       if (manager.isSharing()) { manager.stopScreen(); await session.setVoiceState(manager.isInVoice(), false); setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped.")); }
-      else { await manager.startScreen(); await session.setVoiceState(manager.isInVoice(), true); setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
+      else { if(myMuted||!myPerm('screen'))return;await manager.startScreen();if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isSharing())return;await session.setVoiceState(manager.isInVoice(),true);setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
     } catch (err) { fail(err); }
   };
 
@@ -461,14 +462,14 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
 
   const send = async () => {
     const session = sessionRef.current;
-    if (!session || !draft.trim()) return;
+    if (!session || !draft.trim() || myMuted || !myPerm('chat')) return;
     setError('');
     try { await session.sendText(draft); setDraft(''); } catch (err) { fail(err); }
   };
 
   const sendFile = async (file: File | null) => {
     const session = sessionRef.current;
-    if (!session || !file) return;
+    if (!session || !file || myMuted || !myPerm('chat')) return;
     setError('');
     try { await session.sendFile(file); setStatus(tr("Файл «","File “") + file.name + tr("» отправлен.","” sent.")); } catch (err) { fail(err); }
   };
@@ -490,20 +491,25 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     const roles = myMember?.roles ?? [];
     return roleDefs.some((role) => roles.includes(role.id) && role.permissions.includes(permission));
   };
+  const canChat=!myMuted&&myPerm('chat');
+  const canSpeak=!myMuted&&myPerm('speak');
+  const canScreen=!myMuted&&myPerm('screen');
   const roleName = (id: string): string => getLocale()==='en'&&['owner','admin','moderator','member'].includes(id)?({owner:'Owner',admin:'Administrator',moderator:'Moderator',member:'Member'} as Record<string,string>)[id]:roleDefs.find((role)=>role.id===id)?.name??id;
   const isMemberMuted = (pub: string): boolean => !!roster.find((member) => member.pub === pub)?.muted;
 
   useEffect(() => {
-    if (!myMuted) return;
     const manager = mediaRef.current; const session = sessionRef.current;
     if (!manager) return;
-    if (manager.isInVoice()) { manager.leaveVoice(); void session?.setVoiceState(false, manager.isSharing()); }
-    if (manager.isSharing()) { manager.stopScreen(); void session?.setVoiceState(false, false); }
-  }, [myMuted]);
+    let changed=false;
+    if(!canSpeak&&manager.isInVoice()){manager.leaveVoice();changed=true;}
+    if(!canScreen&&manager.isSharing()){manager.stopScreen();changed=true;}
+    if(changed)void session?.setVoiceState(manager.isInVoice(),manager.isSharing()).catch(()=>{});
+  }, [canSpeak,canScreen]);
 
   const inVoice = !!media?.inVoice;
   const sharing = !!media?.sharing;
   const localScreen = sharing ? mediaRef.current?.getScreenStream() ?? null : null;
+  const hasRemoteScreen=!!media?.peers.some(peer=>peer.streams.some(stream=>stream.getVideoTracks().some(track=>track.readyState==='live')));
   const voiceMembers = roster.filter((member) => member.inVoice);
   const voiceCount = voiceMembers.length;
 
@@ -541,9 +547,9 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         </div>
       </div>
       <form className="p2p-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={myMuted || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={myMuted || !connected} />
-        <button type="submit" disabled={!draft.trim() || myMuted || !connected}>{tr("Отправить","Send")}</button>
+        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
+        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
+        <button type="submit" disabled={!draft.trim() || !canChat || !connected}>{tr("Отправить","Send")}</button>
       </form>
     </section>
   );
@@ -584,11 +590,12 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           <span className="p2p-voice-timer" aria-hidden="true">{formatDuration(voiceSeconds)}</span>
         ) : (
           <div className="p2p-voice-actions">
-            <button type="button" className="p2p-ghost" data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{tr("Показать экран","Share screen")}</button>
-            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Войти в голос","Join voice")}</button>
+            <button type="button" className={'p2p-ghost'+(sharing?' is-sharing':'')} data-testid="p2p-screen-toggle" disabled={!!media?.screenPending||(!sharing&&(!canScreen||!connected))} onClick={() => void toggleScreen()}>{sharing?tr("Остановить показ","Stop sharing"):tr("Показать экран","Share screen")}</button>
+            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={!!media?.voicePending||!canSpeak||!connected} onClick={() => void toggleVoice()}>{tr("Войти в голос","Join voice")}</button>
           </div>
         )}
       </div>
+      {!inVoice&&(sharing||hasRemoteScreen)&&remoteStreams}
       {inVoice && (
         <>
           <div className="p2p-voice-grid">
@@ -606,8 +613,8 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           {remoteStreams}
           <div className="p2p-voice-controls">
             <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-mic-toggle" onClick={toggleMic}>{media?.micMuted ? tr("Включить микрофон","Unmute mic") : tr("Микрофон","Microphone")}</button>
-            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{sharing ? tr("Остановить показ","Stop sharing") : tr("Показать экран","Share screen")}</button>
-            <button type="button" className="p2p-ghost p2p-btn-sm p2p-leave-voice" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Отключиться","Disconnect")}</button>
+            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={!!media?.screenPending||(!sharing&&(!canScreen||!connected))} onClick={() => void toggleScreen()}>{sharing ? tr("Остановить показ","Stop sharing") : tr("Показать экран","Share screen")}</button>
+            <button type="button" className="p2p-ghost p2p-btn-sm p2p-leave-voice" data-testid="p2p-voice-toggle" onClick={() => void toggleVoice()}>{tr("Отключиться","Disconnect")}</button>
           </div>
         </>
       )}

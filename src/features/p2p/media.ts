@@ -5,8 +5,9 @@
 import type { P2PIdentity } from './crypto';
 
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
+export type MediaMember={pub:string;inVoice:boolean;sharing:boolean;muted?:boolean;canSpeak:boolean;canScreen:boolean};
 const P2P_SCREEN_MAX_BITRATE = 2_500_000;
-export type MediaSnapshot = { inVoice: boolean; sharing: boolean; micMuted: boolean; peers: MediaPeer[] };
+export type MediaSnapshot = { inVoice:boolean; sharing:boolean; micMuted:boolean; voicePending:boolean; screenPending:boolean; peers:MediaPeer[] };
 
 type Peer = {
   pub: string;
@@ -25,6 +26,7 @@ export type MediaDeps = {
   send: (inner: Record<string, unknown>) => void;
   onChange: (snapshot: MediaSnapshot) => void;
   onError: (text: string) => void;
+  onScreenEnded?:()=>void;
 };
 
 export class P2PMedia {
@@ -32,50 +34,73 @@ export class P2PMedia {
   private readonly send: (inner: Record<string, unknown>) => void;
   private readonly onChange: (snapshot: MediaSnapshot) => void;
   private readonly onError: (text: string) => void;
+  private readonly onScreenEnded?:()=>void;
   private readonly peers = new Map<string, Peer>();
-  private readonly members = new Map<string, { inVoice: boolean; muted: boolean }>();
+  private readonly members = new Map<string,MediaMember>();
   private micStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
   private micMuted = false;
   private closed = false;
+  private voiceAttempt=0;private screenAttempt=0;private voicePending=false;private screenPending=false;
 
   constructor(deps: MediaDeps) {
     this.identity = deps.identity;
     this.send = deps.send;
     this.onChange = deps.onChange;
-    this.onError = deps.onError;
+    this.onError = deps.onError;this.onScreenEnded=deps.onScreenEnded;
   }
 
   snapshot(): MediaSnapshot {
     const peers: MediaPeer[] = [];
     for (const peer of this.peers.values()) {
-      const streams = peer.streams.filter((stream) => stream.getTracks().some((track) => track.readyState === 'live'));
+      // Mesh RTP does not pass through the owner. Enforce the owner-signed
+      // roster in this application before rendering or playing remote tracks.
+      const member=this.members.get(peer.pub);
+      const streams=peer.streams.flatMap(stream=>{
+        const allowed=stream.getTracks().filter(track=>track.readyState==='live'&&!!member&&!member.muted&&(track.kind==='audio'?!!this.micStream&&member.canSpeak&&member.inVoice:member.canScreen&&member.sharing));
+        if(!allowed.length)return [];
+        return [allowed.length===stream.getTracks().length?stream:new MediaStream(allowed)];
+      });
       peers.push({ pub: peer.pub, state: peer.pc.connectionState, streams });
     }
-    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted, peers };
+    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted,voicePending:this.voicePending,screenPending:this.screenPending, peers };
   }
 
   private emit(): void { if (!this.closed) this.onChange(this.snapshot()); }
 
   isInVoice(): boolean { return !!this.micStream; }
   isSharing(): boolean { return !!this.screenStream; }
+  isVoicePending():boolean{return this.voicePending;}
+  isScreenPending():boolean{return this.screenPending;}
   getScreenStream(): MediaStream | null { return this.screenStream; }
 
-  /** Applies the host-signed roster: who is in voice, who is muted. */
-  syncMembers(members: { pub: string; inVoice: boolean; muted?: boolean }[]): void {
+  private canCapture(kind:'voice'|'screen'):boolean {
+    const self=this.members.get(this.identity.pub);return !!self&&!self.muted&&(kind==='voice'?self.canSpeak:self.canScreen);
+  }
+  /** Applies the signed roster, including distinct speak/screen permissions. */
+  syncMembers(members:MediaMember[]): void {
     if (this.closed) return;
     this.members.clear();
-    for (const member of members) this.members.set(member.pub, { inVoice: !!member.inVoice, muted: !!member.muted });
-    if (this.micStream || this.screenStream) {
-      for (const [pub, member] of this.members) {
-        if (pub === this.identity.pub) continue;
-        if (member.muted) { this.closePeer(pub); continue; }
-        const wantsVoice = !!this.micStream && member.inVoice;
-        if (wantsVoice || this.screenStream) this.ensurePeer(pub);
-        else this.closePeer(pub);
-      }
+    for(const member of members)this.members.set(member.pub,{...member,inVoice:member.inVoice&&member.canSpeak&&!member.muted,sharing:member.sharing&&member.canScreen&&!member.muted});
+    if((this.micStream||this.voicePending)&&!this.canCapture('voice'))this.leaveVoice();
+    if((this.screenStream||this.screenPending)&&!this.canCapture('screen'))this.stopScreen();
+    for(const [pub,member] of this.members){
+      if(pub===this.identity.pub)continue;
+      if(member.muted){this.closePeer(pub);continue;}
+      // A member displaying a screen need not join voice. Receive-only peers
+      // preserve the incoming media connection and can see the screen.
+      if(this.screenStream||member.sharing||(this.micStream&&member.inVoice)) {
+        if(this.screenStream||this.micStream||this.peers.has(pub)){
+          const peer=this.ensurePeer(pub);
+          if(this.micStream)for(const track of this.micStream.getAudioTracks()){
+            const sender=peer.pc.getSenders().find(item=>item.track===track);
+            if(member.inVoice&&!sender)peer.pc.addTrack(track,this.micStream);
+            else if(!member.inVoice&&sender)try{peer.pc.removeTrack(sender);}catch{/* closing */}
+          }
+        }
+      } else this.closePeer(pub);
     }
-    for (const pub of [...this.peers.keys()]) if (!this.members.has(pub)) this.closePeer(pub);
+    for(const pub of [...this.peers.keys()])if(!this.members.has(pub))this.closePeer(pub);
     this.emit();
   }
 
@@ -113,7 +138,7 @@ export class P2PMedia {
       this.emit();
     };
     pc.onconnectionstatechange = () => { this.emit(); };
-    if (this.micStream) for (const track of this.micStream.getTracks()) pc.addTrack(track, this.micStream);
+    if (this.micStream&&this.members.get(pub)?.inVoice) for (const track of this.micStream.getTracks()) pc.addTrack(track, this.micStream);
     if (this.screenStream) for (const track of this.screenStream.getTracks()) {
       this.capSender(peer, pc.addTrack(track, this.screenStream), P2P_SCREEN_MAX_BITRATE, track.kind === 'video');
     }
@@ -137,6 +162,7 @@ export class P2PMedia {
     if (this.closed) return;
     const from = String(inner.from ?? '');
     if (!from || from === this.identity.pub || inner.to !== this.identity.pub) return;
+    const member=this.members.get(from);if(!member||member.muted)return;
     if (inner.kind === 'description') {
       const description = inner.description as RTCSessionDescriptionInit | undefined;
       if (!description || !description.type) return;
@@ -171,24 +197,28 @@ export class P2PMedia {
 
   async joinVoice(): Promise<void> {
     if (this.closed) throw new Error('Комната закрыта.');
-    if (this.micStream) return;
+    if (this.micStream||this.voicePending) return;
+    if(!this.canCapture('voice'))throw new Error('Community role does not permit voice.');
     const devices = navigator.mediaDevices;
     if (!devices || typeof devices.getUserMedia !== 'function') throw new Error('Микрофон недоступен на этом устройстве.');
+    const attempt=++this.voiceAttempt;this.voicePending=true;this.emit();
     let stream: MediaStream;
     try {
       stream = await devices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }, video: false });
     } catch {
-      throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
+      if(this.closed||attempt!==this.voiceAttempt)return;
+      this.voicePending=false;this.emit();throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
     }
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if(attempt===this.voiceAttempt){this.voicePending=false;this.emit();}
+    if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice')) { for (const track of stream.getTracks()) track.stop(); return; }
     this.micStream = stream;
     this.micMuted = false;
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
-      if (!member.inVoice && !this.screenStream) continue;
+      if (!member.inVoice && !member.sharing && !this.screenStream) continue;
       const peer = this.ensurePeer(pub);
       for (const track of stream.getTracks()) {
-        if (!peer.pc.getSenders().some((sender) => sender.track === track)) peer.pc.addTrack(track, stream);
+        if (member.inVoice&&!peer.pc.getSenders().some((sender) => sender.track === track)) peer.pc.addTrack(track, stream);
       }
     }
     this.emit();
@@ -203,12 +233,13 @@ export class P2PMedia {
   }
 
   leaveVoice(): void {
+    this.voiceAttempt++;this.voicePending=false;
     const stream = this.micStream;
-    if (!stream) return;
+    if (!stream) {this.emit();return;}
     this.micStream = null;
     this.removeLocalTrack(stream);
     for (const track of stream.getTracks()) track.stop();
-    if (!this.screenStream) this.closePeerConnections();
+    if (!this.screenStream) for(const [pub,member] of this.members)if(!member.sharing)this.closePeer(pub);
     this.emit();
   }
 
@@ -220,9 +251,11 @@ export class P2PMedia {
 
   async startScreen(): Promise<void> {
     if (this.closed) throw new Error('Комната закрыта.');
-    if (this.screenStream) return;
+    if (this.screenStream||this.screenPending) return;
+    if(!this.canCapture('screen'))throw new Error('Community role does not permit screen sharing.');
     const devices = navigator.mediaDevices;
     if (!devices || typeof devices.getDisplayMedia !== 'function') throw new Error('Демонстрация экрана недоступна на этом устройстве.');
+    const attempt=++this.screenAttempt;this.screenPending=true;this.emit();
     let stream: MediaStream;
     try {
       // Detail-oriented capture for text/UI, capped at 1280 px on the long
@@ -234,14 +267,16 @@ export class P2PMedia {
         audio: false,
       });
     } catch {
-      throw new Error('Демонстрация экрана отменена или недоступна.');
+      if(this.closed||attempt!==this.screenAttempt)return;
+      this.screenPending=false;this.emit();throw new Error('Демонстрация экрана отменена или недоступна.');
     }
-    if (this.closed) { for (const track of stream.getTracks()) track.stop(); return; }
+    if(attempt===this.screenAttempt){this.screenPending=false;this.emit();}
+    if (this.closed || attempt!==this.screenAttempt || !this.canCapture('screen')) { for (const track of stream.getTracks()) track.stop(); return; }
     this.screenStream = stream;
     const videoTrack = stream.getVideoTracks()[0];
     if (videoTrack) {
       videoTrack.contentHint = 'detail';
-      videoTrack.addEventListener('ended', () => { if (this.screenStream === stream) this.stopScreen(); });
+      videoTrack.addEventListener('ended', () => {if(this.screenStream===stream){this.stopScreen();this.onScreenEnded?.();}});
     }
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
@@ -282,17 +317,18 @@ export class P2PMedia {
   }
 
   stopScreen(): void {
+    this.screenAttempt++;this.screenPending=false;
     const stream = this.screenStream;
-    if (!stream) return;
+    if (!stream) {this.emit();return;}
     this.screenStream = null;
     this.removeLocalTrack(stream);
     for (const track of stream.getTracks()) track.stop();
-    if (!this.micStream) this.closePeerConnections();
+    if (!this.micStream) for(const [pub,member] of this.members)if(!member.sharing)this.closePeer(pub);
     this.emit();
   }
 
   dispose(): void {
-    this.closed = true;
+    this.closed = true;this.voiceAttempt++;this.screenAttempt++;this.voicePending=false;this.screenPending=false;
     const mic = this.micStream; const screen = this.screenStream;
     this.micStream = null; this.screenStream = null;
     if (mic) for (const track of mic.getTracks()) track.stop();

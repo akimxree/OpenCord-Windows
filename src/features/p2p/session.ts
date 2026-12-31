@@ -405,6 +405,7 @@ export class P2PSession {
       this.voiceState.set(this.identity.pub, { inVoice, sharing });
       await this.publishRoster();
     } else {
+      if((inVoice&&!this.canPublish(this.identity.pub,'speak'))||(sharing&&!this.canPublish(this.identity.pub,'screen')))throw new Error('Community role does not grant this media permission.');
       await this.sendSignal({ t: 'rtc', kind: 'state', inVoice, sharing });
     }
   }
@@ -413,6 +414,13 @@ export class P2PSession {
     if (pub === this.invite.hostPub) return true;
     const roles = this.memberRoles.get(pub) ?? [];
     return this.roleDefs.some((role) => roles.includes(role.id) && role.permissions.includes(permission));
+  }
+
+  private canPublish(pub:string,permission:'chat'|'speak'|'screen'):boolean {
+    return !this.mutedSet.has(pub)&&this.hasPermission(pub,permission);
+  }
+  private clampVoice(pub:string,voice:VoiceFlags):VoiceFlags {
+    return {inVoice:voice.inVoice&&this.canPublish(pub,'speak'),sharing:voice.sharing&&this.canPublish(pub,'screen')};
   }
 
   async createRole(name: string, permissions: P2PPermission[]): Promise<void> {
@@ -431,6 +439,7 @@ export class P2PSession {
     const valid = roleIds.filter((id) => id !== 'owner' && this.roleDefs.some((role) => role.id === id));
     const unique = Array.from(new Set(valid));
     this.memberRoles.set(pub, unique.length ? unique : ['member']);
+    const voice=this.voiceState.get(pub);if(voice)this.voiceState.set(pub,this.clampVoice(pub,voice));
   }
 
   async setMemberRoles(pub: string, roleIds: string[]): Promise<void> {
@@ -522,7 +531,22 @@ export class P2PSession {
       if (sender !== link.pub || this.peers.get(sender)!==link) return;
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
-      await this.handleInner(verified.inner);
+      const inner=verified.inner;
+      if(inner.t==='admin'||(inner.t==='rtc'&&inner.kind==='state')){await this.handleInner(inner);return;}
+      if(inner.t==='rtc'){
+        // The host accepts only pairwise media signaling between admitted,
+        // unmuted members. A receive-only member may answer a real share;
+        // signed roster flags and receiver-side filtering authorize tracks.
+        if(inner.kind!=='description'&&inner.kind!=='candidate')return;
+        const target=typeof inner.to==='string'?inner.to:'';
+        if(!target||target===sender||this.mutedSet.has(sender)||this.mutedSet.has(target)||!this.memberRoles.has(target))return;
+        if(target===this.identity.pub)await this.handleInner(inner);
+        else {const peer=this.peers.get(target);if(peer?.dc&&peer.channelOpen)try{peer.dc.send(raw);}catch{/* closing */}}
+        return;
+      }
+      if((inner.t!=='chat'&&inner.t!=='file'&&inner.t!=='chunk')||!this.canPublish(sender,'chat'))return;
+      await this.handleInner(inner);
+      if(!this.isCurrentLink(link)||!this.canPublish(sender,'chat'))return;
       for (const peer of this.peers.values()) {
         if (peer.pub !== sender && peer.dc && peer.channelOpen) { try { peer.dc.send(raw); } catch { /* link is closing */ } }
       }
@@ -561,10 +585,10 @@ export class P2PSession {
         return;
       }
       if (inner.kind === 'state' && this.role === 'host') {
-        if (!this.mutedSet.has(from)) {
-          this.voiceState.set(from, inner.inVoice ? { inVoice: true, sharing: !!inner.sharing } : { inVoice: false, sharing: false });
-          await this.publishRoster();
-        }
+        // Voice participation and screen sharing are independent permissions.
+        // The signed owner roster never repeats disallowed guest claims.
+        this.voiceState.set(from,this.clampVoice(from,{inVoice:inner.inVoice===true,sharing:inner.sharing===true}));
+        await this.publishRoster();
         return;
       }
       this.events.onSignal(inner);
@@ -575,34 +599,35 @@ export class P2PSession {
       return;
     }
     if (inner.t === 'chat') {
-      if (this.mutedSet.has(from)) return;
+      if (!this.canPublish(from,'chat')) return;
       const text = String(inner.text ?? '').slice(0, P2P_LIMITS.maxText);
       if (!text) return;
       const entry: ChatEntry = { id: String(inner.id ?? randomId()).slice(0, 128), from, name: cleanName(String(inner.name ?? ''), 'Участник'), ts: Number.isSafeInteger(inner.ts) && Number(inner.ts) >= 0 ? Number(inner.ts) : Date.now(), text };
       if (this.history.some((item) => item.id === entry.id)) return;
       await this.deliver(entry);
     } else if (inner.t === 'file') {
-      if (this.mutedSet.has(from)) return;
+      if (!this.canPublish(from,'chat')) return;
       const id = String(inner.id ?? '');
       const size = Number(inner.size);
       if (!id || !Number.isFinite(size) || size < 0 || size > P2P_LIMITS.maxFileBytes) {
         this.events.onError('Файл отклонён: допустимый размер до ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
         return;
       }
-      this.files.set(id, { name: sanitizeFileName(String(inner.fileName ?? 'file')), mime: String(inner.mime ?? 'application/octet-stream').slice(0, 100), size, parts: [], received: 0 });
+      this.files.set(from+"\0"+id, { name: sanitizeFileName(String(inner.fileName ?? 'file')), mime: String(inner.mime ?? 'application/octet-stream').slice(0, 100), size, parts: [], received: 0 });
     } else if (inner.t === 'chunk') {
-      const id = String(inner.id ?? '');
-      const assembly = this.files.get(id);
+      if(!this.canPublish(from,'chat'))return;
+      const id = String(inner.id ?? '');const fileKey=from+"\0"+id;
+      const assembly = this.files.get(fileKey);
       if (!assembly) return;
       const seq = Number(inner.seq);
       const total = Number(inner.total);
-      if (!Number.isInteger(seq) || !Number.isInteger(total) || seq < 0 || total <= 0 || total > 512) { this.files.delete(id); return; }
+      if (!Number.isInteger(seq) || !Number.isInteger(total) || seq < 0 || total <= 0 || total > 512) { this.files.delete(fileKey); return; }
       if (!assembly.parts[seq]) assembly.received += 1;
       assembly.parts[seq] = b64ToBytes(String(inner.data ?? ''));
       if (assembly.received >= total) {
         const blob = new Blob(assembly.parts.map((part) => part ?? new Uint8Array()) as BlobPart[], { type: assembly.mime });
         const url = URL.createObjectURL(blob);
-        this.files.delete(id);
+        this.files.delete(fileKey);
         this.events.onFile({ id, name: assembly.name, mime: assembly.mime, size: assembly.size, url });
       }
     }
@@ -647,31 +672,34 @@ export class P2PSession {
   }
   async sendText(text: string): Promise<void> {
     if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
-    if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете писать.');
+    if (!this.canPublish(this.identity.pub,'chat')) throw new Error('Community role or mute does not permit chat.');
     const value = text.trim();
     if (!value) return;
     if (value.length > P2P_LIMITS.maxText) throw new Error('Сообщение длиннее ' + P2P_LIMITS.maxText + ' символов.');
     const entry: ChatEntry = { id: randomId(), from: this.identity.pub, name: this.myName, ts: Date.now(), text: value };
     const envelope = await sealEnvelope(this.identity, this.roomKey, { t: 'chat', id: entry.id, from: entry.from, name: entry.name, ts: entry.ts, text: entry.text });
+    if(this.closed||!this.canPublish(this.identity.pub,'chat'))throw new Error('Community chat permission revoked.');
     this.seen.add(envelope.id);
     await this.deliver(entry);
-    this.broadcast(JSON.stringify(envelope));
+    if(!this.closed&&this.canPublish(this.identity.pub,'chat'))this.broadcast(JSON.stringify(envelope));
   }
 
   async sendFile(file: File): Promise<void> {
     if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
-    if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете отправлять файлы.');
+    if (!this.canPublish(this.identity.pub,'chat')) throw new Error('Community role or mute does not permit files.');
     if (file.size > P2P_LIMITS.maxFileBytes) throw new Error('Файл больше ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
     const id = randomId();
     const bytes = new Uint8Array(await file.arrayBuffer());
     const meta = await sealEnvelope(this.identity, this.roomKey, { t: 'file', id, from: this.identity.pub, name: this.myName, ts: Date.now(), fileName: sanitizeFileName(file.name), mime: file.type || 'application/octet-stream', size: bytes.length });
+    if(this.closed||!this.canPublish(this.identity.pub,'chat'))throw new Error('Community file permission revoked.');
     this.seen.add(meta.id);
     this.broadcast(JSON.stringify(meta));
     const total = Math.max(1, Math.ceil(bytes.length / P2P_LIMITS.fileChunkBytes));
     for (let seq = 0; seq < total; seq += 1) {
-      if (this.closed) return;
+      if (this.closed || !this.canPublish(this.identity.pub,'chat')) return;
       const chunk = bytes.subarray(seq * P2P_LIMITS.fileChunkBytes, (seq + 1) * P2P_LIMITS.fileChunkBytes);
       const envelope = await sealEnvelope(this.identity, this.roomKey, { t: 'chunk', id, from: this.identity.pub, seq, total, data: bytesToB64(chunk) });
+      if(this.closed||!this.canPublish(this.identity.pub,'chat'))return;
       this.seen.add(envelope.id);
       this.broadcast(JSON.stringify(envelope));
     }

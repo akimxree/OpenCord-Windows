@@ -43,9 +43,9 @@ async function init(page,id){
     return await crypto.subtle.verify('Ed25519',key,b64ToBytes(sig),utf8(payload));
    }catch{return false;}}
   };
-  const qa={protocol,P2PSession,identity,account:{id,username:id,displayName:id},records:[],messages:[],rosters:[],removed:[],errors:[],session:null};
+  const qa={protocol,P2PSession,identity,account:{id,username:id,displayName:id},records:[],messages:[],files:[],rosters:[],removed:[],errors:[],session:null};
   qa.events={onStatus:()=>{},onMessage:m=>qa.messages.push(m),onRoster:(members,roles)=>qa.rosters.push({members,roles}),
-   onFile:()=>{},onSignal:()=>{},onKicked:()=>{},onError:e=>qa.errors.push(e),
+   onFile:f=>qa.files.push(f),onSignal:()=>{},onKicked:()=>{},onError:e=>qa.errors.push(e),
    onPersist:async record=>{qa.records.push(structuredClone(record));},onRemoved:roomId=>qa.removed.push(roomId)};
   window.qa=qa;
  },id);
@@ -82,9 +82,28 @@ try{
  pass(await evaluate(expelled,()=>window.qa.session.isConnected()&&window.qa.removed.length===0),'guest cannot forge owner deletion notification');
  await evaluate(guest,()=>window.qa.session.sendText('saved guest history'));await host.page.waitForFunction(()=>window.qa.messages.some(m=>m.text==='saved guest history'));
  await evaluate(host,()=>window.qa.session.sendText('saved owner history'));await guest.page.waitForFunction(()=>window.qa.messages.some(m=>m.text==='saved owner history'));
+ // A signed guest can bypass its own UI, but cannot bypass the owner's relay policy.
+ await evaluate(host,()=>window.qa.session.createRole('Screen only',['screen']));
+ const screenRole=(await saved(host)).hostState.roleDefs.find(r=>r.name==='Screen only');
+ await evaluate(host,({pub,role})=>window.qa.session.setMemberRoles(pub,[role]),{pub:g.devicePub,role:screenRole.id});
+ await guest.page.waitForFunction(()=>window.qa.session.hasPermission(window.qa.identity.pub,'screen')&&!window.qa.session.hasPermission(window.qa.identity.pub,'chat'));
+ await expelled.page.waitForFunction(pub=>!window.qa.session.hasPermission(pub,'chat'),g.devicePub);
+ await assert.rejects(evaluate(guest,()=>window.qa.session.sendText('denied local text')),/not permit chat/);
+ await assert.rejects(evaluate(guest,()=>window.qa.session.sendFile(new File(['x'],'denied.txt'))),/not permit files/);
+ await assert.rejects(evaluate(guest,()=>window.qa.session.setVoiceState(true,false)),/media permission/);pass(true,'screen-only role blocks local chat/files/voice');
+ await evaluate(guest,async()=>{const q=window.qa;await q.session.sendSignal({t:'chat',id:'denied-signed-chat',text:'denied signed chat'});await q.session.sendSignal({t:'file',id:'denied-file',fileName:'denied.txt',size:1});await q.session.sendSignal({t:'chunk',id:'denied-file',seq:0,total:1,data:'eA=='});await q.session.sendSignal({t:'rtc',kind:'state',inVoice:true,sharing:true});});
+ await host.page.waitForFunction(pub=>window.qa.rosters.at(-1)?.members.some(m=>m.pub===pub&&m.sharing===true&&!m.inVoice),g.devicePub);
+ await expelled.page.waitForFunction(pub=>window.qa.rosters.at(-1)?.members.some(m=>m.pub===pub&&m.sharing===true&&!m.inVoice),g.devicePub);
+ pass(await evaluate(host,()=>!window.qa.messages.some(m=>m.text==='denied signed chat')&&window.qa.files.length===0)&&await evaluate(expelled,()=>!window.qa.messages.some(m=>m.text==='denied signed chat')&&window.qa.files.length===0),'host drops signed unauthorized chat and file before other peer relay');
+ pass(true,'owner roster permits screen-only state but rejects unauthorized voice claim');
+ await evaluate(guest,()=>window.qa.session.setVoiceState(false,true));
  await evaluate(host,()=>window.qa.session.createRole('Archivist',['chat','speak']));
  const role=(await saved(host)).hostState.roleDefs.find(r=>r.name==='Archivist');
  await evaluate(host,({pub,role})=>window.qa.session.setMemberRoles(pub,[role]),{pub:g.devicePub,role:role.id});
+ await host.page.waitForFunction(pub=>window.qa.rosters.at(-1)?.members.some(m=>m.pub===pub&&!m.sharing),g.devicePub);
+ await guest.page.waitForFunction(()=>!window.qa.session.hasPermission(window.qa.identity.pub,'screen'));
+ await assert.rejects(evaluate(guest,()=>window.qa.session.setVoiceState(false,true)),/media permission/);
+ pass(true,'revoked screen permission immediately clears signed sharing state');
  await evaluate(host,pub=>window.qa.session.setMuted(pub,true),g.devicePub);
  await evaluate(host,pub=>window.qa.session.kickMember(pub),expelledRecord.devicePub);
  await expelled.page.waitForFunction(()=>window.qa.removed.length===1,null,{timeout:10000});

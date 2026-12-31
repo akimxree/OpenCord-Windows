@@ -242,6 +242,27 @@ try {
   await guest.getByTestId('p2p-voice-toggle').click();
   await host.getByTestId('p2p-voice-state').filter({ hasText: 'Не подключён' }).waitFor({ timeout: 15000 });
   check('leaving voice channel clears the state', true);
+  // Screen-only presentation is independent from joining microphone voice.
+  for(const [sender,viewer] of [[guest,host],[host,guest]]) {
+    await sender.getByTestId('p2p-screen-toggle').click();await sender.getByTestId('p2p-local-screen').waitFor({timeout:15000});
+    const received=viewer.getByTestId('p2p-stream-card').filter({has:viewer.getByTestId('p2p-remote-video')});await received.first().waitFor({timeout:25000});
+    await viewer.waitForFunction(()=>Array.from(document.querySelectorAll('[data-testid=p2p-remote-video]')).some(el=>el.videoWidth>0&&el.readyState>=2));
+    check('screen-only participant sees live preview and Stop without joining voice',await sender.getByTestId('p2p-screen-toggle').innerText().then(x=>x.includes('Остановить показ'))&&await sender.getByTestId('p2p-voice-state').innerText().then(x=>x.includes('Не подключён')));
+    await sender.getByTestId('p2p-screen-toggle').click();await sender.getByTestId('p2p-local-screen').waitFor({state:'detached'});await viewer.getByTestId('p2p-remote-video').waitFor({state:'detached',timeout:20000});
+  }
+  await host.getByTestId('p2p-tab-roles').click();await host.getByTestId('p2p-role-name').fill('Только экран');await host.getByTestId('p2p-perm-chat').uncheck();await host.getByTestId('p2p-perm-speak').uncheck();await host.getByTestId('p2p-perm-screen').check();await host.getByTestId('p2p-role-create').click();
+  await host.getByTestId('p2p-tab-members').click();const restrictedRow=host.getByTestId('p2p-participant').filter({hasText:'Борис'});await expandMember(restrictedRow);await restrictedRow.locator('label.p2p-role-option',{hasText:'Только экран'}).locator('input').check();await restrictedRow.locator('label.p2p-role-option',{hasText:'Участник'}).locator('input').uncheck();
+  await guest.getByTestId('p2p-voice-toggle').waitFor();await guest.waitForFunction(()=>document.querySelector('[data-testid=p2p-voice-toggle]')?.disabled&&document.querySelector('.p2p-compose input:not([type=file])')?.disabled);
+  check('screen-only custom role disables chat, file and microphone but allows screen',await guest.locator('.p2p-file-label input').isDisabled()&&await guest.getByTestId('p2p-screen-toggle').isEnabled());
+  await guest.getByTestId('p2p-screen-toggle').click();await guest.getByTestId('p2p-local-screen').waitFor();await host.getByTestId('p2p-remote-video').waitFor();
+  // Reassign to a chat-only role while guest shares; both views must stop.
+  await host.getByTestId('p2p-tab-roles').click();await host.getByTestId('p2p-role-name').fill('Только чат');if(!await host.getByTestId('p2p-perm-chat').isChecked())await host.getByTestId('p2p-perm-chat').check();if(await host.getByTestId('p2p-perm-speak').isChecked())await host.getByTestId('p2p-perm-speak').uncheck();if(await host.getByTestId('p2p-perm-screen').isChecked())await host.getByTestId('p2p-perm-screen').uncheck();await host.getByTestId('p2p-role-create').click();
+  await host.getByTestId('p2p-tab-members').click();await expandMember(restrictedRow);await restrictedRow.locator('label.p2p-role-option',{hasText:'Только чат'}).locator('input').check();await restrictedRow.locator('label.p2p-role-option',{hasText:'Только экран'}).locator('input').uncheck();
+  await guest.getByTestId('p2p-local-screen').waitFor({state:'detached'});await host.getByTestId('p2p-remote-video').waitFor({state:'detached'});
+  check('revoking screen permission stops active capture and remote preview',await guest.getByTestId('p2p-screen-toggle').isDisabled()&&await guest.locator('.p2p-compose input:not([type=file])').isEnabled());
+  await restrictedRow.locator('label.p2p-role-option',{hasText:'Участник'}).locator('input').check();await restrictedRow.locator('label.p2p-role-option',{hasText:'Только чат'}).locator('input').uncheck();
+  await guest.getByTestId('p2p-voice-toggle').waitFor();await guest.waitForFunction(()=>!document.querySelector('[data-testid=p2p-voice-toggle]')?.disabled);
+
 
   // 10. Roles: the owner creates a role and assigns it to the guest.
   await host.getByTestId('p2p-tab-roles').click();
@@ -256,7 +277,7 @@ try {
 
   await host.getByTestId('p2p-tab-members').click();
   const guestRow = host.getByTestId('p2p-participant').filter({ hasText: 'Борис' });
-  await guestRow.locator('.p2p-member-row').click();
+  await expandMember(guestRow);
   await guestRow.locator('label.p2p-role-option', { hasText: 'Староста' }).locator('input').check();
   await guest.getByTestId('p2p-tab-members').click();
   await guest.getByTestId('p2p-role-chip').filter({ hasText: 'Староста' }).waitFor({ timeout: 15000 });
