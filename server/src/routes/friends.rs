@@ -95,8 +95,8 @@ pub async fn search(State(state): State<AppState>, headers: HeaderMap, Query(que
            WHERE f.user_low = CASE WHEN $1 < users.id THEN $1 ELSE users.id END \
            AND f.user_high = CASE WHEN $1 < users.id THEN users.id ELSE $1 END \
            AND f.status='blocked') \
-         ORDER BY username LIMIT 20"
-    ).bind(me).bind(pattern).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
+         ORDER BY (lower(username)=lower($3)) DESC, username LIMIT 20"
+    ).bind(me).bind(pattern).bind(term).fetch_all(&state.db).await.map_err(|_| AppError::Internal)?;
     let users = rows.iter().map(map_user).collect::<Result<Vec<_>, _>>()?;
     Ok(Json(users))
 }

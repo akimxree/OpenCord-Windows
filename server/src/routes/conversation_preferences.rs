@@ -12,6 +12,7 @@ use crate::{error::AppError, routes::messages::authenticated_user, state::AppSta
 pub struct Preferences {
     pinned: bool,
     cleared_at: Option<DateTime<Utc>>,
+    hidden_at: Option<DateTime<Utc>>,
     pinned_message_ids: Vec<Uuid>,
 }
 
@@ -20,15 +21,29 @@ pub struct PinRequest { pinned: bool }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClearBothRequest { #[serde(default)] confirm_both: bool }
+pub struct ClearBothRequest {
+    #[serde(default)] confirm_both: bool,
+    #[serde(default)] hide_chat: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearRequest { #[serde(default)] hide_chat: bool }
+
+#[derive(Deserialize)]
+pub struct PreferencePatch {
+    pinned: Option<bool>,
+    hidden: Option<bool>,
+}
 
 
 async fn load(db: &PgPool, conversation_id: Uuid, user_id: Uuid) -> Result<Json<Preferences>, AppError> {
-    let row = sqlx::query("SELECT cm.pinned, cm.cleared_at, ARRAY(SELECT p.message_id FROM personal_message_pins p JOIN messages m ON m.id=p.message_id WHERE p.user_id=cm.user_id AND m.conversation_id=cm.conversation_id AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) ORDER BY p.created_at DESC, p.message_id) AS pinned_message_ids FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2")
+    let row = sqlx::query("SELECT cm.pinned, cm.cleared_at, cm.hidden_at, ARRAY(SELECT p.message_id FROM personal_message_pins p JOIN messages m ON m.id=p.message_id WHERE p.user_id=cm.user_id AND m.conversation_id=cm.conversation_id AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) ORDER BY p.created_at DESC, p.message_id) AS pinned_message_ids FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2")
         .bind(conversation_id).bind(user_id).fetch_optional(db).await.map_err(|e| { tracing::error!(%e, "conversation preferences load failed"); AppError::Internal })?.ok_or(AppError::NotFound)?;
     Ok(Json(Preferences {
         pinned: row.try_get("pinned").map_err(|_| AppError::Internal)?,
         cleared_at: row.try_get("cleared_at").map_err(|_| AppError::Internal)?,
+        hidden_at: row.try_get("hidden_at").map_err(|_| AppError::Internal)?,
         pinned_message_ids: row.try_get("pinned_message_ids").map_err(|_| AppError::Internal)?,
     }))
 }
@@ -55,19 +70,31 @@ pub async fn get(State(state): State<AppState>, headers: HeaderMap, Path(convers
     load(&state.db, conversation_id, user_id).await
 }
 
-pub async fn set(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>, Json(input): Json<PinRequest>) -> Result<Json<Preferences>, AppError> {
+pub async fn set(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>, Json(input): Json<PreferencePatch>) -> Result<Json<Preferences>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let result = sqlx::query("UPDATE conversation_members SET pinned=$3 WHERE conversation_id=$1 AND user_id=$2")
-        .bind(conversation_id).bind(user_id).bind(input.pinned).execute(&state.db).await.map_err(|_| AppError::Internal)?;
+    // Only the explicit clear routes can hide a chat. Reopening does not
+    // restore cleared messages or change the peer's preferences.
+    if input.hidden == Some(true) || (input.pinned.is_none() && input.hidden.is_none()) {
+        return Err(AppError::BadRequest);
+    }
+    let result = sqlx::query("UPDATE conversation_members SET pinned=COALESCE($3,pinned), hidden_at=CASE WHEN $4 THEN NULL ELSE hidden_at END WHERE conversation_id=$1 AND user_id=$2")
+        .bind(conversation_id).bind(user_id).bind(input.pinned).bind(input.hidden == Some(false)).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() != 1 { return Err(AppError::NotFound); }
     load_and_publish(&state, conversation_id, user_id).await
 }
 
-pub async fn clear(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>) -> Result<Json<Preferences>, AppError> {
+pub async fn clear(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>, input: Option<Json<ClearRequest>>) -> Result<Json<Preferences>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
+    let hide = input.map(|Json(body)| body.hide_chat).unwrap_or_default();
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
-    let result = sqlx::query("UPDATE conversation_members SET cleared_at=clock_timestamp() WHERE conversation_id=$1 AND user_id=$2")
-        .bind(conversation_id).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    // Serialize with send/upload and clear-both; keep legacy bodyless clear.
+    let allowed: Option<Uuid> = sqlx::query_scalar("SELECT c.id FROM conversations c WHERE c.id=$1 AND (NOT $3 OR c.type='direct') AND EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=c.id AND cm.user_id=$2) FOR UPDATE OF c")
+        .bind(conversation_id).bind(user_id).bind(hide).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if allowed.is_none() { return Err(AppError::NotFound); }
+    let cutoff: DateTime<Utc> = sqlx::query_scalar("SELECT GREATEST(clock_timestamp(), COALESCE(cleared_at,clock_timestamp())) FROM conversation_members WHERE conversation_id=$1 AND user_id=$2")
+        .bind(conversation_id).bind(user_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let result = sqlx::query("UPDATE conversation_members SET cleared_at=$3, hidden_at=CASE WHEN $4 THEN $3 ELSE hidden_at END, pinned=CASE WHEN $4 THEN false ELSE pinned END WHERE conversation_id=$1 AND user_id=$2")
+        .bind(conversation_id).bind(user_id).bind(cutoff).bind(hide).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() != 1 { return Err(AppError::NotFound); }
     sqlx::query("DELETE FROM personal_message_pins p USING messages m WHERE p.message_id=m.id AND m.conversation_id=$1 AND p.user_id=$2")
         .bind(conversation_id).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
@@ -94,8 +121,8 @@ pub async fn clear_both(
     if members.len()!=2 || !members.contains(&user_id) { return Err(AppError::NotFound); }
     let cutoff: DateTime<Utc> = sqlx::query_scalar("SELECT GREATEST(clock_timestamp(), COALESCE(max(cleared_at), clock_timestamp())) FROM conversation_members WHERE conversation_id=$1")
         .bind(conversation_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
-    sqlx::query("UPDATE conversation_members SET cleared_at=$2 WHERE conversation_id=$1")
-        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE conversation_members SET cleared_at=$2, hidden_at=CASE WHEN $3 THEN $2 ELSE hidden_at END, pinned=CASE WHEN $3 THEN false ELSE pinned END WHERE conversation_id=$1")
+        .bind(conversation_id).bind(cutoff).bind(input.hide_chat).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     sqlx::query("DELETE FROM personal_message_pins p USING messages m WHERE p.message_id=m.id AND m.conversation_id=$1 AND m.created_at<=$2")
         .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     // Tombstone live message contents for both users; attachment metadata is

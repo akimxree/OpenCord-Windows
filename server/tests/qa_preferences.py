@@ -40,7 +40,7 @@ path = f"/messages/conversations/{conversation}"
 prefs = path+"/preferences"
 msg = request("POST","/messages",{"conversation_id":conversation,"content":"qa-first"},at,201)[0]
 mid=msg["id"]
-assert request("GET",prefs, token=at)[0] == {"pinned":False,"clearedAt":None,"pinnedMessageIds":[]}
+assert request("GET",prefs, token=at)[0] == {"pinned":False,"clearedAt":None,"hiddenAt":None,"pinnedMessageIds":[]}
 assert request("PATCH",prefs,{"pinned":True},at)[0]["pinned"]
 assert request("GET",prefs,token=bt)[0]["pinned"] is False
 assert request("PUT",f"/messages/{mid}/pin",{"pinned":True},at)[0]["pinnedMessageIds"] == [mid]

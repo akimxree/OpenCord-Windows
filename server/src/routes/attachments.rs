@@ -309,6 +309,13 @@ pub async fn upload(
         }
     };
 
+    // A new attachment is also new chat activity, in the same transaction.
+    if let Err(error) = sqlx::query("UPDATE conversation_members SET hidden_at=NULL WHERE conversation_id=$1 AND hidden_at IS NOT NULL")
+        .bind(query.conversation_id).execute(&mut *tx).await {
+        let _ = fs::remove_file(&final_path).await;
+        tracing::error!(%error, "attachment conversation restore failed");
+        return Err(AppError::Internal);
+    }
     if let Err(error) = sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
         .bind(query.conversation_id)
         .execute(&mut *tx)
