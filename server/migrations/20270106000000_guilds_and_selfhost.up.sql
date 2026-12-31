@@ -168,3 +168,4 @@ CREATE TABLE registration_invites (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT registration_invites_uses_valid CHECK (max_uses > 0 AND uses >= 0 AND uses <= max_uses)
 );
+
