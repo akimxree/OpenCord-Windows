@@ -1,7 +1,7 @@
 name: Validate Windows client
 on:
   push:
-    branches: [test, stable, 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*']
+    branches: [test, stable, 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*', 'stem/opencord-0.6.0-*']
   pull_request:
     branches: [test, stable]
   workflow_dispatch:
@@ -34,6 +34,7 @@ jobs:
       - run: npm run test:ui:052
       - run: npm run test:ui:054
       - run: npm run test:ui:communities
+      - run: npm run test:ui:060
       - name: Stop Vite dev server
         if: always()
         shell: pwsh
@@ -73,7 +74,7 @@ jobs:
 
   release-candidate:
     # Build only after every validation job passed. Never publish releases or tags.
-    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/stem/opencord-0.5.4-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'))
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/stem/opencord-0.6.0-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'))
     needs: [frontend, rust-server, rust-client]
     runs-on: windows-latest
     steps:
@@ -123,10 +124,10 @@ jobs:
       - name: Upload unsigned candidate (no update manifest)
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCord-Windows-0.5.4-x64-unsigned-${{ github.sha }}
+          name: OpenCord-Windows-0.6.0-x64-unsigned-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.5.4_x64-setup.exe
-            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.5.4_x64_en-US.msi
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.6.0_x64-setup.exe
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.6.0_x64_en-US.msi
             ${{ runner.temp }}/opencord-windows-candidate/SHA256SUMS
           if-no-files-found: error
           retention-days: 30

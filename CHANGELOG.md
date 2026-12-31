@@ -1,5 +1,12 @@
 # Changelog / История изменений
 
+## [0.6.0] - candidate
+
+- Introduce the Midnight visual system: cold graphite, silver-blue brand mark, calm static illumination, and a consistent set of controls.
+- Refresh sign-in, messaging, friends, communities, profile, attachments, call workspace, and audio/video settings.
+- Preserve the existing messaging, call and community behavior; verify keyboard, responsive layouts, reduced motion and media lifecycle.
+- Update repository cover images, actual interface screenshots, GitHub Pages and bilingual README documentation.
+
 ## [0.5.4] - 2026-12-31
 
 - Fit status labels, role badges and official role markers within the chat header.
