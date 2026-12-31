@@ -1435,19 +1435,21 @@ export default function App() {
       const fullMonitorVerified=fullMonitorRef.current();
       if((remoteSelection.mouse||remoteSelection.keyboard)&&!fullMonitorVerified){await stopRemoteControl();announce(t('remote.captureRestricted'));return;}
       await invoke('remote_input_grant', { callId, permissions: remoteSelection, fullMonitorVerified,generation });
-      if (!stillValid() || !(await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection })) || !stillValid()) { await invoke('remote_input_stop', { callId,generation }).catch(() => {}); if(stillValid())void remoteStopRef.current(); return; }
-      remoteIncomingRef.current=null;remotePhaseRef.current = 'active-owner'; setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
+      if(!stillValid()){await invoke('remote_input_stop',{callId,generation}).catch(()=>{});return;}
+      // The local native grant has completed. Arm the owner before sending
+      // consent: a fast controller can receive the relay before HTTP returns.
+      remoteIncomingRef.current=null;remotePhaseRef.current='active-owner';setRemotePhase('active-owner');setRemoteGranted(remoteSelection);setRemoteIncoming(null);
+      if(!await sendRemoteSignal('remote_consent',{accepted:true,permissions:remoteSelection})){if(epoch===remoteInputEpochRef.current)void remoteStopRef.current();return;}
+      if(epoch!==remoteInputEpochRef.current||!remoteSessionGate.current.has(callId))return;
       announce(t('call.remoteActiveHint'));
       logRemoteEvent('consent_granted', remoteSelection);
     } catch (error) { announce(localizeError(String(error))); }
   };
   const denyRemoteControl = async () => {
     if (!remoteIncomingRef.current) return;
-    const callId=voiceCall.call.callId;const session=remoteSessionGate.current.payload(callId);const generation=remoteNativeGeneration.current;remoteNativeGeneration.current=undefined;remoteSessionGate.current.clear(callId);remoteInputEpochRef.current++;remoteIncomingRef.current=null; setRemoteIncoming(null);
+    const callId=voiceCall.call.callId;const session=remoteSessionGate.current.payload(callId);const generation=remoteNativeGeneration.current;remoteNativeGeneration.current=undefined;remoteSessionGate.current.clear(callId);remoteInputEpochRef.current++;remoteInputQueueRef.current=[];remoteSeqRef.current=0;remoteIncomingRef.current=null; setRemoteIncoming(null);
     try { await invoke('remote_input_deny', { callId,generation }); } catch { /* session may already be gone */ }
     await sendRemoteSignal('remote_consent', { ...session, accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
-    remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
-    setRemoteIncoming(null);
     logRemoteEvent('consent_denied', null);
   };
   const stopRemoteControl = async () => {

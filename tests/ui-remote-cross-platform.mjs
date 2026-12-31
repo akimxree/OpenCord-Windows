@@ -176,6 +176,7 @@ try {
   await a.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
     if (message.targetUserId === boris.id) await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if(message.signalType==='remote_consent'&&JSON.parse(message.payload.body).accepted)await new Promise(r=>setTimeout(r,700));
   });
   await b.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
@@ -238,14 +239,15 @@ try {
   await request();await a.locator('.remote-consent').waitFor();const secondRequest=packets('remote_request').at(-1);assert.notEqual(JSON.parse(secondRequest.payload.body).sessionId,JSON.parse(firstRequest.payload.body).sessionId);
   await allow();await b.locator('.mobile-remote-controls').waitFor();
   const oldConsent=packets('remote_consent').at(-1);
-  await a.evaluate(()=>window.__holdVerification=true);await b.locator('.mobile-trackpad-buttons button').first().click();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('slow first signature cannot reorder later pointer release',await a.evaluate(()=>window.__nativeRemote.next===2));
+  await a.evaluate(()=>window.__holdVerification=true);await b.locator('.mobile-trackpad-buttons button').first().tap();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('slow first signature cannot reorder later pointer release',await a.evaluate(()=>window.__nativeRemote.next===2));
   const oldInput=packets('remote_input').at(-1);check('Android mouse click reaches mocked Windows owner only after consent',await ownerCount()===2);
-  await b.locator('.mobile-remote-controls button').filter({hasText:/keyboard/i}).click();await b.locator('.mobile-remote-keyboard button').first().click();await a.waitForFunction(()=>window.__mockCalls.some(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key'));check('Android keyboard reaches mocked Windows owner',true);
+  const pad=b.locator('.mobile-trackpad');await pad.scrollIntoViewIfNeeded();const box=await pad.boundingBox();const cdp=await contextB.newCDPSession(b);const x=box.x+box.width*.3,y=box.y+box.height*.5;await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+35,y:y+5}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await a.waitForFunction(()=>window.__mockCalls.some(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='mouseMove'));check('mobile touch trackpad drag maps to a mocked Windows pointer movement',true);await cdp.detach();await b.waitForTimeout(500);
+  const keyboardToggle=b.locator('.mobile-remote-controls button').filter({hasText:/keyboard/i});await keyboardToggle.tap();assert.equal(await keyboardToggle.getAttribute('aria-expanded'),'true');await b.locator('.mobile-remote-keyboard button').first().tap().catch(async error=>{console.error('Android keyboard state',await b.locator('body').innerText());throw error;});await a.waitForFunction(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length>=2);check('Android keyboard touch sends one press and release',await a.evaluate(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length===2));
   await a.locator('.call-remote-strip .remote-control-btn--danger').click();await b.locator('.mobile-remote-controls').waitFor({state:'detached'});
   const oldStop=packets('remote_stop').at(-1);const afterStop=await ownerCount();await replay(a,oldInput);await replay(b,oldConsent);await b.waitForTimeout(300);check('revoked input and stale consent ignored',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').count()===0);
   await request();await a.locator('.remote-consent').waitFor();await replay(b,oldConsent);await b.waitForTimeout(200);check('old consent cannot authorize the next request',await b.locator('.mobile-remote-controls').count()===0);
   await allow();await b.locator('.mobile-remote-controls').waitFor();await replay(a,oldInput);await replay(b,oldStop);await b.waitForTimeout(300);check('old signed input and stop cannot act on newer grant',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').isVisible());
-  await b.locator('.mobile-trackpad-buttons button').first().click();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('new explicitly granted session remains functional',true);
+  await b.locator('.mobile-trackpad-buttons button').first().tap();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('new explicitly granted session remains functional',true);
   await a.locator('.call-control--hangup').click();await b.locator('.mobile-remote-controls').waitFor({state:'detached'});check('call end removes Android control immediately',true);
   console.log('Cross-platform remote assistance checks passed:',passed);
 }finally{await browser.close();}
