@@ -45,6 +45,7 @@ pub fn app(state: AppState) -> Router {
         .route("/messages/conversations/{id}", get(routes::messages::conversation_by_id))
         .route("/messages/conversations/{id}/preferences", get(routes::conversation_preferences::get).patch(routes::conversation_preferences::set))
         .route("/messages/conversations/{id}/clear", post(routes::conversation_preferences::clear))
+        .route("/messages/conversations/{id}/clear-both", post(routes::conversation_preferences::clear_both))
         .route("/messages/{id}/pin", axum::routing::put(routes::conversation_preferences::pin_message))
         .route("/messages/conversations", get(routes::messages::list_conversations))
         .route("/messages", get(routes::messages::history).post(routes::messages::send))

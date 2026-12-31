@@ -6,6 +6,7 @@ All endpoints below require the existing Bearer session. All changes are scoped 
 - `GET /messages/conversations/{id}/preferences`: `{pinned, clearedAt, pinnedMessageIds}`.
 - `PATCH /messages/conversations/{id}/preferences`: `{"pinned":true|false}`.
 - `POST /messages/conversations/{id}/clear`: clear **my history only**, not the peer's; returns preferences. Prior messages are hidden by the saved timestamp (including history pages and attachment reads). The peer retains their history. Updated clients must remove cached messages at or before `clearedAt`.
+- `POST /messages/conversations/{id}/clear-both`: requires `{"confirmBoth":true}`; clears the live history for both direct members, tombstones content, removes reactions, receipts and attachment metadata/files and sends private `conversation.preferences` events to both. Backups and independently exported copies follow existing retention.
 - `PUT /messages/{messageId}/pin`: `{"pinned":true|false}`; personal message pins limited to 100 per chat.
 - `GET /messages/conversations` includes the three preferences above and returns pinned chats first. Older clients may ignore the additional response fields.
 - Registration: 3–32 ASCII lowercase username characters, starts with a letter, remaining characters a–z, 0–9, underscore, dot, hyphen; password 12–128 printable ASCII. Existing login remains compatible. Registration/global limit increased from 10 to 20/hour; login and registration 429 responses include `Retry-After` and `retryAfterSeconds`.

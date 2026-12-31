@@ -170,6 +170,11 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             event = events.recv() => {
                 match event {
                     Ok(event) if event.recipient_id == user_id => {
+                        // A queued message may precede a concurrent history clear.
+                        // Never re-send its body to a member who cleared it.
+                        let visible=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2 AND (cm.cleared_at IS NULL OR $3>cm.cleared_at))")
+                            .bind(event.conversation_id).bind(user_id).bind(event.message.created_at).fetch_one(&state.db).await.unwrap_or(false);
+                        if !visible { continue; }
                         let active_elsewhere = state.has_active_dialog(user_id, event.conversation_id).await;
                         let payload = IncomingEvent {
                             event: event.event,
@@ -188,6 +193,15 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             action_event = message_action_events.recv() => {
                 match action_event {
                     Ok(payload) if payload.get("recipientId").and_then(|v| v.as_str()).and_then(|v| Uuid::parse_str(v).ok()) == Some(user_id) => {
+                        // Preference changes contain no message id; the recipient filter
+                        // above is sufficient. Queued reaction/receipt events must also
+                        // re-check the currently visible, undeleted message.
+                        if let Some(value) = payload.get("messageId") {
+                            let Some(message_id) = value.as_str().and_then(|id| Uuid::parse_str(id).ok()) else { continue; };
+                            let visible = sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND cm.user_id=$2 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
+                                .bind(message_id).bind(user_id).fetch_one(&state.db).await.unwrap_or(false);
+                            if !visible { continue; }
+                        }
                         let Ok(json) = serde_json::to_string(&payload) else { continue; };
                         if socket.send(Message::Text(json.into())).await.is_err() { break; }
                     }

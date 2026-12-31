@@ -1,5 +1,5 @@
-//! Personal chat settings. A clear-history operation only affects the
-//! authenticated member's view; it never deletes the other member's data.
+//! Member-scoped chat settings; clear-both is a separate explicitly acknowledged
+//! operation, restricted to the two participants in a direct conversation.
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,11 @@ pub struct Preferences {
 #[derive(Deserialize)]
 pub struct PinRequest { pinned: bool }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearBothRequest { #[serde(default)] confirm_both: bool }
+
+
 async fn load(db: &PgPool, conversation_id: Uuid, user_id: Uuid) -> Result<Json<Preferences>, AppError> {
     let row = sqlx::query("SELECT cm.pinned, cm.cleared_at, ARRAY(SELECT p.message_id FROM personal_message_pins p JOIN messages m ON m.id=p.message_id WHERE p.user_id=cm.user_id AND m.conversation_id=cm.conversation_id AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) ORDER BY p.created_at DESC, p.message_id) AS pinned_message_ids FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2")
         .bind(conversation_id).bind(user_id).fetch_optional(db).await.map_err(|e| { tracing::error!(%e, "conversation preferences load failed"); AppError::Internal })?.ok_or(AppError::NotFound)?;
@@ -26,6 +31,23 @@ async fn load(db: &PgPool, conversation_id: Uuid, user_id: Uuid) -> Result<Json<
         cleared_at: row.try_get("cleared_at").map_err(|_| AppError::Internal)?,
         pinned_message_ids: row.try_get("pinned_message_ids").map_err(|_| AppError::Internal)?,
     }))
+}
+
+fn publish(state: &AppState, conversation_id: Uuid, user_id: Uuid, preferences: &Preferences) {
+    // The WS broker checks recipientId against the authenticated session.
+    // Personal pins and cutoffs must never be broadcast to the other member.
+    let _ = state.message_action_events.send(serde_json::json!({
+        "event": "conversation.preferences",
+        "recipientId": user_id,
+        "conversationId": conversation_id,
+        "preferences": preferences
+    }));
+}
+
+async fn load_and_publish(state: &AppState, conversation_id: Uuid, user_id: Uuid) -> Result<Json<Preferences>, AppError> {
+    let prefs = load(&state.db, conversation_id, user_id).await?;
+    publish(state, conversation_id, user_id, &prefs.0);
+    Ok(prefs)
 }
 
 pub async fn get(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>) -> Result<Json<Preferences>, AppError> {
@@ -38,7 +60,7 @@ pub async fn set(State(state): State<AppState>, headers: HeaderMap, Path(convers
     let result = sqlx::query("UPDATE conversation_members SET pinned=$3 WHERE conversation_id=$1 AND user_id=$2")
         .bind(conversation_id).bind(user_id).bind(input.pinned).execute(&state.db).await.map_err(|_| AppError::Internal)?;
     if result.rows_affected() != 1 { return Err(AppError::NotFound); }
-    load(&state.db, conversation_id, user_id).await
+    load_and_publish(&state, conversation_id, user_id).await
 }
 
 pub async fn clear(State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>) -> Result<Json<Preferences>, AppError> {
@@ -50,7 +72,59 @@ pub async fn clear(State(state): State<AppState>, headers: HeaderMap, Path(conve
     sqlx::query("DELETE FROM personal_message_pins p USING messages m WHERE p.message_id=m.id AND m.conversation_id=$1 AND p.user_id=$2")
         .bind(conversation_id).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     tx.commit().await.map_err(|_| AppError::Internal)?;
-    load(&state.db, conversation_id, user_id).await
+    load_and_publish(&state, conversation_id, user_id).await
+}
+
+/// Clear the shared live history of exactly two direct-chat members. This
+/// requires a separate explicit acknowledgement. It never grants access to
+/// another chat or removes a peer/account; new messages remain possible.
+pub async fn clear_both(
+    State(state): State<AppState>, headers: HeaderMap, Path(conversation_id): Path<Uuid>,
+    Json(input): Json<ClearBothRequest>,
+) -> Result<Json<Preferences>, AppError> {
+    let user_id = authenticated_user(&state, &headers).await?;
+    if !input.confirm_both { return Err(AppError::BadRequest); }
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    // Serialize with send/upload before reading the membership or cutoff.
+    let direct: Option<Uuid> = sqlx::query_scalar("SELECT c.id FROM conversations c WHERE c.id=$1 AND c.type='direct' AND EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=c.id AND cm.user_id=$2) FOR UPDATE OF c")
+        .bind(conversation_id).bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if direct.is_none() { return Err(AppError::NotFound); }
+    let members: Vec<Uuid> = sqlx::query_scalar("SELECT user_id FROM conversation_members WHERE conversation_id=$1 ORDER BY user_id FOR UPDATE")
+        .bind(conversation_id).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    if members.len()!=2 || !members.contains(&user_id) { return Err(AppError::NotFound); }
+    let cutoff: DateTime<Utc> = sqlx::query_scalar("SELECT GREATEST(clock_timestamp(), COALESCE(max(cleared_at), clock_timestamp())) FROM conversation_members WHERE conversation_id=$1")
+        .bind(conversation_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("UPDATE conversation_members SET cleared_at=$2 WHERE conversation_id=$1")
+        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("DELETE FROM personal_message_pins p USING messages m WHERE p.message_id=m.id AND m.conversation_id=$1 AND m.created_at<=$2")
+        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    // Tombstone live message contents for both users; attachment metadata is
+    // removed atomically with the database update. Prior backups retain their
+    // normal retention policy, and exported/saved copies cannot be recalled.
+    sqlx::query("UPDATE messages SET deleted_at=COALESCE(deleted_at,$2), content='Сообщение удалено' WHERE conversation_id=$1 AND created_at<=$2")
+        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    // These are user-visible history metadata too. Remove only actions on the
+    // tombstoned messages, not receipts or reactions on subsequent/other chats.
+    sqlx::query("DELETE FROM message_reactions r USING messages m WHERE r.message_id=m.id AND m.conversation_id=$1 AND m.created_at<=$2")
+        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    sqlx::query("DELETE FROM message_receipts r USING messages m WHERE r.message_id=m.id AND m.conversation_id=$1 AND m.created_at<=$2")
+        .bind(conversation_id).bind(cutoff).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    let storage_keys: Vec<String> = sqlx::query_scalar("DELETE FROM attachments a USING messages m WHERE a.message_id=m.id AND m.conversation_id=$1 AND m.created_at<=$2 RETURNING a.storage_key")
+        .bind(conversation_id).bind(cutoff).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
+    tx.commit().await.map_err(|_| AppError::Internal)?;
+    // Notify both participants and all their connected devices, using each
+    // member's own preferences. Other chats and unread state are untouched.
+    for member in members.into_iter().filter(|member|*member!=user_id) {
+        if let Ok(prefs)=load(&state.db, conversation_id, member).await { publish(&state, conversation_id, member, &prefs.0); }
+    }
+    for key in storage_keys {
+        if let Some(path)=super::messages::attachment_storage_path(&state.storage_dir, &key) {
+            if let Err(error)=tokio::fs::remove_file(path).await {
+                if error.kind()!=std::io::ErrorKind::NotFound { tracing::warn!(%error, "clear-both attachment cleanup failed"); }
+            }
+        }
+    }
+    load_and_publish(&state,conversation_id,user_id).await
 }
 
 pub async fn pin_message(State(state): State<AppState>, headers: HeaderMap, Path(message_id): Path<Uuid>, Json(input): Json<PinRequest>) -> Result<Json<Preferences>, AppError> {
@@ -74,5 +148,5 @@ pub async fn pin_message(State(state): State<AppState>, headers: HeaderMap, Path
             .bind(user_id).bind(message_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     }
     tx.commit().await.map_err(|_| AppError::Internal)?;
-    load(&state.db, conversation_id, user_id).await
+    load_and_publish(&state, conversation_id, user_id).await
 }

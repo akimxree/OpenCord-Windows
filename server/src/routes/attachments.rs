@@ -264,9 +264,15 @@ pub async fn upload(
         }
     };
 
+    if let Err(error)=sqlx::query("SELECT id FROM conversations WHERE id=$1 FOR UPDATE")
+        .bind(query.conversation_id).execute(&mut *tx).await {
+        let _ = fs::remove_file(&final_path).await;
+        tracing::error!(%error, "attachment conversation lock failed");
+        return Err(AppError::Internal);
+    }
     let message_row = match sqlx::query(
-        "INSERT INTO messages (id, conversation_id, sender_id, content) \
-         VALUES ($1, $2, $3, $4) RETURNING id, sender_id, content, created_at"
+        "INSERT INTO messages (id, conversation_id, sender_id, content, created_at) \
+         VALUES ($1, $2, $3, $4, clock_timestamp()) RETURNING id, sender_id, content, created_at"
     )
     .bind(message_id)
     .bind(query.conversation_id)

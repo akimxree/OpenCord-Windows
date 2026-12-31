@@ -106,6 +106,20 @@ async fn message_context(
     Ok((row.try_get("conversation_id").map_err(|_| AppError::Internal)?, row.try_get("sender_id").map_err(|_| AppError::Internal)?))
 }
 
+/// Lock the message before adding actions. Shared clearing tombstones message
+/// rows under the same lock, so a concurrent write cannot re-create erased
+/// reactions/receipts after the deletion commits.
+async fn lock_message_context(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    message_id: Uuid,
+    user_id: Uuid,
+) -> Result<(Uuid, Uuid), AppError> {
+    let row = sqlx::query("SELECT m.conversation_id,m.sender_id FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 WHERE m.id=$1 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) FOR UPDATE OF m")
+        .bind(message_id).bind(user_id).fetch_optional(&mut **tx).await
+        .map_err(|error| { tracing::error!(%error, "message action lock failed"); AppError::Internal })?.ok_or(AppError::NotFound)?;
+    Ok((row.try_get("conversation_id").map_err(|_| AppError::Internal)?, row.try_get("sender_id").map_err(|_| AppError::Internal)?))
+}
+
 async fn publish_event(
     state: &AppState,
     conversation_id: Uuid,
@@ -155,18 +169,19 @@ pub async fn add_reaction(
     Json(input): Json<ReactionRequest>,
 ) -> Result<(StatusCode, Json<ReactionDto>), AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let (conversation_id, _) = message_context(&state, message_id, user_id).await?;
     let emoji = input.emoji.trim();
     if emoji.is_empty() || emoji.chars().count() > 8 || emoji.chars().any(char::is_control) {
         return Err(AppError::BadRequest);
     }
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let (conversation_id, _) = lock_message_context(&mut tx, message_id, user_id).await?;
     let row = sqlx::query(
         "INSERT INTO message_reactions (id, message_id, user_id, emoji) VALUES ($1,$2,$3,$4) \
          ON CONFLICT (message_id,user_id,emoji) DO UPDATE SET emoji=EXCLUDED.emoji \
          RETURNING user_id, emoji, created_at"
     )
     .bind(Uuid::new_v4()).bind(message_id).bind(user_id).bind(emoji)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|error| { tracing::error!(%error, "reaction insert failed"); AppError::Internal })?;
     let reaction = ReactionDto {
@@ -174,6 +189,7 @@ pub async fn add_reaction(
         emoji: row.try_get("emoji").map_err(|_| AppError::Internal)?,
         created_at: row.try_get("created_at").map_err(|_| AppError::Internal)?,
     };
+    tx.commit().await.map_err(|_| AppError::Internal)?;
     publish_event(&state, conversation_id, serde_json::json!({
         "event":"message.reaction_added", "conversationId":conversation_id,
         "messageId":message_id, "userId":user_id, "emoji":reaction.emoji,
@@ -236,21 +252,22 @@ async fn mark_receipt(
     read: bool,
 ) -> Result<Json<ReceiptDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
-    let (conversation_id, sender_id) = message_context(&state, message_id, user_id).await?;
+    let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
+    let (conversation_id, sender_id) = lock_message_context(&mut tx, message_id, user_id).await?;
     if sender_id == user_id { return Err(AppError::BadRequest); }
     // Backfill a receipt for messages created before this feature was enabled.
     sqlx::query(
         "INSERT INTO message_receipts (message_id, recipient_id) VALUES ($1,$2) \
          ON CONFLICT (message_id,recipient_id) DO NOTHING"
     )
-    .bind(message_id).bind(user_id).execute(&state.db).await
+    .bind(message_id).bind(user_id).execute(&mut *tx).await
     .map_err(|error| { tracing::error!(%error, "receipt initialization failed"); AppError::Internal })?;
     let sql = if read {
         "UPDATE message_receipts SET delivered_at=COALESCE(delivered_at,now()), read_at=COALESCE(read_at,now()) WHERE message_id=$1 AND recipient_id=$2 RETURNING recipient_id,delivered_at,read_at"
     } else {
         "UPDATE message_receipts SET delivered_at=COALESCE(delivered_at,now()) WHERE message_id=$1 AND recipient_id=$2 RETURNING recipient_id,delivered_at,read_at"
     };
-    let row = sqlx::query(sql).bind(message_id).bind(user_id).fetch_optional(&state.db).await
+    let row = sqlx::query(sql).bind(message_id).bind(user_id).fetch_optional(&mut *tx).await
         .map_err(|error| { tracing::error!(%error, "receipt update failed"); AppError::Internal })?
         .ok_or(AppError::NotFound)?;
     let receipt = ReceiptDto {
@@ -258,6 +275,7 @@ async fn mark_receipt(
         delivered_at: row.try_get("delivered_at").map_err(|_| AppError::Internal)?,
         read_at: row.try_get("read_at").map_err(|_| AppError::Internal)?,
     };
+    tx.commit().await.map_err(|_| AppError::Internal)?;
     publish_event(&state, conversation_id, serde_json::json!({
         "event":"message.receipt_updated", "conversationId":conversation_id,
         "messageId":message_id, "recipientId":user_id,
@@ -302,6 +320,8 @@ async fn mark_receipt_batch(
              FROM messages m \
              JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 \
              WHERE m.id = ANY($1) AND m.sender_id<>$2 AND m.deleted_at IS NULL \
+             AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) \
+             ORDER BY m.id FOR UPDATE OF m \
          ), inserted AS ( \
              INSERT INTO message_receipts (message_id, recipient_id) \
              SELECT id, $2 FROM eligible ON CONFLICT (message_id, recipient_id) DO NOTHING \

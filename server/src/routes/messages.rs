@@ -509,13 +509,14 @@ pub async fn send(
     // Idempotent retry: the same client-generated UUID must return the already
     // stored message instead of inserting a duplicate.
     if let Some(client_id) = input.client_id {
-        if let Some(row) = sqlx::query("SELECT id, conversation_id FROM messages WHERE sender_id=$1 AND client_id=$2")
+        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
             .bind(user_id).bind(client_id).fetch_optional(&state.db).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency lookup failed"); AppError::Internal })?
         {
             let existing_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
             let existing_conversation: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
             if existing_conversation != input.conversation_id { return Err(AppError::BadRequest); }
+            if !row.try_get::<bool, _>("visible").map_err(|_| AppError::Internal)? { return Err(AppError::Conflict); }
             let message = fetch_message(&state.db, existing_id).await?;
             return Ok((StatusCode::OK, Json(message)));
         }
@@ -532,6 +533,9 @@ pub async fn send(
 
     let id = Uuid::new_v4();
     let mut tx = state.db.begin().await.map_err(|e| { tracing::error!(error = %e, "message transaction begin failed"); AppError::Internal })?;
+    // A clear-for-both and an in-flight message must order unambiguously.
+    sqlx::query("SELECT id FROM conversations WHERE id=$1 FOR UPDATE")
+        .bind(input.conversation_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
 
     if let Some(client_id) = input.client_id {
         // Serialize concurrent retries of the same client id on a transaction
@@ -540,21 +544,27 @@ pub async fn send(
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(&lock_key).execute(&mut *tx).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency lock failed"); AppError::Internal })?;
-        if let Some(row) = sqlx::query("SELECT id, conversation_id FROM messages WHERE sender_id=$1 AND client_id=$2")
+        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
             .bind(user_id).bind(client_id).fetch_optional(&mut *tx).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency recheck failed"); AppError::Internal })?
         {
             let existing_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
             let existing_conversation: Uuid = row.try_get("conversation_id").map_err(|_| AppError::Internal)?;
             if existing_conversation != input.conversation_id { return Err(AppError::BadRequest); }
+            if !row.try_get::<bool, _>("visible").map_err(|_| AppError::Internal)? { return Err(AppError::Conflict); }
             tx.rollback().await.ok();
             let message = fetch_message(&state.db, existing_id).await?;
             return Ok((StatusCode::OK, Json(message)));
         }
     }
 
+    if let Some(reply_id)=input.reply_to_message_id {
+        let reply_is_valid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
+            .bind(reply_id).bind(input.conversation_id).bind(user_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
+        if !reply_is_valid { return Err(AppError::BadRequest); }
+    }
     sqlx::query(
-        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id, client_id) VALUES ($1, $2, $3, $4, $5, $6)"
+        "INSERT INTO messages (id, conversation_id, sender_id, content, reply_to_message_id, client_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp())"
     )
     .bind(id).bind(input.conversation_id).bind(user_id).bind(content).bind(input.reply_to_message_id).bind(input.client_id)
     .execute(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
@@ -672,7 +682,7 @@ pub async fn delete(
 
 /// Only a server-generated UUID storage key maps to a file inside storage_dir;
 /// anything else (path separators, relative segments) is rejected.
-fn attachment_storage_path(storage_dir: &std::path::Path, storage_key: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn attachment_storage_path(storage_dir: &std::path::Path, storage_key: &str) -> Option<std::path::PathBuf> {
     let id = Uuid::parse_str(storage_key).ok()?;
     Some(storage_dir.join(id.to_string()))
 }
