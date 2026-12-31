@@ -1,7 +1,7 @@
 name: Validate Windows client
 on:
   push:
-    branches: [test, stable]
+    branches: [test, stable, 'stem/opencord-0.5.0-*']
   pull_request:
     branches: [test, stable]
 jobs:
