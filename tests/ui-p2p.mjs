@@ -11,6 +11,7 @@ const origin = new URL(PAGE_URL).origin;
 
 function mockTauri(user) {
   window.__OPEN_CORD_TEST_P2P__=true;localStorage.setItem('opencord.locale','ru');
+  window.__communityControlSends=[];
   const callbacks = new Map();
   let nextId = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -19,7 +20,8 @@ function mockTauri(user) {
     transformCallback(cb) { const id = nextId++; callbacks.set(id, cb); return id; },
     unregisterCallback(id) { callbacks.delete(id); },
     convertFileSrc(p) { return p; },
-    invoke: async (cmd) => {
+    invoke: async (cmd,args) => {
+      if(cmd==='p2p_control_send')window.__communityControlSends.push(args);
       switch (cmd) {
         case 'auth_restore': return user;
         case 'server_config_get': return { current: 'https://chat.example.test', stored: null, defaultUrl: 'https://chat.example.test', source: 'default' };
@@ -149,6 +151,50 @@ try {
   await guest.getByTestId('p2p-message').filter({ hasText: 'Ответ владельца' }).waitFor({ timeout: 15000 });
   check('host message delivered to guest', true);
 
+  // Manual codes do not authenticate a direct-message account. Reopening must
+  // preserve the admission and history without automatically contacting it.
+  const guestName='@boris';
+  const guestRoom=()=>guest.evaluate(()=>JSON.parse(localStorage.getItem('opencord-p2p-test-rooms:22222222-2222-2222-2222-222222222222')||'[]').at(0));
+  const savedBefore=await guestRoom();
+  check('manual roster claim is not saved as verified direct-message routing', !!savedBefore&&!savedBefore.hostAccountVerified&&!savedBefore.hostAccountId);
+  async function completeManualReconnect(){
+    await guest.getByTestId('p2p-offer-code').waitFor();
+    const reconnectOffer=await guest.getByTestId('p2p-offer-code').inputValue();
+    await host.getByTestId('p2p-tab-connect').click();
+    if(await host.getByTestId('p2p-advanced').getAttribute('aria-expanded')!=='true')await host.getByTestId('p2p-advanced').click();
+    const priorAnswer=await host.getByTestId('p2p-answer-code').inputValue();
+    await host.locator('.p2p-connect textarea:not(.p2p-code)').fill(reconnectOffer);
+    await host.getByTestId('p2p-accept-offer').click();
+    await host.waitForFunction(previous=>document.querySelector('[data-testid=p2p-answer-code]')?.value!==previous,priorAnswer);
+    await guest.locator('.p2p-connect textarea:not(.p2p-code)').fill(await host.getByTestId('p2p-answer-code').inputValue());
+    await guest.getByTestId('p2p-complete-join').click();
+    await host.getByTestId('p2p-tab-members').click();
+    await host.getByTestId('p2p-participant').filter({hasText:guestName}).waitFor({timeout:20000});
+  }
+  await guest.getByTestId('p2p-room-list').click();
+  await host.getByTestId('p2p-participant').filter({hasText:guestName}).waitFor({state:'hidden',timeout:20000});
+  await guest.getByTestId('p2p-open-saved').click();
+  await guest.getByTestId('p2p-offer-code').waitFor();
+  check('unbound saved guest provides manual reconnect code without sending a DM',
+    await guest.evaluate(()=>window.__communityControlSends.length===0));
+  check('manual reconnect retains existing history before connection',
+    (await guest.getByTestId('p2p-message').count()) >= savedBefore.history.length);
+  await completeManualReconnect();
+
+  // Paste the same room invite after returning to directory; old history
+  // must survive and the owner must still consent via manual answer.
+  await guest.getByTestId('p2p-room-list').click();
+  await host.getByTestId('p2p-participant').filter({hasText:guestName}).waitFor({state:'hidden',timeout:20000});
+  await guest.getByTestId('p2p-manual-join').locator('summary').click();
+  await guest.locator('.p2p-home textarea').fill(invite);
+  await guest.getByTestId('p2p-join').click();
+  await guest.getByTestId('p2p-offer-code').waitFor();
+  check('repeated manual invite preserves the saved room and does not send a DM',
+    (await guest.getByTestId('p2p-message').count())>=savedBefore.history.length&&await guest.evaluate(()=>window.__communityControlSends.length===0));
+  await completeManualReconnect();
+  const savedAfter=await guestRoom();
+  check('manual reconnect retains all original text and same room identity',
+    savedAfter.roomId===savedBefore.roomId&&savedBefore.history.every(m=>savedAfter.history.some(n=>n.id===m.id)));
   // 7a. Switching rail tabs keeps the community room and its live session.
   await host.locator('#oc-primary-rail').getByRole('button').first().click();
   await host.waitForTimeout(250);

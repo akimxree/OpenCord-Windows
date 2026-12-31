@@ -73,6 +73,7 @@ export class P2PSession {
   private deleting = false;
   private guestRosterProof?: string;
   private expectedHostAccountId?: string;
+  private hostAccountVerified=false;
   private legacyOfferCompatible = true;
 
   private constructor(role: 'host' | 'guest', identity: P2PIdentity, account: AccountProfile, myName: string, invite: Invite, roomKey: CryptoKey, events: SessionEvents) {
@@ -129,7 +130,8 @@ export class P2PSession {
     } else if (record.guestRosterProof) {
       session.guestRosterProof = record.guestRosterProof;
       session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
-      session.expectedHostAccountId = record.hostAccountId;
+      session.hostAccountVerified = record.hostAccountVerified === true;
+      session.expectedHostAccountId = session.hostAccountVerified ? record.hostAccountId : undefined;
     }
     for (const entry of session.history) events.onMessage({ ...entry });
     try {
@@ -171,7 +173,7 @@ export class P2PSession {
       roomId: this.invite.roomId, title: this.invite.title, role: this.role,
       invite: { ...this.invite }, updatedAt: Date.now(),
       history: this.history.map(entry => ({ ...entry })),
-      hostAccountId: this.role === 'host' ? this.account.id : this.expectedHostAccountId,
+      hostAccountId: this.role === 'host' ? this.account.id : this.hostAccountVerified ? this.expectedHostAccountId : undefined,
     };
     if (this.role === 'host') saved.hostState = {
       roleDefs: this.roleDefs.map(role => ({ ...role, permissions: [...role.permissions] })),
@@ -179,7 +181,7 @@ export class P2PSession {
       memberAccounts: [...this.memberAccounts],
       banned: [...this.banned], muted: [...this.mutedSet], rosterEpoch: this.rosterEpoch,
     };
-    else saved.guestRosterProof = this.guestRosterProof!;
+    else { saved.guestRosterProof = this.guestRosterProof!; if(this.hostAccountVerified)saved.hostAccountVerified=true; }
     return saved;
   }
 
@@ -302,6 +304,8 @@ export class P2PSession {
     const expected = expectedHostAccountId ?? this.expectedHostAccountId;
     if (expected !== undefined && answer.accountId !== expected) throw new Error("Community owner account mismatch.");
     if (expected) this.expectedHostAccountId = expected;
+    // Only the authenticated direct-message answer path passes an expected account.
+    if (expectedHostAccountId) this.hostAccountVerified = true;
     if (!this.hostLink) throw new Error('Сначала создайте код подключения.');
     this.hostLink.username = answer.username;
     this.hostLink.accountId = answer.accountId;

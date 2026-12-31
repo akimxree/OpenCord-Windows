@@ -247,11 +247,11 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     const result=await P2PSession.restore(identity,account,record,events(scope,epoch));
     if(!install(result.session,identity,scope,epoch))return null;
     setInviteCode(result.inviteCode??'');setOfferCode(result.offerCode??'');setTab(record.role==='guest'?'connect':'members');
-    if(record.role==='guest'&&result.offerCode&&record.hostAccountId&&sendReconnect){
+    if(record.role==='guest'&&result.offerCode&&record.hostAccountVerified===true&&record.hostAccountId&&sendReconnect){
       const offer=makeControl(accountId,record.hostAccountId,'offer',record.roomId,result.offerCode);
       const pending={roomId:record.roomId,hostId:record.hostAccountId,exchangeId:offer.exchangeId,expiresAt:offer.expiresAt,offer,sent:false};
       pendingGuest.current=pending;await sendGuestExchange(pending,scope);
-    }else if(record.role==='guest')setStatus(tr("Для соединения нужен владелец. Используйте ручное подключение в расширенном разделе.","The owner must be online. Manual connection is available under Advanced."));
+    }else if(record.role==='guest'){setAdvanced(true);setStatus(tr("Для соединения нужен владелец. Используйте ручное подключение в расширенном разделе.","The owner must be online. Manual connection is available under Advanced."));}
     return result.session;
   }
 
@@ -266,11 +266,18 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
 
   const startGuest=()=>operation(async scope=>{
     if(!identity)return;
+    const invite=await decodeInvite(inviteInput,identity);
+    const known=roomsRef.current.find(room=>room.roomId===invite.roomId);
+    if(known){
+      // A repeated manual code must not replace the room's saved membership or history.
+      if(known.invite.hostPub!==invite.hostPub||known.invite.secret!==invite.secret)throw new Error('Saved community identity mismatch.');
+      if(known.role==='host')throw new Error(tr("Это ваше сохранённое сообщество. Откройте его из списка.","This is your saved community. Open it from the list."));
+      await activateSaved(known,scope,false);setAdvanced(true);return;
+    }
     resetRoom();const epoch=sessionEpoch.current;
     const result=await P2PSession.guest(identity,account,inviteInput,events(scope,epoch));
     if(install(result.session,identity,scope,epoch)){setOfferCode(result.offerCode);setTab('connect');setAdvanced(true);setStatus(tr("Передайте код владельцу сообщества.","Send the connection code to the community owner."));}
   });
-
   const finishJoin=()=>operation(async()=>{
     const session=sessionRef.current;if(!session)return;
     await session.completeJoin(answerInput);if(sessionRef.current===session)setAnswerInput('');
@@ -300,9 +307,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     if(known){
       // Never re-create an already saved guest session from a bearer invite:
       // that would replace its encrypted history and prior admission proof.
-      const priorVerifiedExchange=controls.some(previous=>validReceipt(previous,accountId)&&previous.control.kind==='answer'
-        &&previous.control.roomId===known.roomId&&previous.control.senderId===c.senderId&&previous.control.targetId===accountId);
-      const automatic=!!known.hostAccountId&&priorVerifiedExchange;
+      const automatic=known.hostAccountVerified===true&&known.hostAccountId===c.senderId;
       await activateSaved(known,scope,automatic);
       if(!automatic){
         setAdvanced(true);setStatus(tr("Сообщество уже сохранено. Для ранее ручного подключения используйте расширенный раздел, чтобы сохранить историю.","This community is already saved. Use Advanced for a previously manual connection to retain its history."));
@@ -355,7 +360,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
     attempted.current.add(candidate.messageId);
     void operation(async scope=>{
       const c=candidate.control,record=roomsRef.current.find(room=>room.role==='guest'&&room.roomId===c.roomId);
-      if(!record?.hostAccountId||!await verifyDeletionControl(identity,c,record.invite.hostPub,record.hostAccountId,accountId,record.roomId))return;
+      if(record?.hostAccountVerified!==true||!record.hostAccountId||!await verifyDeletionControl(identity,c,record.invite.hostPub,record.hostAccountId,accountId,record.roomId))return;
       if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
       if(sessionRef.current?.invite.roomId===c.roomId)resetRoom();
       await updateRegistry(scope,current=>current.filter(room=>room.roomId!==c.roomId));

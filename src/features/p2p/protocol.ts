@@ -78,6 +78,8 @@ export type SavedCommunity = {
   updatedAt: number;
   history: ChatEntry[];
   hostAccountId?: string;
+  /** Present only after authenticated encrypted direct-message answer. */
+  hostAccountVerified?: true;
   hostState?: SavedHostState;
   guestRosterProof?: string;
 };
@@ -210,7 +212,7 @@ export async function validateSavedCommunity(value: unknown, identity: P2PIdenti
   const invite = await verifyInviteRecord(record.invite, identity, true);
   if (record.roomId !== invite.roomId || record.title !== invite.title) throw new Error('Saved community identity mismatch.');
   if (record.role === 'host') {
-    if (invite.hostPub !== identity.pub || record.hostAccountId !== accountId || record.guestRosterProof !== undefined) throw new Error('Saved community owner mismatch.');
+    if (invite.hostPub !== identity.pub || record.hostAccountId !== accountId || record.hostAccountVerified !== undefined || record.guestRosterProof !== undefined) throw new Error('Saved community owner mismatch.');
     const state = record.hostState;
     if (!state || !validRoles(state.roleDefs) || !safeEpoch(state.rosterEpoch)
       || !Array.isArray(state.memberRoles) || state.memberRoles.length > P2P_LIMITS.maxSavedMembers
@@ -232,7 +234,7 @@ export async function validateSavedCommunity(value: unknown, identity: P2PIdenti
       || new Set(state.memberAccounts.map(([pub]) => pub)).size !== state.memberAccounts.length
       || !state.memberAccounts.some(([pub,id]) => pub === identity.pub && id === accountId)) throw new Error('Invalid saved member roles.');
   } else {
-    if (invite.hostPub === identity.pub || record.hostState !== undefined || !boundedString(record.guestRosterProof, 131072)) throw new Error('Invalid saved guest community.');
+    if (invite.hostPub === identity.pub || record.hostState !== undefined || (record.hostAccountVerified !== undefined && (record.hostAccountVerified !== true || !boundedString(record.hostAccountId,128))) || !boundedString(record.guestRosterProof, 131072)) throw new Error('Invalid saved guest community.');
     const roster = await verifyRoster(identity, invite, record.guestRosterProof!);
     const host = roster?.members.find(member => member.pub === invite.hostPub);
     const guest = roster?.members.find(member => member.pub === identity.pub);

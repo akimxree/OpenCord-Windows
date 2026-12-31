@@ -73,7 +73,7 @@ try{
  const answer=await accept(host,offer,'guest');
  await assert.rejects(complete(guest,answer,'stranger'),/owner account mismatch/);pass(true,'E2EE owner account mismatch rejects signed answer');
  await complete(guest,answer,'owner');await waitSaved(guest);
- let g=await saved(guest);pass(JSON.parse(g.guestRosterProof).members.some(m=>m.pub===g.devicePub&&m.accountId==='guest')&&g.hostAccountId==='owner','guest persists only after host-signed roster admits device/account');
+ let g=await saved(guest);pass(JSON.parse(g.guestRosterProof).members.some(m=>m.pub===g.devicePub&&m.accountId==='guest')&&g.hostAccountId==='owner'&&g.hostAccountVerified===true,'guest persists only after host-signed roster admits device/account');
  const expOffer=await startGuest(expelled,initial);const expAnswer=await accept(host,expOffer,'expelled');await complete(expelled,expAnswer,'owner');await waitSaved(expelled);
  const expelledRecord=await saved(expelled);
  pass(await evaluate(host,()=>window.qa.session.hasKnownMemberAccount('guest')&&window.qa.session.hasKnownMemberAccount('expelled')),'accepted E2EE accounts bound to admitted device keys');

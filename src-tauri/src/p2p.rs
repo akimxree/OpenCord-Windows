@@ -138,6 +138,9 @@ fn validate_room_record(room:&Value, account_id:&str, device_pub:&str)->Result<S
     let title=raw.get("title").and_then(Value::as_str).filter(|s|valid_title(s)).ok_or_else(invalid)?;
     let role=raw.get("role").and_then(Value::as_str).filter(|x|matches!(*x,"host"|"guest")).ok_or_else(invalid)?;
     if raw.get("updatedAt").and_then(safe_time).is_none(){return Err(invalid());}
+    if let Some(verified)=raw.get("hostAccountVerified") {
+        if role!="guest"||verified.as_bool()!=Some(true)||!raw.get("hostAccountId").and_then(Value::as_str).is_some_and(valid_id){return Err(invalid());}
+    }
     if let Some(host)=raw.get("hostAccountId") {
         let host_id=host.as_str().filter(|s|valid_id(s)).ok_or_else(invalid)?;
         if role=="host"&&host_id!=account_id{return Err(invalid());}
@@ -432,6 +435,12 @@ mod tests{
         let guest=json!({"v":1,"accountId":"bob","devicePub":guest_pub,"roomId":room_id,"title":"Synthetic Room","role":"guest",
             "updatedAt":1700000000000i64,"history":[],"invite":room["invite"],"hostAccountId":"alice","guestRosterProof":proof});
         assert!(validate_rooms(&[guest.clone()],"bob",&guest_pub).is_ok());
+        let mut verified=guest.clone();verified["hostAccountVerified"]=json!(true);
+        assert!(validate_rooms(&[verified.clone()],"bob",&guest_pub).is_ok());
+        verified.as_object_mut().unwrap().remove("hostAccountId");
+        assert!(validate_rooms(&[verified],"bob",&guest_pub).is_err());
+        let mut unbound=guest.clone();unbound.as_object_mut().unwrap().remove("hostAccountId");
+        assert!(validate_rooms(&[unbound],"bob",&guest_pub).is_ok());
         // This is the actual serialization behavior of encrypted native JSON:
         // surrounding keys reorder; the proof string is byte-for-byte intact.
         let roundtrip:Value=serde_json::from_str(&serde_json::to_string(&guest).unwrap()).unwrap();
