@@ -166,6 +166,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const screenStartBusy = useRef(false);
+  const screenStopBusy = useRef(false);
   const screenStatsTimerRef = useRef<number | null>(null);
   const screenSenderParametersRef = useRef<RTCRtpSendParameters | null>(null);
   const screenStatsPreviousRef = useRef<{ timestamp: number; bytesSent: number } | null>(null);
@@ -713,7 +715,10 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
 
   const stopScreenShare = useCallback(async () => {
     const screenStream = screenStreamRef.current;
-    if (!screenStream) return;
+    if (!screenStream || screenStopBusy.current) return;
+    screenStopBusy.current = true;
+    const activeConnection = peerConnectionRef.current;
+    try {
     if (screenStatsTimerRef.current !== null) window.clearInterval(screenStatsTimerRef.current);
     screenStatsTimerRef.current = null;
     screenStatsPreviousRef.current = null;
@@ -724,7 +729,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (videoSender) {
-      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null);
+      await videoSender.replaceTrack(cameraEnabledRef.current ? cameraTrack : null).catch(() => undefined);
+      if (peerConnectionRef.current !== activeConnection) return;
       const previous = screenSenderParametersRef.current;
       if (previous) {
         try { await videoSender.setParameters(previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
@@ -755,12 +761,14 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       localVideoRef.current.srcObject = localStreamRef.current;
       void localVideoRef.current.play().catch(() => undefined);
     }
+    } finally { screenStopBusy.current = false; }
   }, [sendSignal]);
 
   const startScreenShare = useCallback(async () => {
     if (callRef.current.status !== 'connected') {
       throw new Error('Демонстрация экрана доступна во время активного звонка.');
     }
+    if (screenStartBusy.current || screenStopBusy.current || screenStreamRef.current) return;
     if (!navigator.mediaDevices?.getDisplayMedia) {
       throw new Error('Захват экрана недоступен в текущей версии WebView2.');
     }
@@ -769,7 +777,11 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     // Create/resume the Web Audio graph while the click still has user
     // activation. Otherwise the system-audio graph can stay suspended after
     // the screen picker closes and the remote side receives silence.
+    const activeConnection = peerConnectionRef.current;
+    const callIdAtStart = callRef.current.callId;
+    const stillCurrent = () => peerConnectionRef.current === activeConnection && Boolean(activeConnection) && callRef.current.callId === callIdAtStart && callRef.current.status === 'connected';
     const preparedAudioContext = screenAudioEnabled ? new AudioContext() : null;
+    screenStartBusy.current = true;
     if (preparedAudioContext) {
       try {
         if (preparedAudioContext.state === 'suspended') await preparedAudioContext.resume();
@@ -794,17 +806,24 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         monitorTypeSurfaces: 'include',
       };
       displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+      if (!stillCurrent()) { displayStream.getTracks().forEach(track => track.stop()); throw new Error('call.shareUnavailable'); }
     } catch (error) {
+      screenStartBusy.current = false;
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       throw error;
     }
     const displayTrack = displayStream.getVideoTracks()[0];
-    if (!displayTrack) {
+    if (!displayTrack || displayTrack.readyState !== 'live') {
+      screenStartBusy.current = false;
       displayStream.getTracks().forEach((track) => track.stop());
       if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
       throw new Error('Не удалось получить видеопоток экрана.');
     }
+    let displayRevoked = false;
+    displayTrack.onended = () => { displayRevoked = true; if (screenStreamRef.current === displayStream && !screenStartBusy.current) void stopScreenShare(); };
+    const assertLiveCapture = () => { if (!stillCurrent() || displayRevoked || displayTrack.readyState !== 'live') throw new Error('call.shareUnavailable'); };
     try {
+      assertLiveCapture();
       if (preparedAudioContext) screenAudioContextRef.current = preparedAudioContext;
       // Detail mode keeps small text and window borders sharp.  Motion mode
       // favours smooth camera-like movement and makes desktop text blurry.
@@ -826,7 +845,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       // sending bitrate to the available network capacity.
       (senderParameters as RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' }).degradationPreference = 'maintain-resolution';
       await videoSender.setParameters(senderParameters);
+      assertLiveCapture();
       await videoSender.replaceTrack(displayTrack);
+      assertLiveCapture();
       screenStreamRef.current = displayStream;
       setScreenQualityLabel(initialTier.label);
       const displayAudioTrack = displayStream.getAudioTracks()[0];
@@ -858,7 +879,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
           ? 'Windows не предоставила звук для выбранного источника. В окне выбора экрана включите «Поделиться системным звуком» или выберите весь экран.'
           : '');
       }
-      displayTrack.onended = () => { void stopScreenShare(); };
+      assertLiveCapture();
       setScreenSharing(true);
       const sharePeer = callRef.current.peerId || callPeerIdRef.current;
       if (callRef.current.callId && sharePeer) {
@@ -982,6 +1003,12 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         }).catch((error) => console.debug('OpenCord screen-share stats unavailable.', error));
       }, 2000);
     } catch (error) {
+      displayTrack.onended = null;
+      if (!stillCurrent()) {
+        displayStream.getTracks().forEach(track => track.stop());
+        if (preparedAudioContext) void preparedAudioContext.close().catch(() => undefined);
+        throw error;
+      }
       const previous = screenSenderParametersRef.current;
       if (previous) {
         try { await videoSender.setParameters(previous); } catch (restoreError) { console.warn('OpenCord could not roll back screen-share sender parameters.', restoreError); }
@@ -1004,6 +1031,9 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
         void localVideoRef.current.play().catch(() => undefined);
       }
       throw error;
+    } finally {
+      screenStartBusy.current = false;
+      if (displayRevoked && screenStreamRef.current === displayStream) void stopScreenShare();
     }
   }, [screenAudioEnabled, screenAudioVolume, stopScreenShare, sendSignal]);
 

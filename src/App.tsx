@@ -14,7 +14,7 @@ import { MediaPlayer } from './components/ui/MediaPlayer';
 import { ConversationAttachments, type GalleryMode } from './features/attachments/ConversationAttachments';
 import { MediaMessageRecorder, type RecordedKind } from './features/media-message/MediaMessageRecorder';
 import { P2PView } from './features/p2p/P2PView';
-import { DevBadge } from './components/ui/DevBadge';
+import { DevBadge, rolesForUsername } from './components/ui/DevBadge';
 import './App.css';
 import './styles/designer-overrides.css';
 import './styles/premium.css';
@@ -152,6 +152,16 @@ function WindowChrome() {
 export default function App() {
   const locale = useLocale();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [officialRoleOwner, setOfficialRoleOwner] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setOfficialRoleOwner(null);
+    const owner = authUser?.id;
+    if (owner) void invoke<{ current: string; defaultUrl: string }>('server_config_get').then(config => {
+      if (active && config?.current === 'https://akimx.duckdns.org') setOfficialRoleOwner(owner);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [authUser?.id]);
   const authUserIdRef=useRef<string|null>(null); const authEpochRef=useRef(0);
   if(authUserIdRef.current!==(authUser?.id??null)){authUserIdRef.current=authUser?.id??null;authEpochRef.current++;}
   const [authLoading, setAuthLoading] = useState(true);
@@ -2240,7 +2250,7 @@ export default function App() {
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
         {inboxSheetModal && <button ref={inboxTriggerRef} type="button" className={`stage-action stage-conversations${inboxOpen ? ' stage-action--selected' : ''}`} aria-label={t('inbox.conversations')} title={t('inbox.conversations')} aria-controls="oc-inbox-panel" aria-expanded={inboxOpen} onClick={() => { setInfoOpen(false); setInboxOpen((value) => !value); }}><PanelLeft size={18} /></button>}
         {!isAndroidRuntime && <span className="pc-dm-glyph" aria-hidden="true">@</span>}
-        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
+        <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name"><span className="stage-peer-name">{peerName}</span><DevBadge username={peer?.username} />{officialRoleOwner === authUser?.id && rolesForUsername(peer?.username).length > 0 && <span className="verified-mark" title={t("peer.officialRole")} aria-label={t("peer.officialRole")}><Check size={10} /></span>}</div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><button type="button" className="stage-action" aria-label={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} title={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} disabled={!conversationId} onClick={() => void toggleConversationPin()}>{conversationId && conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button><button type="button" className="stage-action" title={t('chat.clearHistory')} aria-label={t('chat.clearHistory')} disabled={!conversationId} onClick={() => conversationId&&setClearConfirm({id:conversationId,peerName,mode:'choose'})}><Trash2 size={16}/></button><button type="button" className="stage-action" aria-label={t('gallery.title')} title={t('gallery.title')} disabled={!conversationId} onClick={()=>conversationId&&setGallery({conversationId,ownerId:authUser.id,mode:'all'})}><Paperclip size={16}/></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
       {voiceCall.call.status==='idle'&&renderPinnedMessages()}

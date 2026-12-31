@@ -134,3 +134,14 @@ input[type=range]:focus-visible::-moz-range-thumb{outline:2px solid #ffc19e;outl
 @media (max-width:720px) {
   .oc-runtime--desktop .friends-view .friends-qr-actions {margin-inline:14px;}
 }
+
+/* Adjacent role badges and a reserved, separate profile hint. */
+.conversation-card-title { justify-content:flex-start; gap:4px; min-width:0; }
+.conversation-card-title strong { flex:0 1 auto; min-width:0; }
+.conversation-card-title time { flex:none; margin-left:auto; }
+.conversation-card-title .oc-dev-badge, .stage-name .oc-dev-badge { flex:0 0 auto; margin:0; }
+.stage-id-text { grid-template-columns:minmax(0,max-content) 24px; column-gap:4px; }
+.stage-name { gap:4px; min-width:0; }
+.stage-peer-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.stage-name .verified-mark { flex:0 0 14px; width:14px; height:14px; box-shadow:none !important; filter:none !important; }
+.stage-id-text .stage-presence { overflow:hidden; text-overflow:ellipsis; min-width:0; }
