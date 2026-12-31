@@ -164,14 +164,14 @@ async function verifyInviteRecord(value: unknown, identity: P2PIdentity, allowEx
   return invite;
 }
 
-export async function decodeInvite(code: string, identity: P2PIdentity): Promise<Invite> {
+export async function decodeInvite(code: string, identity: P2PIdentity, allowOwner = false): Promise<Invite> {
   const trimmed = code.trim();
   if (!trimmed.startsWith('ocp2p1:') || trimmed.length > 8192) throw new Error('Код приглашения повреждён.');
   let value: unknown;
   try { value = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed.slice(7)))); }
   catch { throw new Error('Код приглашения повреждён.'); }
   const invite = await verifyInviteRecord(value, identity, false);
-  if (invite.hostPub === identity.pub) throw new Error('Cannot join your own invitation.');
+  if (!allowOwner && invite.hostPub === identity.pub) throw new Error('Cannot join your own invitation.');
   return invite;
 }
 

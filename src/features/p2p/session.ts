@@ -8,7 +8,7 @@ import {
   P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, renewHostInvite, validateSavedCommunity,
   createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
   signRoster, verifyRoster,
-  type Invite, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission, type SavedCommunity, type Roster,
+  type Invite, type OfferCode, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission, type SavedCommunity, type Roster,
 } from './protocol';
 
 export type AccountProfile = { id?: string; username?: string; displayName: string };
@@ -24,6 +24,8 @@ export type SessionEvents = {
   onPersist?: (record: SavedCommunity) => void | Promise<void>;
   onRemoved?: (roomId: string) => void;
 };
+
+type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
 
 type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; offerCreatedAt?:number; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
 type FileAssembly = { name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number };
@@ -58,6 +60,7 @@ export class P2PSession {
   private readonly peers = new Map<string, PeerLink>();
   private readonly pending = new Map<string, PeerLink>();
   private readonly latestOffer = new Map<string, number>();
+  private readonly initialAdmissions = new Map<string, { pub: string; createdAt: number }>();
   private readonly seen = new Set<string>();
   private readonly banned = new Set<string>();
   private readonly memberRoles = new Map<string, string[]>();
@@ -75,6 +78,7 @@ export class P2PSession {
   private guestRosterProof?: string;
   private expectedHostAccountId?: string;
   private hostAccountVerified=false;
+  private authenticatedAnswerAccountId?: string;
   private legacyOfferCompatible = true;
 
   private constructor(role: 'host' | 'guest', identity: P2PIdentity, account: AccountProfile, myName: string, invite: Invite, roomKey: CryptoKey, events: SessionEvents) {
@@ -101,11 +105,19 @@ export class P2PSession {
     return { session, inviteCode: encodeInvite(invite) };
   }
 
-  static async guest(identity: P2PIdentity, account: AccountProfile, inviteCode: string, events: SessionEvents): Promise<{ session: P2PSession; offerCode: string }> {
+  static async guest(identity: P2PIdentity, account: AccountProfile, inviteCode: string, events: SessionEvents, saved?: SavedCommunity): Promise<{ session: P2PSession; offerCode: string }> {
     const invite = await decodeInvite(inviteCode, identity);
     const roomKey = await roomKeyFromInvite(invite);
     const myName = cleanName(account.displayName, 'Участник');
     const session = new P2PSession('guest', identity, account, myName, invite, roomKey, events);
+    if (saved) {
+      const record = await validateSavedCommunity(saved, identity, account.id ?? '');
+      if (record.role !== 'guest' || record.hostAccountVerified || record.roomId !== invite.roomId || record.invite.hostPub !== invite.hostPub || record.invite.secret !== invite.secret) throw new Error('Saved community identity mismatch.');
+      session.history = record.history.map(entry => ({ ...entry }));
+      session.guestRosterProof = record.guestRosterProof;
+      if (record.guestRosterProof) session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
+      for (const entry of session.history) events.onMessage({ ...entry });
+    }
     const offerCode = await session.createGuestOffer(false);
     return { session, offerCode };
   }
@@ -280,13 +292,50 @@ export class P2PSession {
     dc.onmessage = (event) => { if(this.isCurrentLink(link))void this.onWire(link, String(event.data)); };
   }
 
+  /** Validate an initial retry against an actual outgoing, still-valid
+   * authenticated DM invitation and any previous answered generation. A fresh
+   * exchange ID alone is not authorization. */
+  private async initialAdmission(
+    offer: OfferCode, accountId: string, authorization: InitialAdmissionAuthorization,
+  ): Promise<{ key: string; createdAt: number } | null> {
+    if (offer.reconnect) return null;
+    if (!offer.proof || !offer.inviteAuth || offer.createdAt === undefined) throw new Error('A signed initial admission offer is required.');
+    let signed: Invite | undefined;
+    for (const code of authorization.inviteCodes) {
+      try {
+        const candidate = await decodeInvite(code, this.identity, true);
+        if (candidate.hostPub === this.identity.pub && candidate.roomId === this.invite.roomId &&
+          candidate.secret === this.invite.secret && candidate.sig === offer.inviteAuth.sig) { signed = candidate; break; }
+      } catch { /* expired or malformed invitation cannot authorize admission */ }
+    }
+    if (!signed) throw new Error('No matching valid invitation to this account.');
+    const key = accountId + '|' + signed.sig;
+    const previous = this.initialAdmissions.get(key);
+    if (previous && (previous.pub !== offer.from || offer.createdAt <= previous.createdAt)) throw new Error('Stale or different-device initial admission.');
+    // After an owner reload, the authenticated DM answer receipts still
+    // identify the previously admitted offer generation. Validate its signed
+    // device and invitation; never trust an account claim from raw text.
+    for (const priorCode of authorization.answeredOfferCodes) {
+      let prior: OfferCode;
+      try { prior = await verifyOfferCode(this.identity, this.invite, priorCode); }
+      catch { continue; }
+      if (!prior.reconnect && prior.proof && prior.accountId === accountId && prior.inviteAuth?.sig === signed.sig &&
+          prior.createdAt !== undefined && (prior.from !== offer.from || prior.createdAt >= offer.createdAt)) {
+        throw new Error('Stale or different-device initial admission.');
+      }
+    }
+    return { key, createdAt: offer.createdAt };
+  }
+
   /** Host: accepts a signed offer code from a guest and returns the answer code to send back. */
-  async acceptOfferCode(code: string, expectedAccountId?: string, requireReconnect = false): Promise<string> {
+  async acceptOfferCode(code: string, expectedAccountId?: string, requireReconnect = false, authorization?: InitialAdmissionAuthorization): Promise<string> {
     if (this.closed || this.deleting || this.role !== "host") throw new Error("Community is closed or not owned.");
     const offer = await verifyOfferCode(this.identity, this.invite, code);
     if (this.closed) throw new Error("Community is closed.");
     if (expectedAccountId !== undefined && offer.accountId !== expectedAccountId) throw new Error("Connection account mismatch.");
-    if (requireReconnect && (!expectedAccountId || !offer.reconnect || !offer.proof)) throw new Error("A verified reconnect offer is required.");
+    const initial = authorization && expectedAccountId ? await this.initialAdmission(offer, expectedAccountId, authorization) : null;
+    if (this.closed) throw new Error("Community is closed.");
+    if (requireReconnect && !initial && (!expectedAccountId || !offer.reconnect || !offer.proof)) throw new Error("A verified reconnect offer is required.");
     const previousAccount = this.memberAccounts.get(offer.from);
     if (previousAccount !== undefined && offer.accountId !== previousAccount) throw new Error("Known member account mismatch.");
     if (offer.reconnect && expectedAccountId !== undefined && previousAccount !== expectedAccountId) throw new Error("Reconnect account is not a verified former member.");
@@ -298,13 +347,16 @@ export class P2PSession {
     const waiting = this.pending.get(offer.from);
     const previousGeneration=this.latestOffer.get(offer.from);
     const verifiedReconnect=offer.reconnect===true&&!!expectedAccountId&&previousAccount===expectedAccountId&&this.memberRoles.has(offer.from);
-    if(verifiedReconnect&&previousGeneration!==undefined&&(offer.createdAt===undefined||offer.createdAt<=previousGeneration))throw new Error('Stale community reconnect generation; request a fresh connection.');
+    const verifiedGeneration = verifiedReconnect || !!initial;
+    if (verifiedGeneration && previousGeneration!==undefined && (offer.createdAt===undefined || offer.createdAt<=previousGeneration)) throw new Error(verifiedReconnect ? 'Stale community reconnect generation.' : 'Stale community connection generation.');
     if(active||waiting){
       // A deliberately requested newer signed reconnect from the exact
       // already bound device may replace its stale ICE generation, even
       // while the prior PC is still in "connecting". No unrelated member
       // or repeated/unverified/manual offer can displace an existing link.
-      if(!verifiedReconnect||offer.createdAt===undefined)throw new Error('Этот участник уже подключён или ожидает ответ.');
+      const existing = active ?? waiting!;
+      const sameAccount = (existing.verifiedAccountId ?? existing.accountId) === expectedAccountId;
+      if (!verifiedGeneration || !sameAccount || offer.createdAt===undefined || (initial && existing.offerCreatedAt===undefined) || (existing.offerCreatedAt!==undefined && offer.createdAt<=existing.offerCreatedAt)) throw new Error('Этот участник уже подключён или ожидает ответ.');
       if(active)this.retireHostLink(active);
       if(waiting&&waiting!==active)this.retireHostLink(waiting);
     }
@@ -314,7 +366,8 @@ export class P2PSession {
     const pc = this.newPc();
     const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, verifiedAccountId: expectedAccountId, offerCreatedAt: offer.createdAt, pc, dc: null, channelOpen: false };
     this.pending.set(offer.from, link);
-    if(verifiedReconnect&&offer.createdAt!==undefined)this.latestOffer.set(offer.from,offer.createdAt);
+    if (verifiedGeneration && offer.createdAt!==undefined) this.latestOffer.set(offer.from, offer.createdAt);
+    if (initial) this.initialAdmissions.set(initial.key, { pub: offer.from, createdAt: initial.createdAt });
     this.watchLink(link);
     try {
     pc.ondatachannel = (event) => { if(this.isCurrentLink(link))this.attach(event.channel, link);else event.channel.close(); };
@@ -345,11 +398,12 @@ export class P2PSession {
     if (expected !== undefined && answer.accountId !== expected) throw new Error("Community owner account mismatch.");
     if (expected) this.expectedHostAccountId = expected;
     // Only the authenticated direct-message answer path passes an expected account.
-    if (expectedHostAccountId) this.hostAccountVerified = true;
+    if (expectedHostAccountId) this.authenticatedAnswerAccountId = expectedHostAccountId;
     if (!this.hostLink) throw new Error('Сначала создайте код подключения.');
     this.hostLink.username = answer.username;
     this.hostLink.accountId = answer.accountId;
-    await this.hostLink.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    try { await this.hostLink.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp }); }
+    catch (error) { this.authenticatedAnswerAccountId = undefined; throw error; }
     this.events.onStatus('Ответ принят. Устанавливаем соединение…');
   }
 
@@ -509,6 +563,7 @@ export class P2PSession {
           if (member.muted) this.mutedSet.add(member.pub);
         }
         this.expectedHostAccountId = owner.accountId;
+        if (this.authenticatedAnswerAccountId && owner.accountId === this.authenticatedAnswerAccountId) this.hostAccountVerified = true;
         this.guestRosterProof = raw;
         this.noteRoster(roster.members);
         this.events.onRoster(roster.members, this.roleDefs);
