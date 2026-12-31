@@ -206,7 +206,7 @@ async fn direct_conversation_impl(
         sqlx::query_scalar(
             "SELECT c.id FROM conversations c \
              JOIN conversation_members mine ON mine.conversation_id=c.id AND mine.user_id=$1 \
-             WHERE c.type='direct' ORDER BY c.updated_at DESC LIMIT 1"
+             WHERE c.type='direct' AND mine.hidden_at IS NULL ORDER BY c.updated_at DESC LIMIT 1"
         )
         .bind(user_id).fetch_optional(&state.db).await
         .map_err(|e| { tracing::error!(error = %e, "legacy direct lookup failed"); AppError::Internal })?
@@ -346,6 +346,7 @@ pub struct ConversationSummaryDto {
     pub updated_at: DateTime<Utc>,
     pub pinned: bool,
     pub cleared_at: Option<DateTime<Utc>>,
+    pub hidden_at: Option<DateTime<Utc>>,
     pub pinned_message_ids: Vec<Uuid>,
 }
 
@@ -358,7 +359,7 @@ pub async fn list_conversations(
 ) -> Result<Json<Vec<ConversationSummaryDto>>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let rows = sqlx::query(
-        "SELECT c.id AS conversation_id, c.updated_at, mine.pinned, mine.cleared_at, \
+        "SELECT c.id AS conversation_id, c.updated_at, mine.pinned, mine.cleared_at, mine.hidden_at, \
                 ARRAY(SELECT p.message_id FROM personal_message_pins p JOIN messages mp ON mp.id=p.message_id WHERE p.user_id=mine.user_id AND mp.conversation_id=c.id AND mp.deleted_at IS NULL AND (mine.cleared_at IS NULL OR mp.created_at>mine.cleared_at) ORDER BY p.created_at DESC, p.message_id) AS pinned_message_ids, \
                 u.id AS peer_id, u.username AS peer_username, u.display_name AS peer_display_name, u.status AS peer_status, \
                 lm.id AS last_id, lm.sender_id AS last_sender_id, lm.content AS last_content, lm.created_at AS last_created_at, \
@@ -372,7 +373,7 @@ pub async fn list_conversations(
              FROM messages m WHERE m.conversation_id = c.id AND (mine.cleared_at IS NULL OR m.created_at>mine.cleared_at) \
              ORDER BY m.created_at DESC, m.id DESC LIMIT 1 \
          ) lm ON true \
-         WHERE c.type = 'direct' \
+         WHERE c.type = 'direct' AND mine.hidden_at IS NULL \
          ORDER BY mine.pinned DESC, COALESCE(lm.created_at, c.updated_at) DESC \
          LIMIT 200"
     )
@@ -412,6 +413,7 @@ pub async fn list_conversations(
             conversation_id, peer, last_message, updated_at,
             pinned: row.try_get("pinned").map_err(|_| AppError::Internal)?,
             cleared_at: row.try_get("cleared_at").map_err(|_| AppError::Internal)?,
+            hidden_at: row.try_get("hidden_at").map_err(|_| AppError::Internal)?,
             pinned_message_ids: row.try_get("pinned_message_ids").map_err(|_| AppError::Internal)?,
         });
     }
@@ -569,6 +571,10 @@ pub async fn send(
     .bind(id).bind(input.conversation_id).bind(user_id).bind(content).bind(input.reply_to_message_id).bind(input.client_id)
     .execute(&mut *tx).await.map_err(|e| { tracing::error!(error = %e, "message insert failed"); AppError::Internal })?;
 
+    // A genuinely new committed message restores a hidden conversation for
+    // both members; idempotent retries above never execute this update.
+    sqlx::query("UPDATE conversation_members SET hidden_at=NULL WHERE conversation_id=$1 AND hidden_at IS NOT NULL")
+        .bind(input.conversation_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     sqlx::query("UPDATE conversations SET updated_at = now() WHERE id = $1")
         .bind(input.conversation_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
 
