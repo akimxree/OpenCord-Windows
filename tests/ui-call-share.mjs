@@ -11,6 +11,7 @@ function mockTauri({ self, peer }) {
   const callbacks = new Map();
   const events = new Map();
   let nextId = 1;
+  const third={id:'u-extra',username:'extra',displayName:'Extra',status:'online'};
   window.__mockCalls = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener(event, eventId) {
@@ -41,9 +42,9 @@ function mockTauri({ self, peer }) {
       window.__mockCalls.push({ cmd, args });
       switch (cmd) {
         case 'auth_restore': return self;
-        case 'messages_direct': return { conversationId: 'c-call', peer, messages: [] };
+        case 'messages_direct': return args.userId===third.id?{conversationId:'c-extra',peer:third,messages:[]}:{ conversationId: 'c-call', peer, messages: [] };
         case 'messages_history': return [];
-        case 'conversations_list': return [{ conversationId: 'c-call', peer, lastMessage: null, updatedAt: new Date().toISOString() }];
+        case 'conversations_list': return [{ conversationId: 'c-call', peer, lastMessage: null, updatedAt: new Date().toISOString() },{conversationId:'c-extra',peer:third,lastMessage:null,updatedAt:new Date().toISOString()}];
         case 'friends_overview': return { friends: [peer], incoming: [], outgoing: [], blocked: [] };
         case 'presence_list': return [{ userId: peer.id, status: 'online' }];
         case 'local_outbox_load': return [];
@@ -217,6 +218,21 @@ try {
   });
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
+  await a.locator('.call-control--chat').click();
+  await a.locator('.call-chat-panel').waitFor();
+  await a.locator('.call-chat-resizer').press('Home');
+  check('narrow in-call composer stays within sidebar', await a.evaluate(()=>{const panel=document.querySelector('.call-chat-panel').getBoundingClientRect();const input=document.querySelector('.call-chat-panel .composer-shell').getBoundingClientRect();const text=document.querySelector('.call-chat-panel textarea').getBoundingClientRect();return input.left>=panel.left&&input.right<=panel.right&&text.width>40&&input.height<110;}));
+  await a.locator('.conversation-card').filter({hasText:'Extra'}).click();
+  await a.locator('.call-chat-header-title strong').getByText(/Extra/).waitFor();
+  await a.locator('.conversation-card').filter({hasText:'Boris'}).click();
+  await a.locator('.call-chat-header-title strong').getByText(/Boris/).waitFor();
+  await a.locator('.conversation-card').filter({hasText:'Extra'}).click();
+  await a.locator('.call-chat-header-title strong').getByText(/Extra/).waitFor();
+  await a.locator('.call-chat-close').click();
+  await a.locator('.call-chat-panel').waitFor({state:'hidden'});
+  await a.locator('.stage-name').getByText('Boris').waitFor();
+  check('switching sidebar chats and closing returns to call peer without dropping call', await a.locator('.video-call-panel--connected').isVisible());
+
   check('WebRTC call connects on both peers', true);
   await a.evaluate(()=>window.__emit('call-event',{event:'call.signal',callId:'other-call',conversationId:'other-chat',fromUserId:'third-user',signalType:'invite',payload:{media:'audio'}}));
   await a.locator('.busy-call-popup').waitFor();

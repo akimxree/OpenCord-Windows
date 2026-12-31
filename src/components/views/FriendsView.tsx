@@ -16,6 +16,7 @@ export type FriendsViewProps = {
   onQuery: (value: string) => void;
   onSearch: () => void;
   onAction: (command: string, userId: string) => void;
+  onQrUsername: (username:string)=>void;
   onClose: () => void;
   avatarFor?: (userId: string) => string | undefined;
 };
@@ -47,7 +48,7 @@ function FriendCard({ user, avatarUrl, children }: { user: FriendUser; avatarUrl
   </div>;
 }
 
-export function FriendsView({ ownUsername = '', overview, query, results, error, loading, onQuery, onSearch, onAction, onClose, avatarFor }: FriendsViewProps) {
+export function FriendsView({ ownUsername = '', overview, query, results, error, loading, onQuery, onSearch, onAction, onQrUsername, onClose, avatarFor }: FriendsViewProps) {
   useLocale();
   const [tab, setTab] = useState<FriendsTab>('all');
   const [qrMode,setQrMode] = useState<'show'|'scan'|null>(null);
@@ -114,8 +115,8 @@ export function FriendsView({ ownUsername = '', overview, query, results, error,
       <button type="submit" className="oc-btn oc-btn--primary" disabled={loading || !query.trim()}>{t('friends.find')}</button>
     </form>
 
-    <div className="friends-qr-actions"><button type="button" className="oc-btn" disabled={!ownUsername} onClick={()=>setQrMode('show')}><QrCode size={16}/>{t('qr.myQr')}</button><button type="button" className="oc-btn" onClick={()=>setQrMode('scan')}><ScanLine size={16}/>{t('qr.scan')}</button></div>
-    {qrMode&&<FriendQr mode={qrMode} username={ownUsername} onClose={()=>setQrMode(null)} onUsername={onQuery}/>}
+    <div className="friends-qr-actions"><button type="button" className="friend-action" disabled={!ownUsername} onClick={()=>setQrMode('show')}><QrCode size={16}/>{t('qr.myQr')}</button><button type="button" className="friend-action friend-action--primary" disabled={loading} onClick={()=>setQrMode('scan')}><ScanLine size={16}/>{t('qr.scan')}</button></div>
+    {qrMode&&<FriendQr mode={qrMode} username={ownUsername} onClose={()=>setQrMode(null)} onUsername={onQrUsername}/>}
     {error && <p className="friends-alert" role="alert">{error}</p>}
 
     {results.length > 0 && <section className="friends-group friends-results">

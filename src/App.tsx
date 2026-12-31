@@ -61,7 +61,7 @@ function conversationPreviewText(message: ApiMessage | null | undefined): string
 }
 const EMOJI_CHOICES = ['😀', '😂', '😊', '😍', '🥳', '😎', '🤔', '😅', '😢', '😡', '👍', '👎', '👏', '🙏', '🤝', '🔥', '❤️', '💙', '✨', '🎉', '✅', '👀', '🤯', '😴'];
 type CallSignalEventPayload = { event: string; callId: string; conversationId: string; fromUserId: string; signalType: string; payload: Record<string, unknown> };
-type ConversationPreferences = { pinned: boolean; clearedAt: string | null; pinnedMessageIds: string[]; localCacheCleanupPending?: boolean };
+type ConversationPreferences = { pinned: boolean; clearedAt: string | null; pinnedMessageIds: string[]; hiddenAt?:string|null; localCacheCleanupPending?: boolean };
 const CALL_CHAT_SETTINGS = { open: 'opencord.call.chatOpen', width: 'opencord.call.chatWidth' };
 
 /** Android gets its own Telegram-style shell; ?platform=android forces it for review. */
@@ -168,9 +168,15 @@ export default function App() {
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
   const [conversationPreferences, setConversationPreferences] = useState<Record<string, ConversationPreferences>>({});
   const conversationOpenSeq = useRef(0);
+  const preferenceEpoch=useRef(0);
+  const preferenceBusy=useRef(false);
+  const listSeq=useRef(0);
+  const hiddenChatKey=(account:string,id:string)=>'opencord.hiddenChat.'+account+'.'+id;
+  const chatHidden=(account:string,id:string,stamp?:string)=>{try{const remote=preferencesRef.current[id]?.hiddenAt;const cutoff=remote===undefined?localStorage.getItem(hiddenChatKey(account,id)):remote;return Boolean(cutoff&&(!stamp||Date.parse(stamp)<=Date.parse(cutoff)));}catch{return false;}};
+  const [chatMenu,setChatMenu]=useState<{id:string;peerName:string;x:number;y:number}|null>(null);
   const chatDraftsRef=useRef<Record<string,string>>({});
-  const preferencesRef = useRef(conversationPreferences); preferencesRef.current = conversationPreferences;
-  const [clearConfirm, setClearConfirm] = useState<{id:string;peerName:string;mode:'choose'|'me'|'both'}|null>(null);
+  const preferencesRef = useRef(conversationPreferences);
+  const [clearConfirm, setClearConfirm] = useState<{id:string;peerName:string;mode:'choose'|'me'|'both';remove?:boolean}|null>(null);
   const [clearBusy, setClearBusy] = useState(false);
   const [recordingKind,setRecordingKind] = useState<RecordedKind|null>(null);
   useEffect(()=>setRecordingKind(null),[conversationId]);
@@ -182,6 +188,8 @@ export default function App() {
     const snapshot={...value,pinnedMessageIds:[...value.pinnedMessageIds]};
     preferencesRef.current = {...preferencesRef.current, [id]: snapshot};
     setConversationPreferences(current => ({...current,[id]: snapshot}));
+    if(snapshot.hiddenAt!==undefined&&authUserIdRef.current){try{const key=hiddenChatKey(authUserIdRef.current,id);if(snapshot.hiddenAt)localStorage.setItem(key,snapshot.hiddenAt);else localStorage.removeItem(key);}catch{}}
+    if(snapshot.hiddenAt&&conversationIdRef.current===id&&!messagesRef.current.some(message=>!message.pending&&!message.deletedAt&&Date.parse(message.createdAt)>Date.parse(snapshot.hiddenAt!))){conversationOpenSeq.current++;conversationIdRef.current=null;setConversationId(null);setPeer(null);setMessages([]);setMessagesLoading(false);setDraft('');delete chatDraftsRef.current[id];}
     if(value.clearedAt&&value.clearedAt!==previous?.clearedAt) {
       const cutoff=Date.parse(value.clearedAt);
       // The list and notification feed may still contain text from the old
@@ -444,15 +452,15 @@ export default function App() {
   useEffect(() => { if (inboxDrawerOpen) inboxPanelRef.current?.style.removeProperty('--oc-drag'); }, [inboxDrawerOpen]);
   useEffect(() => { if (detailsDrawerOpen) detailsPanelRef.current?.style.removeProperty('--oc-drag'); }, [detailsDrawerOpen]);
   useEffect(() => {
-    if (!androidDrawerOpen && !messageMenu) return;
+    if (!androidDrawerOpen && !messageMenu && !chatMenu) return;
     const onKeyDown = (event: { key: string }) => {
       if (event.key !== 'Escape') return;
       if (androidDrawerOpen) setAndroidDrawerOpen(false);
-      if (messageMenu) setMessageMenu(null);
+      if (messageMenu) setMessageMenu(null);if(chatMenu)setChatMenu(null);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [androidDrawerOpen, messageMenu]);
+  }, [androidDrawerOpen, messageMenu, chatMenu]);
   useEffect(() => () => { if (longPressRef.current !== null) window.clearTimeout(longPressRef.current); }, []);
   const [clipboardImage, setClipboardImage] = useState<PendingClipboardImage | null>(null);
   const [sendingClipboardImage, setSendingClipboardImage] = useState(false);
@@ -831,16 +839,20 @@ export default function App() {
       return;
     }
     let active = true;
+    const request=++conversationOpenSeq.current;
+    const current=()=>active&&request===conversationOpenSeq.current&&authUserIdRef.current===authUser.id;
     setMessagesLoading(true);
     setMessagesError('');
     void loadConversationsRef.current();
     invoke<DirectConversation>('messages_direct')
       .then(async (conversation) => {
-        try { const preference=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}); if(active&&authUserIdRef.current===authUser.id)rememberPreferences(conversation.conversationId,preference); } catch {}
-        if (!active) return;
+        const epoch=preferenceEpoch.current;
+        try { const preference=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}); if(current()&&epoch===preferenceEpoch.current&&!preferenceBusy.current)rememberPreferences(conversation.conversationId,preference); } catch {}
+        if (!current()) return;
         conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
+        if(chatHidden(authUser.id,conversation.conversationId,conversation.messages[conversation.messages.length-1]?.createdAt)){setMessages([]);setPeer(null);conversationIdRef.current=null;setConversationId(null);return;}
         setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
-        setConversationId(conversation.conversationId);
+        conversationIdRef.current=conversation.conversationId;setConversationId(conversation.conversationId);
         setNeedsFriend(false);
         const mapped = conversation.messages.map((item) => ({
           id: item.id,
@@ -867,7 +879,7 @@ export default function App() {
         await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       })
       .catch(async (error) => {
-        if (!active) return;
+        if (!current()) return;
         // Friends-only DM policy: no accepted friend means there is no conversation yet.
         if (String(error).includes('Сервер отклонил запрос')) {
           setMessages([]); setPeer(null); setConversationId(null); messageIdsRef.current.clear();
@@ -878,10 +890,13 @@ export default function App() {
         // this conversation (attachments/receipts will refresh after reconnect).
         try {
           const cached = await invoke<DirectConversation | null>('local_history_load');
-          if (!active) return;
+          if (!current()) return;
           if (!cached) { setMessagesError(String(error)); return; }
+          try{const epoch=preferenceEpoch.current;const prefs=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:cached.conversationId});if(current()&&epoch===preferenceEpoch.current&&!preferenceBusy.current)rememberPreferences(cached.conversationId,prefs);}catch{}
+          if(!current())return;
+          if(chatHidden(authUser.id,cached.conversationId,cached.messages[cached.messages.length-1]?.createdAt))return;
           setPeer({ ...cached.peer, ...(presenceSnapshotRef.current[cached.peer.id] ?? {}), id: cached.peer.id, username: cached.peer.username, displayName: cached.peer.displayName, status: presenceSnapshotRef.current[cached.peer.id]?.status ?? cached.peer.status });
-          setConversationId(cached.conversationId);
+          conversationIdRef.current=cached.conversationId;setConversationId(cached.conversationId);
           const mapped = cached.messages.map((item) => ({
             id: item.id, text: item.content, time: formatMessageTime(item.createdAt),
             mine: item.senderId === authUser.id, createdAt: item.createdAt,
@@ -892,9 +907,9 @@ export default function App() {
           setMessages(mapped);
           setHasMoreHistory(cached.messages.length >= 50);
           setMessagesError('');
-        } catch { if (active) setMessagesError(String(error)); }
+        } catch { if (current()) setMessagesError(String(error)); }
       })
-      .finally(() => { if (active) setMessagesLoading(false); });
+      .finally(() => { if (current()) setMessagesLoading(false); });
     return () => { active = false; };
   }, [authUser?.id, conversationVersion]);
 
@@ -1141,12 +1156,12 @@ export default function App() {
 
       unlistenPreferences = await listen<{event:string;recipientId:string;conversationId:string}>('conversation-preferences', ({payload})=>{
         if(!active||authUserIdRef.current!==authUser.id||payload?.event!=='conversation.preferences'||payload.recipientId!==authUser.id||!/^[a-zA-Z0-9_-]{1,128}$/.test(payload.conversationId??''))return;
-        const id=payload.conversationId;
+        const id=payload.conversationId,epoch=preferenceEpoch.current;
         // Never apply arbitrary WebSocket cutoff values directly. Fetch the
         // authenticated account's exact conversation; native code verifies
         // membership and reconciles the encrypted local cache.
         void invoke<ConversationPreferences>('conversation_preferences',{conversationId:id}).then(value=>{
-          if(!active||authUserIdRef.current!==authUser.id)return;
+          if(!active||authUserIdRef.current!==authUser.id||epoch!==preferenceEpoch.current||preferenceBusy.current)return;
           rememberPreferences(id,value);
           void loadConversationsRef.current();
         }).catch(()=>{});
@@ -1531,11 +1546,11 @@ export default function App() {
     setConversations((current) => current ? current.map((item) => item.peer.id === userId ? { ...item, peer: { ...item.peer, status, lastSeenAt } } : item) : current);
   };
   const loadConversations = async () => {
-    const account=authUser?.id; if(!account)return;
+    const account=authUser?.id; if(!account)return;const request=++listSeq.current,epoch=preferenceEpoch.current;
     try {
       const list = await invoke<ConversationSummary[]>('conversations_list');
-      if (!Array.isArray(list)||authUserIdRef.current!==account) return;
-      for (const item of list) { if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) rememberPreferences(item.conversationId,{pinned:item.pinned,clearedAt:item.clearedAt ?? null,pinnedMessageIds:item.pinnedMessageIds}); }
+      if (!Array.isArray(list)||authUserIdRef.current!==account||request!==listSeq.current) return;
+      if(epoch===preferenceEpoch.current&&!preferenceBusy.current)for (const item of list) { if (typeof item.pinned === 'boolean' && Array.isArray(item.pinnedMessageIds)) rememberPreferences(item.conversationId,{pinned:item.pinned,clearedAt:item.clearedAt ?? null,pinnedMessageIds:item.pinnedMessageIds,hiddenAt:item.hiddenAt}); }
       setConversations(list.map((item) => ({
         ...item,
         lastMessage:item.lastMessage&&visibleAfterClear(item.conversationId,item.lastMessage.createdAt)?item.lastMessage:null,
@@ -1549,29 +1564,33 @@ export default function App() {
   const toggleConversationPin = async () => {
     if (!conversationId) return;
     const id = conversationId;
-    try { rememberPreferences(id, await invoke<ConversationPreferences>('conversation_pin', { conversationId: id, pinned: !preferencesRef.current[id]?.pinned })); }
-    catch (error) { announce(localizeError(String(error))); }
+    if(preferenceBusy.current)return;preferenceBusy.current=true;preferenceEpoch.current++;const account=authUser?.id;
+    try { const value=await invoke<ConversationPreferences>('conversation_pin', { conversationId: id, pinned: !preferencesRef.current[id]?.pinned });if(authUserIdRef.current===account)rememberPreferences(id,value); }
+    catch (error) { announce(localizeError(String(error))); } finally {preferenceBusy.current=false;preferenceEpoch.current++;}
   };
   const toggleMessagePin = async (messageId: string) => {
     if (!conversationId) return;
     const id = conversationId; setMessageMenu(null);
-    try { rememberPreferences(id, await invoke<ConversationPreferences>('message_pin', { messageId, pinned: !preferencesRef.current[id]?.pinnedMessageIds.includes(messageId) })); }
-    catch (error) { announce(localizeError(String(error))); }
+    if(preferenceBusy.current)return;preferenceBusy.current=true;preferenceEpoch.current++;const account=authUser?.id;
+    try { const value=await invoke<ConversationPreferences>('message_pin', { messageId, pinned: !preferencesRef.current[id]?.pinnedMessageIds.includes(messageId) });if(authUserIdRef.current===account)rememberPreferences(id,value); }
+    catch (error) { announce(localizeError(String(error))); } finally {preferenceBusy.current=false;preferenceEpoch.current++;}
   };
   const clearConversation = async () => {
     const target=clearConfirm,account=authUser?.id;
-    if(!target||target.mode==='choose'||!account||clearBusy||conversationIdRef.current!==target.id)return;
-    const id=target.id;setClearBusy(true);
+    if(!target||target.mode==='choose'||!account||clearBusy||preferenceBusy.current||(!target.remove&&conversationIdRef.current!==target.id))return;
+    const id=target.id;setClearBusy(true);preferenceBusy.current=true;preferenceEpoch.current++;
     try {
-      const value=await invoke<ConversationPreferences>(target.mode==='both'?'conversation_clear_both':'conversation_clear',target.mode==='both'?{conversationId:id,confirmBoth:true}:{conversationId:id});
+      const value=await invoke<ConversationPreferences>(target.mode==='both'?'conversation_clear_both':'conversation_clear',target.mode==='both'?{conversationId:id,confirmBoth:true,hideChat:!!target.remove}:{conversationId:id,hideChat:!!target.remove});
       if(!value?.clearedAt)throw new Error(t('chat.clearFailed'));
       if(authUserIdRef.current!==account)return;
       rememberPreferences(id,value);
+      if(target.remove&&value.hiddenAt===undefined){try{localStorage.setItem(hiddenChatKey(account,id),value.clearedAt);}catch{}}
+      if(target.remove&&conversationIdRef.current===id){conversationOpenSeq.current++;conversationIdRef.current=null;setConversationId(null);setPeer(null);setMessages([]);setMessagesLoading(false);setDraft('');delete chatDraftsRef.current[id];}
       if(value.localCacheCleanupPending)announce(t('chat.clearCachePending'));
       void loadConversationsRef.current();
       setClearConfirm(null);
     } catch(error){announce(localizeError(String(error)));}
-    finally{setClearBusy(false);}
+    finally{setClearBusy(false);preferenceBusy.current=false;preferenceEpoch.current++;}
   };
   const openFriends = async () => {
     setActiveView('friends'); setPreferencesOpen(false); setAndroidDrawerOpen(false); setInboxOpen(false);
@@ -1585,17 +1604,24 @@ export default function App() {
     catch (error) { setFriendsError(localizeError(String(error))); }
     finally { setFriendsLoading(false); }
   };
-  const openFriendChat = async (userId: string) => {
+  const addQrFriend=async(username:string)=>{const account=authUser?.id;if(!account)return;if(username===authUser?.username){setFriendsError(t('qr.self'));return;}setFriendsLoading(true);setFriendsError('');try{const results=await invoke<FriendUser[]>('friends_search',{query:username});if(authUserIdRef.current!==account)return;const exact=results.find(user=>user.username===username);if(!exact)throw Error(t('qr.notFound'));await invoke('friends_request',{userId:exact.id});if(authUserIdRef.current===account){await loadFriends();announce(t('qr.requestSent'));}}catch(error){if(authUserIdRef.current===account)setFriendsError(localizeError(String(error)));}finally{if(authUserIdRef.current===account)setFriendsLoading(false);}};
+  const openFriendChat = async (userId: string, closeCallChat=false) => {
     if(sending||uploading||sendingClipboardImage||clearBusy){announce(t('media.uploadBusy'));return;}
     const request=++conversationOpenSeq.current;
     if(conversationId)chatDraftsRef.current[conversationId]=draft;
     setFriendsError('');
     // The active call stays pinned; the side chat may show the selected friend.
-    if (voiceCall.call.status !== 'idle' && userId !== voiceCall.call.peerId) setCallChatOpen(true);
+    if (voiceCall.call.status !== 'idle') setCallChatOpen(!closeCallChat);
+    setMessagesLoading(true);setMessagesError('');setActiveView('chat');setInboxOpen(false);
+    const known=conversationsRef.current?.find(item=>item.peer.id===userId);
+    if(!known&&peer?.id!==userId){conversationIdRef.current=null;setConversationId(null);setPeer(null);setMessages([]);messageIdsRef.current.clear();setDraft('');}
+    if(known&&known.conversationId!==conversationIdRef.current){setPeer(known.peer);conversationIdRef.current=known.conversationId;setConversationId(known.conversationId);setMessages([]);messageIdsRef.current.clear();setDraft(chatDraftsRef.current[known.conversationId]||'');setAttachmentsByMessage({});setAttachmentPreviews({});}
     setReplyTarget(null); setEditingMessageId(null); setMessageMenu(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
-      try {const preference=await invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId});if(request===conversationOpenSeq.current&&authUserIdRef.current===authUser?.id)rememberPreferences(conversation.conversationId,preference);} catch {}
+      if(conversation.peer.id!==userId)throw Error('Conversation identity mismatch');
+      const epoch=preferenceEpoch.current;
+      void invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}).then(async preference=>{if(request!==conversationOpenSeq.current||authUserIdRef.current!==authUser?.id||epoch!==preferenceEpoch.current||preferenceBusy.current)return;if(preference.hiddenAt||chatHidden(authUser!.id,conversation.conversationId)){preferenceBusy.current=true;preferenceEpoch.current++;try{const reopened=await invoke<ConversationPreferences>('conversation_unhide',{conversationId:conversation.conversationId});if(authUserIdRef.current!==authUser?.id)return;try{localStorage.removeItem(hiddenChatKey(authUser!.id,conversation.conversationId));}catch{}if(reopened)rememberPreferences(conversation.conversationId,reopened);else rememberPreferences(conversation.conversationId,{...preference,hiddenAt:null});}finally{preferenceBusy.current=false;preferenceEpoch.current++;void loadConversationsRef.current();}}else rememberPreferences(conversation.conversationId,preference);}).catch(()=>{});
       if(request !== conversationOpenSeq.current||authUserIdRef.current!==authUser?.id)return;
       setDraft(chatDraftsRef.current[conversation.conversationId]||'');
       conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
@@ -1606,12 +1632,13 @@ export default function App() {
         reactions: item.reactions ?? [], receipts: item.receipts ?? [],
       }));
       setPeer({ ...conversation.peer, ...(presenceSnapshotRef.current[conversation.peer.id] ?? {}), id: conversation.peer.id, username: conversation.peer.username, displayName: conversation.peer.displayName, status: presenceSnapshotRef.current[conversation.peer.id]?.status ?? conversation.peer.status });
-      setConversationId(conversation.conversationId);
+      conversationIdRef.current=conversation.conversationId;setConversationId(conversation.conversationId);
       messageIdsRef.current = new Set(mapped.map((item) => item.id));
       readReportedRef.current.clear();
       setMessages(mapped);
       setMessages((current) => mergeOutboxMessages(current, outboxRef.current.filter(entry => entry.conversationId === conversation.conversationId)));
       setHasMoreHistory(conversation.messages.length >= 50);
+      setMessagesLoading(false);
       setMessagesError('');
       setNeedsFriend(false);
       setActiveView('chat');
@@ -1629,7 +1656,7 @@ export default function App() {
       }
       await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       void loadConversationsRef.current();
-    } catch (error) { setFriendsError(localizeError(String(error))); }
+    } catch (error) { if(request===conversationOpenSeq.current)setMessagesError(localizeError(String(error))); } finally {if(request===conversationOpenSeq.current)setMessagesLoading(false);}
   };
   const friendAction = async (command: string, userId: string) => {
     setFriendsError('');
@@ -1644,6 +1671,7 @@ export default function App() {
     catch (error) { setPeerProfileError(localizeError(String(error))); }
   };
   const send = async () => {
+    if(messagesLoading)return;
     if (sending || sendingClipboardImage || uploading) return;
     const text = draft.trim();
     if (!text && clipboardImage) { await sendClipboardImage(); return; }
@@ -1878,12 +1906,9 @@ export default function App() {
     }
   };
 
+  const closeCallChat=()=>{setCallChatOpen(false);if(voiceCall.call.peerId&&voiceCall.call.peerId!==peer?.id)void openFriendChat(voiceCall.call.peerId,true);};
   const toggleCallChat = () => {
-    setCallChatOpen((open) => {
-      const next = !open;
-      if (next) setCallChatUnread(0);
-      return next;
-    });
+    if(callChatOpen)closeCallChat();else {setCallChatOpen(true);setCallChatUnread(0);}
     setPreferencesOpen(false); setActiveView((view) => view === 'notifications' ? 'chat' : view); setEmojiPickerOpen(false);
   };
 
@@ -1984,10 +2009,11 @@ export default function App() {
     }
     const needle = query.trim().toLowerCase();
     return rows
-      .filter((row) => !needle || (row.peer.displayName || '').toLowerCase().includes(needle) || (row.peer.username || '').toLowerCase().includes(needle))
+      .filter(row=>row.isActive||!chatHidden(authUser.id,row.key,row.preview?row.stamp:undefined)).filter((row) => !needle || (row.peer.displayName || '').toLowerCase().includes(needle) || (row.peer.username || '').toLowerCase().includes(needle))
       .sort((a,b) => Number(Boolean(preferencesRef.current[b.key]?.pinned)) - Number(Boolean(preferencesRef.current[a.key]?.pinned)) || b.stamp.localeCompare(a.stamp));
   })();
 
+  const renderPinnedMessages=()=>(conversationId && (conversationPreferences[conversationId]?.pinnedMessageIds.length ?? 0) > 0 && <div className="pinned-message-list">{messages.filter(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)).map(item => <button key={item.id} type="button" className="oc-btn" onClick={() => document.getElementById('message-' + item.id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/>{messagePreview(item)}</button>)}{!messages.some(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)) && <button type="button" className="oc-btn" onClick={()=>loadOlderHistoryRef.current()} disabled={!hasMoreHistory||historyLoading}><Pin size={14}/>{t('chat.loadOlder')}</button>}</div>);
   const renderChatComposer = () => <div className="composer-zone">
     {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
@@ -2009,14 +2035,14 @@ export default function App() {
         </span>
       </div>
       <textarea ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} onPaste={(event) => void handleClipboardPaste(event)} placeholder={compactPlaceholder ? t('composer.placeholderCompact') : t('composer.placeholder')} rows={1} aria-label={t('composer.aria')} />
-      <button type="button" className="composer-send" disabled={(!draft.trim() && !clipboardImage) || sending || sendingClipboardImage || uploading || !conversationId} aria-label={t('composer.sendAria')} onClick={() => void send()}><Send size={16} /><span>{sending || sendingClipboardImage ? t('composer.sending') : t('common.send')}</span></button>
+      <button type="button" className="composer-send" disabled={messagesLoading || (!draft.trim() && !clipboardImage) || sending || sendingClipboardImage || uploading || !conversationId} aria-label={t('composer.sendAria')} onClick={() => void send()}><Send size={16} /><span>{sending || sendingClipboardImage ? t('composer.sending') : t('common.send')}</span></button>
     </div>
     {uploading && <div className="attachment-upload-progress" role="status"><div><span>{t('composer.uploading')}</span><strong>{uploadProgress}%</strong></div><i><b style={{ width: `${uploadProgress}%` }} /></i></div>}
     <div className="composer-footnote"><span>{t('composer.footnoteEnter')}</span><span>{t('composer.footnoteShift')}</span><span className="composer-lock"><ShieldCheck size={12} /> {t('composer.footnotePrivate')}</span></div>
   </div>;
 
   const showNotifyPrompt = !isAndroidRuntime && !notifyPromptDismissed && activeView === 'chat' && !audioVideoSettingsOpen && !updatesOpen && !safetyOpen && !preferencesOpen;
-  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null); }}>
+  return <main className={`oc-workspace${infoOpen && !callChatVisible && !featureViewOpen ? ' oc-workspace--with-context' : ''}${callChatVisible ? ' oc-workspace--call-chat' : ''}${featureViewOpen ? ' oc-workspace--feature-view' : ''} ${isAndroidRuntime ? `oc-runtime--android android-screen--${androidSurface}${androidDrawerOpen ? ' android-drawer-open' : ''}` : 'oc-runtime--desktop'}`} data-android-screen={isAndroidRuntime ? androidSurface : undefined} onContextMenu={(event) => { if (!(event.target as HTMLElement).closest('.stream-message')) event.preventDefault(); }} onClick={() => { if (messageMenu && performance.now() >= suppressClickUntilRef.current) setMessageMenu(null);if(chatMenu)setChatMenu(null); }}>
     <WindowChrome />
     {preferencesOpen && <Modal
       title={t('account.title')}
@@ -2155,12 +2181,13 @@ export default function App() {
           const tone = presenceTone(item.peer.status);
           const itemName = item.peer.displayName || item.peer.username || t('peer.connecting');
           const openItem = () => {
-            if (!item.isActive) { void openFriendChat(item.peerId); return; }
+            if (!item.isActive || messagesLoading) { void openFriendChat(item.peerId); return; }
+            if(voiceCall.call.status!=='idle')setCallChatOpen(true);
             setActiveView('chat');
             if (inboxSheetModal) setInboxOpen(false);
             if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
           };
-          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem}>
+          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem} onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(item.key!=='current')setChatMenu({id:item.key,peerName:itemName,x:Math.min(event.clientX,window.innerWidth-225),y:Math.min(event.clientY,window.innerHeight-110)});}}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={false} /></div>
             <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinnedChat')} />}<DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
@@ -2180,7 +2207,7 @@ export default function App() {
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
       {communityMounted && <div className="oc-feature-host" hidden={!featureViewOpen || activeView !== 'community'}><P2PView account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} onClose={() => setActiveView('chat')} /></div>}
-      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView ownUsername={authUser.username} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
+      {featureViewOpen && activeView === 'friends' && <div className="oc-feature-host"><FriendsView ownUsername={authUser.username} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onQrUsername={username=>void addQrFriend(username)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></div>}
       {featureViewOpen && activeView === 'notifications' && <div className="oc-feature-host"><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onOpen={(item)=>{setNotifications(items=>items.map(previous=>previous.id===item.id?{...previous,read:true}:previous));if(item.kind==='friend')void openFriends();else if(item.kind==='update')void checkUpdates();else {const chat=conversations?.find(row=>row.conversationId===item.conversationId);if(chat)void openFriendChat(chat.peer.id);}}} onClose={() => setActiveView('chat')} /></div>}
       <header className="stage-header">
         {isAndroidRuntime && <button type="button" className="android-back" aria-label={t('android.backToChats')} onClick={() => { setAndroidScreen('list'); setAndroidDrawerOpen(false); setInboxOpen(false); setInfoOpen(false); }}><ArrowLeft size={20} /></button>}
@@ -2189,19 +2216,20 @@ export default function App() {
         <div className="stage-identity"><div className="stage-avatar"><Avatar src={peerAvatarUrl ?? undefined} name={peerName} size="md" status={peerStatus} showStatus={false} /></div><div className="stage-id-text"><div className="stage-name">{peerName} <DevBadge username={peer?.username} /> <span className="verified-mark"><Check size={10} /></span></div><button className="plain-icon" aria-label={t('profile.viewPeer')} title={t('profile.viewPeer')} onClick={() => void openPeerProfile()}><Info size={13} /></button><div className="stage-presence"><StatusIndicator status={peerStatus} label={peerStatusLabel} />{peerStatusLabel}{peerLastSeenLabel ? <> <span className="presence-separator">·</span> {t('peer.lastSeen', { time: peerLastSeenLabel })}</> : null} <span className="presence-separator">·</span> {peer?.username || t('peer.privateContact')}</div></div></div>
         <div className="stage-actions"><button className="stage-action" aria-label={t('chat.startCall')} title={t('chat.startCall')} disabled={voiceCall.call.status !== 'idle'} onClick={() => void voiceCall.start()}><Phone size={17} /></button><button type="button" className="stage-action" aria-label={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} title={t(conversationId && conversationPreferences[conversationId]?.pinned ? 'chat.unpinChat' : 'chat.pinChat')} disabled={!conversationId} onClick={() => void toggleConversationPin()}>{conversationId && conversationPreferences[conversationId]?.pinned ? <PinOff size={16}/> : <Pin size={16}/>}</button><button type="button" className="stage-action" title={t('chat.clearHistory')} aria-label={t('chat.clearHistory')} disabled={!conversationId} onClick={() => conversationId&&setClearConfirm({id:conversationId,peerName,mode:'choose'})}><Trash2 size={16}/></button><span className="stage-action-divider" /><button ref={detailsTriggerRef} className={infoOpen ? 'stage-action stage-action--selected' : 'stage-action'} aria-label={t('chat.toggleDetails')} title={t('chat.toggleDetails')} aria-controls="oc-details-panel" aria-expanded={infoOpen} onClick={() => { setInboxOpen(false); setInfoOpen((value) => !value); }}><Info size={18} /></button></div>
       </header>
+      {voiceCall.call.status==='idle'&&renderPinnedMessages()}
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
           <CallPanel avatarUrl={voiceCall.call.peerId === peer?.id ? peerAvatarUrl : avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.privateContact')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} remoteVolume={voiceCall.remoteVolume} onRemoteVolumeChange={voiceCall.changeRemoteVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled && remoteIncoming?.permissions[key] === true }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => { if (voiceCall.call.conversationId === conversationId) void uploadAttachment(); else announce(t('call.err.switchDuringCall')); }} onRemoteInput={sendRemoteInput} />
         </div>
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} onClose={() => setCallChatOpen(false)} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedMessages={renderPinnedMessages()} onClose={closeCallChat} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div> : <>
         <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
-          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && conversationPreferences[conversationId]?.clearedAt && messages.some(message=>isE2eeUndecryptableText(message.text)) && <div className="clear-recovery-banner" role="status"><ShieldCheck size={18}/><span>{t('chat.clearRecoveryHint')}</span><button type="button" className="oc-btn" onClick={()=>void showSafetyNumber()}>{t('safety.title')}</button></div>}{conversationId && (conversationPreferences[conversationId]?.pinnedMessageIds.length ?? 0) > 0 && <div className="pinned-message-list">{messages.filter(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)).map(item => <button key={item.id} type="button" className="oc-btn" onClick={() => document.getElementById('message-' + item.id)?.scrollIntoView({block:'center',behavior:'smooth'})}><Pin size={14}/>{messagePreview(item)}</button>)}{!messages.some(item => conversationPreferences[conversationId]?.pinnedMessageIds.includes(item.id)) && <span>{t('chat.loadOlder')}</span>}</div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
+          {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && conversationPreferences[conversationId]?.clearedAt && messages.some(message=>isE2eeUndecryptableText(message.text)) && <div className="clear-recovery-banner" role="status"><ShieldCheck size={18}/><span>{t('chat.clearRecoveryHint')}</span><button type="button" className="oc-btn" onClick={()=>void showSafetyNumber()}>{t('safety.title')}</button></div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
             <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
@@ -2263,7 +2291,8 @@ export default function App() {
     })()}
     {recordingKind && <MediaMessageRecorder kind={recordingKind} onClose={()=>setRecordingKind(null)} onSend={sendRecordedMessage}/>}
     {voiceCall.busyInvite && <div className="busy-call-popup" role="status"><Phone size={20}/><div><strong>{t('call.busyIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.busyInvite?.peerId)?.peer.displayName || t('peer.privateContact')}</span></div><button type="button" className="plain-icon" aria-label={t('common.close')} onClick={voiceCall.dismissBusyInvite}><X size={16}/></button></div>}
-    {clearConfirm && <Modal title={t(clearConfirm.mode==='both'?'chat.clearBothTitle':'chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={()=>!clearBusy&&setClearConfirm(null)} footer={<><button type="button" className="oc-btn" onClick={()=>setClearConfirm(null)} disabled={clearBusy}>{t('common.cancel')}</button>{clearConfirm.mode!=='choose'&&<button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy||conversationId!==clearConfirm.id} onClick={()=>void clearConversation()}>{t(clearConfirm.mode==='both'?'chat.clearBothConfirmAction':'common.confirm')}</button>}</>}>
+    {chatMenu&&<div className="message-context-menu chat-context-menu" role="menu" style={{left:chatMenu.x,top:chatMenu.y}} onClick={event=>event.stopPropagation()}><div className="message-menu-actions">{(['me','both'] as const).map(mode=><button type="button" role="menuitem" key={mode} onClick={()=>{setClearConfirm({id:chatMenu.id,peerName:chatMenu.peerName,mode,remove:true});setChatMenu(null);}}><Trash2 size={15}/>{t(mode==='me'?'chat.deleteForMe':'chat.deleteForBoth')}</button>)}</div></div>}
+    {clearConfirm && <Modal title={t(clearConfirm.mode==='both'?'chat.clearBothTitle':'chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={()=>!clearBusy&&setClearConfirm(null)} footer={<><button type="button" className="oc-btn" onClick={()=>setClearConfirm(null)} disabled={clearBusy}>{t('common.cancel')}</button>{clearConfirm.mode!=='choose'&&<button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy||(!clearConfirm.remove&&conversationId!==clearConfirm.id)} onClick={()=>void clearConversation()}>{t(clearConfirm.mode==='both'?'chat.clearBothConfirmAction':'common.confirm')}</button>}</>}>
       {clearConfirm.mode==='choose'?<div className="clear-history-options"><p>{t('chat.clearChoose',{name:clearConfirm.peerName})}</p><button type="button" className="oc-btn" onClick={()=>setClearConfirm({...clearConfirm,mode:'me'})}>{t('chat.clearOnlyMe')}</button><button type="button" className="oc-btn oc-btn--danger" onClick={()=>setClearConfirm({...clearConfirm,mode:'both'})}>{t('chat.clearBoth')}</button></div>:<p>{clearConfirm.mode==='both'?t('chat.clearBothWarning',{name:clearConfirm.peerName}):t('chat.clearConfirm')}</p>}
     </Modal>}
     {deleteConfirmMessageId && <ConfirmDeleteModal onCancel={() => setDeleteConfirmMessageId(null)} onConfirm={() => void deleteMessage(deleteConfirmMessageId)} />}

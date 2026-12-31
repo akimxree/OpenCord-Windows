@@ -6,7 +6,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
-$version = '0.5.0'
+$version = '0.5.1'
 $package = Get-Content package.json -Raw | ConvertFrom-Json
 $npmLock = Get-Content package-lock.json -Raw | ConvertFrom-Json -AsHashtable
 $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json

@@ -1,0 +1,6 @@
+# OpenCord Windows 0.5.1 candidate validation
+
+- Context-click the conversation card for explicitly confirmed personal or mutual deletion. Header clear remains history-only. Hidden membership is synchronized through the authenticated preferences API; no friendship deletion. New activity restores hidden chats and explicit user navigation can reopen a hidden chat.
+- Guard delayed default/direct/list/preferences reads against later user selection or mutation; render pinned messages above scrolling history.
+- In-call chat selection follows the selected user, and closing sidebar restores call peer without dropping the call. Compact composer fits minimum sidebar width. QR actions use native friend action styling; valid exact OpenCord QR sends a friend request (never auto-accepts the other party).
+- Existing 0.5.0 browser smoke and clear-both suite retained, plus delayed race/context-menu/QR/peer-hide tests and two-peer WebRTC call navigation assertions. Browser scenarios use simulated Tauri transport. Native CI compiles Rust, packages exact version 0.5.1 unsigned installer/MSI and tests app startup on isolated runner; physical Windows-profile call and installation acceptance are separate gates.

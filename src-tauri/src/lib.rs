@@ -724,6 +724,8 @@ struct ConversationSummaryDto {
     pinned: Option<bool>,
     #[serde(default)]
     cleared_at: Option<String>,
+    #[serde(default)]
+    hidden_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pinned_message_ids: Option<Vec<String>>,
 }
@@ -3426,6 +3428,8 @@ async fn messages_direct(app: tauri::AppHandle, user_id: Option<String>) -> Resu
 struct ConversationPreferencesDto {
     pinned: bool,
     cleared_at: Option<String>,
+    #[serde(default)]
+    hidden_at: Option<String>,
     pinned_message_ids: Vec<String>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     local_cache_cleanup_pending:Option<bool>,
@@ -3460,6 +3464,12 @@ async fn conversation_preferences(app:tauri::AppHandle, conversation_id: String)
 async fn conversation_pin(conversation_id: String, pinned: bool) -> Result<ConversationPreferencesDto, String> {
     if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
     conversation_preferences_request(reqwest::Method::PATCH, format!("/messages/conversations/{conversation_id}/preferences"), Some(serde_json::json!({"pinned": pinned}))).await
+}
+
+#[tauri::command]
+async fn conversation_unhide(conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
+    conversation_preferences_request(reqwest::Method::PATCH, format!("/messages/conversations/{conversation_id}/preferences"), Some(serde_json::json!({"hidden": false}))).await
 }
 
 #[tauri::command]
@@ -3541,20 +3551,20 @@ async fn reconcile_verified_preferences(app:&tauri::AppHandle,id:&str,value:&mut
 }
 
 #[tauri::command]
-async fn conversation_clear(app: tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
+async fn conversation_clear(app: tauri::AppHandle, conversation_id: String, hide_chat: Option<bool>) -> Result<ConversationPreferencesDto, String> {
     if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
     let token=read_session_token()?;let base=api_base()?;
-    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear"),None).await?;
+    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear"),hide_chat.filter(|hide|*hide).map(|_|serde_json::json!({"hideChat":true}))).await?;
     reconcile_verified_preferences(&app,&conversation_id,&mut prefs,&token,&base).await;
     Ok(prefs)
 }
 
 #[tauri::command]
-async fn conversation_clear_both(app:tauri::AppHandle,conversation_id:String,confirm_both:bool)->Result<ConversationPreferencesDto,String>{
+async fn conversation_clear_both(app:tauri::AppHandle,conversation_id:String,confirm_both:bool,hide_chat:Option<bool>)->Result<ConversationPreferencesDto,String>{
     if !valid_resource_id(&conversation_id){return Err("Invalid conversation id.".into());}
     if !confirm_both{return Err("Explicit confirmation is required to clear history for both participants.".into());}
     let token=read_session_token()?;let base=api_base()?;
-    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear-both"),Some(serde_json::json!({"confirmBoth":true}))).await?;
+    let mut prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear-both"),Some(if hide_chat.unwrap_or(false){serde_json::json!({"confirmBoth":true,"hideChat":true})}else{serde_json::json!({"confirmBoth":true})})).await?;
     reconcile_verified_preferences(&app,&conversation_id,&mut prefs,&token,&base).await;
     Ok(prefs)
 }
@@ -4538,7 +4548,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, message_pin, conversation_clear, conversation_clear_both, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -101,9 +101,10 @@ try {
   const image=await QRCode.toBuffer('opencord://friend/bob');
   await page.getByRole('dialog').locator('input[type=file]').setInputFiles({name:'bob.png',mimeType:'image/png',buffer:image});
   await page.getByRole('textbox',{name:'Поиск пользователей по логину'}).waitFor();
-  assert.equal(await page.getByRole('textbox',{name:'Поиск пользователей по логину'}).inputValue(),'bob');
-  assert.equal(await page.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='friends_request').length),0);
-  console.log('PASS QR scan fills exact username without friend request');
+  assert.equal(await page.getByRole('textbox',{name:'Поиск пользователей по логину'}).inputValue(),'');
+  await page.waitForFunction(()=>window.__testCalls.some(x=>x.cmd==='friends_request'&&x.args.userId==='u-bob'));
+  assert.equal(await page.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='friends_request').length),1);
+  console.log('PASS QR scan requests the exact user automatically');
   await page.evaluate(()=>window.__emit('friends-changed',{kind:'request',fromUserId:'u-bob'}));
   await page.getByRole('button',{name:'Уведомления',exact:true}).click();
   await page.locator('.notif-item').first().waitFor();

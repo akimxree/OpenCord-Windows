@@ -1570,3 +1570,15 @@ textarea:focus-visible,
 
 .clear-recovery-banner { display:flex;align-items:flex-start;gap:12px;padding:12px;border:1px solid rgba(255,155,60,.32);border-radius:10px;color:#e8c19e;background:rgba(255,125,20,.06);flex-wrap:wrap; }
 .clear-recovery-banner span { flex:1 1 200px; line-height:1.4; }
+
+/* 0.5.1 compact call composer and contact controls */
+.call-chat-panel .composer-zone{box-sizing:border-box;width:100%;min-width:0;max-width:100%;flex:0 0 auto;}
+.call-chat-panel .composer-shell{display:grid;grid-template-columns:minmax(0,1fr) 42px;gap:4px;padding:5px;min-height:0;width:100%;box-sizing:border-box;}
+.call-chat-panel .composer-tools{grid-column:1/-1;min-width:0;gap:2px;padding:0;}
+.call-chat-panel .composer-shell textarea{width:100%;min-width:0;max-width:100%;resize:none;}
+.call-chat-panel .composer-send{width:42px;min-width:0;justify-content:center;}
+.friends-qr-actions .friend-action{display:inline-flex;align-items:center;gap:7px;min-height:36px;padding:8px 12px;}
+.chat-context-menu{position:fixed;z-index:110;width:215px;}
+
+.pinned-message-list{flex:0 0 auto;max-height:120px;overflow:auto;min-width:0;background:#11141a;border-bottom:1px solid rgba(255,255,255,.09);padding:6px 12px;}
+.pinned-message-list button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}

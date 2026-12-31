@@ -17,6 +17,7 @@ export interface CallChatPanelProps {
   attachmentPreviews: Record<string, string>;
   scrollRef: RefObject<HTMLDivElement | null>;
   composer: ReactNode;
+  pinnedMessages?: ReactNode;
   onClose: () => void;
   onReply: (message: Message) => void;
   onReaction: (message: Message, emoji: string) => void;
@@ -33,7 +34,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
-  attachmentPreviews, scrollRef, composer, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, scrollRef, composer, pinnedMessages, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const nearBottomRef = useRef(true);
@@ -65,6 +66,7 @@ export function CallChatPanel({
           <button type="button" className="call-chat-close" aria-label={t('callChat.close')} title={t('callChat.closeTitle')} onClick={onClose}><X size={16} /></button>
         </div>
       </header>
+      {pinnedMessages}
       <div className="call-chat-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
         <div className="message-stream">
           {messagesLoading && <div className="message-state">{t('chat.loading')}</div>}
@@ -82,7 +84,7 @@ export function CallChatPanel({
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
-            return <article key={message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
+            return <article key={message.id} id={'message-'+message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
               <div className="stream-message-body">
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
