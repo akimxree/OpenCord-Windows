@@ -6,6 +6,7 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'remote.captureRestricted': 'Для управления мышью и клавиатурой требуется подтверждённая демонстрация всего единственного монитора. Иначе доступен только безопасный просмотр или передача файлов.',
   'notifications.updateAvailable': 'Доступно обновление',
   'qr.myQr': 'Мой QR-код',
   'qr.scan': 'Сканировать QR-код',
@@ -543,6 +544,7 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'remote.captureRestricted': 'Mouse and keyboard control require a verified full single-monitor share. Other captures allow only safe viewing or file transfer.',
   'notifications.updateAvailable': 'Update available',
   'qr.myQr': 'My QR code',
   'qr.scan': 'Scan QR code',

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod win_input {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
         MOUSEINPUT, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
@@ -45,6 +46,11 @@ mod win_input {
         if sent == 1 { Ok(()) } else { Err("Windows SendInput was blocked or rejected the input event.".to_string()) }
     }
 
+    pub fn single_monitor() -> bool { unsafe { GetSystemMetrics(SM_CMONITORS) == 1 } }
+    pub fn release_mouse(left: bool) -> Result<(), String> {
+        let flags = if left { MOUSEEVENTF_LEFTUP } else { MOUSEEVENTF_RIGHTUP };
+        send(&INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx:0, dy:0, mouseData:0,dwFlags:flags,time:0,dwExtraInfo:0 } } })
+    }
     pub fn send_mouse_move(x: u16, y: u16) -> Result<(), String> { send(&mouse_move_input(x, y)) }
     pub fn send_mouse_button(left: bool, down: bool, x: u16, y: u16) -> Result<(), String> { send(&mouse_button_input(left, down, x, y)) }
     pub fn send_mouse_wheel(delta: i32) -> Result<(), String> { send(&mouse_wheel_input(delta)) }
@@ -88,6 +94,11 @@ mod win_input {
     }
 }
 
+#[cfg(windows)]
+pub fn single_monitor() -> bool { win_input::single_monitor() }
+#[cfg(not(windows))]
+pub fn single_monitor() -> bool { false }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemotePermissions {
     pub view: bool,
@@ -100,6 +111,7 @@ impl RemotePermissions {
     pub fn none() -> Self { Self { view: false, mouse: false, keyboard: false, files: false } }
     pub fn all() -> Self { Self { view: true, mouse: true, keyboard: true, files: true } }
     pub fn any(&self) -> bool { self.view || self.mouse || self.keyboard || self.files }
+    pub fn restricted_for_capture(mut self, verified_full_capture: bool, single_display: bool) -> Self { if !(verified_full_capture && single_display) { self.mouse=false; self.keyboard=false; } self }
     pub fn subset_of(&self, requested: &Self) -> bool {
         (!self.view || requested.view)
             && (!self.mouse || requested.mouse)
@@ -156,6 +168,8 @@ pub struct RemoteControlSession {
     state: RemoteState,
     next_in_seq: u64,
     next_out_seq: u64,
+    held_keys: std::collections::BTreeSet<u16>,
+    held_buttons: std::collections::BTreeSet<bool>,
 }
 
 impl RemoteControlSession {
@@ -170,6 +184,8 @@ impl RemoteControlSession {
             state: RemoteState::Requested,
             next_in_seq: 0,
             next_out_seq: 0,
+            held_keys: Default::default(),
+            held_buttons: Default::default(),
         })
     }
 
@@ -198,11 +214,40 @@ impl RemoteControlSession {
         Ok(())
     }
 
+    /// Track only input successfully injected by this session, then release
+    /// that input locally on stop. Release-only mouse input does not reposition.
+    pub fn record_executed(&mut self, action: &RemoteInputAction) {
+        match action {
+            RemoteInputAction::Key { vk, up } => { if *up { self.held_keys.remove(vk); } else { self.held_keys.insert(*vk); } }
+            RemoteInputAction::MouseButton { left, down, .. } => { if *down { self.held_buttons.insert(*left); } else { self.held_buttons.remove(left); } }
+            _ => {}
+        }
+    }
+    pub fn is_held_release(&self, action: &RemoteInputAction) -> bool {
+        match action {
+            RemoteInputAction::Key { vk, up:true } => self.held_keys.contains(vk),
+            RemoteInputAction::MouseButton { left, down:false, .. } => self.held_buttons.contains(left),
+            _ => false,
+        }
+    }
+    fn release_held(&mut self) {
+        let keys=std::mem::take(&mut self.held_keys);
+        let buttons=std::mem::take(&mut self.held_buttons);
+        #[cfg(windows)]
+        {
+            for vk in keys { let _=win_input::send_key(vk,true); }
+            for left in buttons { let _=win_input::release_mouse(left); }
+        }
+        #[cfg(not(windows))]
+        let _=(keys,buttons);
+    }
+
     /// Immediate revocation/stop; allowed from Requested or Active.
     pub fn stop(&mut self) -> Result<(), String> {
         if matches!(self.state, RemoteState::Requested | RemoteState::Active) {
             self.state = RemoteState::Stopped;
             self.granted = RemotePermissions::none();
+            self.release_held();
             Ok(())
         } else {
             Err("Remote-control session is not pending or active.".to_string())
@@ -214,6 +259,7 @@ impl RemoteControlSession {
         if matches!(self.state, RemoteState::Requested | RemoteState::Active) {
             self.state = RemoteState::Stopped;
             self.granted = RemotePermissions::none();
+            self.release_held();
         }
     }
 
@@ -247,6 +293,31 @@ mod tests {
     use super::*;
 
     fn mouse_keyboard() -> RemotePermissions { RemotePermissions { view: true, mouse: true, keyboard: true, files: false } }
+
+    #[test]
+    fn unverified_or_multiple_displays_cannot_grant_host_input() {
+        let requested=RemotePermissions::all();
+        for (verified,one) in [(false,true),(true,false),(false,false)] {
+            let restricted=requested.restricted_for_capture(verified,one);
+            assert!(restricted.view && restricted.files);
+            assert!(!restricted.mouse && !restricted.keyboard);
+            let mut session=RemoteControlSession::request("s", "peer", restricted).unwrap();
+            assert!(session.grant(requested).is_err());
+        }
+        assert_eq!(requested.restricted_for_capture(true,true),requested);
+    }
+
+    #[test]
+    fn records_only_successful_held_input() {
+        let mut session=RemoteControlSession::request("s","peer",RemotePermissions::all()).unwrap();
+        let press=RemoteInputAction::Key { vk:0x41,up:false };
+        let release=RemoteInputAction::Key { vk:0x41,up:true };
+        assert!(!session.is_held_release(&release));
+        session.record_executed(&press);
+        assert!(session.is_held_release(&release));
+        session.record_executed(&release);
+        assert!(!session.is_held_release(&release));
+    }
 
     #[test]
     fn explicit_request_grants_only_requested_subset() {

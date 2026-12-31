@@ -2488,6 +2488,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
+ "time",
  "tokio",
  "tokio-tungstenite",
  "uuid",

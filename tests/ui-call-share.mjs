@@ -53,7 +53,8 @@ function mockTauri({ self, peer }) {
         case 'call_ice_config': return { iceServers: [] };
         case 'remote_sign_signal': return 'test-signature';
         case 'remote_verify_peer_signal': return true;
-        case 'remote_input_execute': return true;
+        case 'remote_input_begin': { const safe=!!args.fullMonitorVerified && window.__singleMonitor!==false; return {...args.permissions,mouse:safe&&args.permissions.mouse,keyboard:safe&&args.permissions.keyboard}; }
+        case 'remote_input_execute': return args.fullMonitorVerified === true;
         case 'call_signal':
           if (args.signalType === 'remote_input' && window.__remoteRateLimit > 0) {
             window.__remoteRateLimit -= 1;
@@ -82,6 +83,17 @@ function mockTauri({ self, peer }) {
 }
 
 function stubDisplayMedia() {
+  // Synthetic camera frames make browser-only media tests deterministic on
+  // headless Windows runners. The mic remains Chromium's fake media device.
+  const realGetUserMedia=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia=async constraints=>{
+    if(!constraints.video)return realGetUserMedia(constraints);
+    const audio=constraints.audio?await realGetUserMedia({audio:constraints.audio,video:false}):new MediaStream();
+    const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;const ctx=canvas.getContext('2d');let n=0;
+    const paint=()=>{ctx.fillStyle=n++%2?'#314155':'#4a6b80';ctx.fillRect(0,0,640,480);};paint();const timer=setInterval(paint,40);
+    const track=canvas.captureStream(24).getVideoTracks()[0];const stop=track.stop.bind(track);track.stop=()=>{clearInterval(timer);stop();};
+    return new MediaStream([...audio.getAudioTracks(),track]);
+  };
   window.__displayCalls = [];
   window.__screenSenderParameters = [];
   window.__allSenderParameters = [];
@@ -134,6 +146,7 @@ function stubDisplayMedia() {
     }, 50);
     const stream = canvas.captureStream(20);
     window.__displayStream = stream;
+    const track=stream.getVideoTracks()[0]; const settings=track.getSettings.bind(track); track.getSettings=()=>({...settings(),displaySurface:window.__captureSurface||'monitor'});
     return stream;
   };
 }
@@ -299,6 +312,16 @@ try {
   await b.waitForFunction(() => !document.body.classList.contains('oc-call-expanded'));
   check('Escape restores the normal call layout', (await b.locator('.video-call-panel--expanded').count()) === 0);
 
+  for (const [surface,singleMonitor] of [['window',true],['monitor',false]]) {
+    await a.evaluate(([surface,singleMonitor])=>{window.__captureSurface=surface;window.__singleMonitor=singleMonitor;},[surface,singleMonitor]);
+    await b.locator('.remote-control-btn').filter({hasText:'Запросить удалённое управление'}).click();
+    await a.locator('.remote-consent').waitFor({timeout:15000});
+    const options=await a.locator('.remote-consent input[type=checkbox]').evaluateAll(nodes=>nodes.map(node=>({checked:node.checked,disabled:node.disabled})));
+    check('unsafe capture cannot grant host mouse or keyboard: '+surface+'/'+singleMonitor,options[0].checked&&options[1].disabled&&!options[1].checked&&options[2].disabled&&!options[2].checked&&options[3].checked,JSON.stringify(options));
+    await a.locator('.remote-consent .remote-control-btn').filter({hasText:'Отклонить'}).click();
+    await b.locator('.remote-control-btn').filter({hasText:'Запросить удалённое управление'}).waitFor();
+  }
+  await a.evaluate(()=>{window.__captureSurface='monitor';window.__singleMonitor=true;});
   await b.locator('.remote-control-btn').filter({ hasText: 'Запросить удалённое управление' }).click();
   await a.locator('.remote-consent').waitFor({ timeout: 15000 });
   const checked = await a.locator('.remote-consent input[type=checkbox]').evaluateAll((nodes) => nodes.map((node) => node.checked));

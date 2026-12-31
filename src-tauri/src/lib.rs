@@ -1270,19 +1270,22 @@ fn remote_input_rate_allows(state: &RemoteInputManager, call_id: &str) -> bool {
 }
 
 #[tauri::command]
-fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+fn remote_input_begin(state: tauri::State<'_, RemoteInputManager>, id: String, requester_id: String, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>) -> Result<remote_control::RemotePermissions, String> {
     if id.is_empty() { return Err("Не указан идентификатор звонка.".to_string()); }
-    let session = remote_control::RemoteControlSession::request(&id, &requester_id, permissions)?;
+    let safe=permissions.restricted_for_capture(full_monitor_verified == Some(true), remote_control::single_monitor());
+    let session = remote_control::RemoteControlSession::request(&id, &requester_id, safe)?;
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
+    if guard.get(&id).is_some_and(|existing| existing.is_active() || existing.state() == remote_control::RemoteState::Requested) { return Err("Remote assistance already pending or active.".into()); }
     guard.insert(id, session);
-    Ok(())
+    Ok(safe)
 }
 
 #[tauri::command]
-fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions) -> Result<(), String> {
+fn remote_input_grant(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, permissions: remote_control::RemotePermissions, full_monitor_verified: Option<bool>) -> Result<(), String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session = RemoteInputManager::session_for(&mut guard, call_id.as_deref())
         .ok_or_else(|| "Нет ожидающего запроса удалённого управления.".to_string())?;
+    if permissions != permissions.restricted_for_capture(full_monitor_verified == Some(true), remote_control::single_monitor()) { session.on_call_or_screen_ended(); return Err("UNSAFE_CAPTURE".into()); }
     session.grant(permissions)
 }
 
@@ -1320,7 +1323,7 @@ fn remote_input_call_ended(state: tauri::State<'_, RemoteInputManager>, call_id:
 }
 
 #[tauri::command]
-fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction) -> Result<bool, String> {
+fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Option<String>, seq: u64, action: remote_control::RemoteInputAction, full_monitor_verified: Option<bool>) -> Result<bool, String> {
     let mut guard = state.sessions.lock().map_err(|_| "Состояние удалённого ввода недоступно.".to_string())?;
     let session_id = match call_id.as_deref() {
         Some(id) if !id.is_empty() => id.to_string(),
@@ -1329,11 +1332,13 @@ fn remote_input_execute(state: tauri::State<'_, RemoteInputManager>, call_id: Op
     };
     let session = RemoteInputManager::session_for(&mut guard, Some(&session_id))
         .ok_or_else(|| "Активный сеанс удалённого управления не найден.".to_string())?;
+    if full_monitor_verified != Some(true) || !remote_control::single_monitor() { session.on_call_or_screen_ended(); return Err("UNSAFE_CAPTURE".into()); }
     session.authorize_input(seq, action.area())?;
     // Sequence is consumed even if the event is dropped to keep the controller
     // and owner in sync under a flood.
-    if !remote_input_rate_allows(&state, &session_id) { return Ok(false); }
+    if !session.is_held_release(&action) && !remote_input_rate_allows(&state, &session_id) { return Ok(false); }
     remote_control::execute_input_action(&action)?;
+    session.record_executed(&action);
     Ok(true)
 }
 
@@ -1406,8 +1411,17 @@ fn launch_update_installer(app: tauri::AppHandle, path: String) -> Result<(), St
     Ok(())
 }
 
+fn revoke_remote_input_on_exit(app: &tauri::AppHandle) {
+    let state=app.state::<RemoteInputManager>();
+    if let Ok(mut sessions)=state.sessions.lock() {
+        for session in sessions.values_mut() { session.on_call_or_screen_ended(); }
+        sessions.clear();
+    };
+}
+
 #[tauri::command]
 async fn quit_for_update(app: tauri::AppHandle) -> Result<(), String> {
+    revoke_remote_input_on_exit(&app);
     flush_e2ee_sessions(&app).await?;
     app.exit(0);
     Ok(())
@@ -2787,6 +2801,8 @@ struct DecryptedPlaintextRecord {
     content: String,
     #[serde(default, alias = "edited_at")]
     edited_at: Option<String>,
+    #[serde(default, alias="created_at")]
+    created_at: Option<String>,
 }
 
 const DECRYPTED_PLAINTEXT_LIMIT: usize = 4000;
@@ -2853,6 +2869,7 @@ fn remember_plaintext_in_items(items: &mut Vec<DecryptedPlaintextRecord>, conver
             conversation_id: conversation_id.to_string(),
             content: content.to_string(),
             edited_at: edited_at.map(str::to_string),
+            created_at: existing.created_at,
         });
         return changed;
     }
@@ -2861,6 +2878,7 @@ fn remember_plaintext_in_items(items: &mut Vec<DecryptedPlaintextRecord>, conver
         conversation_id: conversation_id.to_string(),
         content: content.to_string(),
         edited_at: edited_at.map(str::to_string),
+        created_at: None,
     });
     if items.len() > DECRYPTED_PLAINTEXT_LIMIT {
         let overflow = items.len() - DECRYPTED_PLAINTEXT_LIMIT;
@@ -2888,9 +2906,9 @@ async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
-            if remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref()) {
-                DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst);
-            }
+            let mut changed=remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref());
+            if let Some(record)=items.iter_mut().find(|record| record.message_id==message.id && record.conversation_id==conversation_id) { if record.created_at.as_deref()!=Some(message.created_at.as_str()) { record.created_at=Some(message.created_at.clone()); changed=true; } }
+            if changed { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
         }
     }
 }
@@ -3437,27 +3455,45 @@ async fn message_pin(message_id: String, pinned: bool) -> Result<ConversationPre
     conversation_preferences_request(reqwest::Method::PUT, format!("/messages/{message_id}/pin"), Some(serde_json::json!({"pinned": pinned}))).await
 }
 
+fn message_after_boundary(created_at: &str, cleared_at: &str) -> bool {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+    match (OffsetDateTime::parse(created_at,&Rfc3339),OffsetDateTime::parse(cleared_at,&Rfc3339)) {
+        (Ok(created),Ok(cleared)) => created > cleared,
+        _ => false,
+    }
+}
+
+fn purge_plaintext_before(records: &mut Vec<DecryptedPlaintextRecord>, conversation_id: &str, cutoff: &str) -> bool {
+    let count=records.len();
+    records.retain(|record| record.conversation_id != conversation_id || record.created_at.as_deref().is_some_and(|created| message_after_boundary(created,cutoff)));
+    count != records.len()
+}
+
+async fn purge_cleared_history(app: &tauri::AppHandle, conversation_id: &str, cutoff: &str) -> Result<(),String> {
+    let serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if let Some(mut history)=history_cache_get(app).await? {
+        if history.conversation_id==conversation_id {
+            history.messages.retain(|message| message_after_boundary(&message.created_at,cutoff));
+            storage::save_json(app,"history-cache.json",&history).await?;
+            history_cache_set(Some(history));
+        }
+    }
+    let _=load_decrypted_plaintext(app).await?;
+    if let Ok(mut cache)=DECRYPTED_PLAINTEXT.get_or_init(||Mutex::new(None)).lock() {
+        if let Some(records)=cache.as_mut() {
+            if purge_plaintext_before(records,conversation_id,cutoff) { DECRYPTED_PLAINTEXT_DIRTY.store(true,Ordering::SeqCst); }
+        }
+    }
+    flush_decrypted_plaintext(app).await?;
+    drop(serial);
+    Ok(())
+}
+
 #[tauri::command]
 async fn conversation_clear(app: tauri::AppHandle, conversation_id: String) -> Result<ConversationPreferencesDto, String> {
     if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
-    let prefs = conversation_preferences_request(reqwest::Method::POST, format!("/messages/conversations/{conversation_id}/clear"), None).await?;
-    if let Some(cutoff) = prefs.cleared_at.as_deref() {
-        if let Some(mut history) = history_cache_get(&app).await? {
-            if history.conversation_id == conversation_id {
-                history.messages.retain(|message| message.created_at.as_str() > cutoff);
-                storage::save_json(&app, "history-cache.json", &history).await?;
-                history_cache_set(Some(history));
-            }
-        }
-        // The decrypted vault has no creation time; preserve only other
-        // conversations, never resurrect any cleared content from this one.
-        let _ = load_decrypted_plaintext(&app).await?;
-        if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
-            if let Some(records) = cache.as_mut() { records.retain(|record| record.conversation_id != conversation_id); }
-            DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst);
-        }
-        flush_decrypted_plaintext(&app).await?;
-    }
+    let prefs=conversation_preferences_request(reqwest::Method::POST,format!("/messages/conversations/{conversation_id}/clear"),None).await?;
+    if let Some(cutoff)=prefs.cleared_at.as_deref() { purge_cleared_history(&app,&conversation_id,cutoff).await?; }
     Ok(prefs)
 }
 
@@ -4390,6 +4426,7 @@ pub fn run() {
                         "quit" => {
                             let app = app.clone();
                             tauri::async_runtime::spawn(async move {
+                                revoke_remote_input_on_exit(&app);
                                 if flush_e2ee_sessions(&app).await.is_ok() { app.exit(0); }
                                 else if let Some(window) = app.get_webview_window("main") { let _ = window.show(); let _ = window.set_focus(); }
                             });
@@ -4653,7 +4690,22 @@ mod plaintext_vault_tests {
             conversation_id: conversation.to_string(),
             content: content.to_string(),
             edited_at: edited_at.map(str::to_string),
+            created_at: None,
         }
+    }
+
+    #[test]
+    fn cutoff_orders_fractional_timestamps_and_preserves_new_messages() {
+        assert!(message_after_boundary("2026-01-01T10:00:00.001Z","2026-01-01T10:00:00Z"));
+        assert!(!message_after_boundary("2026-01-01T10:00:00Z","2026-01-01T10:00:00.001Z"));
+        assert!(!message_after_boundary("2026-01-01T10:00:00Z","2026-01-01T13:00:00+03:00"));
+        assert!(!message_after_boundary("invalid","2026-01-01T00:00:00Z"));
+        let mut old=record("old","chat","old",None); old.created_at=Some("2026-01-01T10:00:00Z".into());
+        let mut new=record("new","chat","new",None); new.created_at=Some("2026-01-01T10:00:01Z".into());
+        let unrelated=record("other","different","untouched",None);
+        let mut records=vec![old,new,unrelated];
+        purge_plaintext_before(&mut records,"chat","2026-01-01T10:00:00Z");
+        assert_eq!(records.iter().map(|record|record.message_id.as_str()).collect::<Vec<_>>(),vec!["new","other"]);
     }
 
     #[test]

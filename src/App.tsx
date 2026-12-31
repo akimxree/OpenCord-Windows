@@ -480,6 +480,8 @@ export default function App() {
   remotePhaseRef.current = remotePhase;
   const activeCallRef = useRef(voiceCall.call); activeCallRef.current = voiceCall.call;
   const localShareRef = useRef(voiceCall.screenSharing); localShareRef.current = voiceCall.screenSharing;
+  const fullMonitorRef=useRef(voiceCall.hasFullMonitorCapture); fullMonitorRef.current=voiceCall.hasFullMonitorCapture;
+  const hideMediaRef=useRef(()=>{}); hideMediaRef.current=()=>{void remoteStopRef.current(); void (async()=>{if(voiceCall.screenSharing)await voiceCall.stopScreenShare().catch(()=>undefined);if(voiceCall.cameraEnabled)await voiceCall.toggleCamera().catch(()=>undefined);})();};
   const remoteIncomingRef = useRef(remoteIncoming); remoteIncomingRef.current = remoteIncoming;
   const remoteStopRef = useRef<() => Promise<void>>(async () => {});
   const remoteNoticeAtRef = useRef(0);
@@ -595,15 +597,25 @@ export default function App() {
           if (!requested) return;
           const permissions: RemotePermissions = { view: requested.view === true, mouse: requested.mouse === true, keyboard: requested.keyboard === true, files: requested.files === true };
           if (!REMOTE_PERMISSIONS.some((key) => permissions[key])) return;
+          const fullMonitorVerified = fullMonitorRef.current();
+          // The native layer independently checks display count and returns
+          // only permissions it is safe to offer the local user.
           const pending = { fromUserId: payload.fromUserId, permissions };
           remoteIncomingRef.current = pending;
-          try { await invoke('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions }); } catch { remoteIncomingRef.current = null; return; }
+          let safe: RemotePermissions;
+          try {
+            const result = await invoke<RemotePermissions>('remote_input_begin', { id: payload.callId, requesterId: payload.fromUserId, permissions, fullMonitorVerified });
+            safe = {view:result?.view===true,files:result?.files===true,mouse:fullMonitorVerified && result?.mouse===true,keyboard:fullMonitorVerified && result?.keyboard===true};
+          } catch { remoteIncomingRef.current = null; void sendRemoteSignalRef.current?.('remote_consent',{accepted:false,permissions:{view:false,mouse:false,keyboard:false,files:false}}); return; }
           if (!active || !matchesCall() || !localShareRef.current) { remoteIncomingRef.current = null; void invoke('remote_input_call_ended', {callId: payload.callId}).catch(() => {}); return; }
-          setRemoteIncoming(pending);
+          const limited = {...pending,permissions:safe};
+          if(!REMOTE_PERMISSIONS.some(key=>safe[key])) {remoteIncomingRef.current=null;void invoke('remote_input_call_ended',{callId:payload.callId}).catch(()=>{});void sendRemoteSignalRef.current?.('remote_consent',{accepted:false,permissions:safe});return;}
+          if ((permissions.mouse&&!safe.mouse)||(permissions.keyboard&&!safe.keyboard)) notifyRemoteThrottled('remote.captureRestricted');
+          remoteIncomingRef.current=limited; setRemoteIncoming(limited);
           // Start with every permission the peer actually requested selected.
           // The owner can still uncheck anything before granting; the Allow
           // button must not look broken merely because all boxes start empty.
-          setRemoteSelection(permissions);
+          setRemoteSelection(safe);
         } else if (payload.signalType === 'remote_consent') {
           if (remotePhaseRef.current !== 'requesting') return;
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
@@ -622,14 +634,16 @@ export default function App() {
           notifyRemoteThrottled('remote.dropFeedback');
         } else if (payload.signalType === 'remote_input') {
           if (remotePhaseRef.current !== 'active-owner' || !localShareRef.current) return;
+          if(!fullMonitorRef.current()){void remoteStopRef.current();return;}
           const seq = typeof data.seq === 'number' && Number.isSafeInteger(data.seq) && data.seq >= 0 ? data.seq : null;
           const action = data.action as Record<string, unknown> | undefined;
           const ignore = (reason: string) => {
             void sendRemoteSignalRef.current?.('remote_input_drop', { reason });
             void invoke('remote_control_log', { event: 'input_ignored', peerId: payload.fromUserId, permissions: [] }).catch(() => {});
           };
-          if (seq !== null && action) void invoke<boolean>('remote_input_execute', { callId: payload.callId, seq, action }).then((executed) => { if (!executed) ignore('rate'); }).catch((error) => {
+          if (seq !== null && action) void invoke<boolean>('remote_input_execute', { callId: payload.callId, seq, action, fullMonitorVerified: fullMonitorRef.current() }).then((executed) => { if (!executed) ignore('rate'); }).catch((error) => {
             const text = String(error);
+            if (text.includes('UNSAFE_CAPTURE')) {void remoteStopRef.current();return;}
             if (text.includes('не по порядку')) ignore('sequence');
             else if (text.includes('не разрешено')) ignore('permission');
             else ignore('inactive');
@@ -643,7 +657,7 @@ export default function App() {
     return () => { active = false; unlisten?.(); };
   }, [authUser?.id]);
   useEffect(() => { if (!voiceCall.screenSharing && (remotePhase === 'active-owner' || remoteIncoming)) void remoteStopRef.current(); }, [voiceCall.screenSharing, remotePhase, remoteIncoming]);
-  useEffect(() => { let stopped = false; let unsubscribe: (() => void) | undefined; void listen('window-remote-revoked', () => void remoteStopRef.current()).then(fn => { if (stopped) fn(); else unsubscribe = fn; }).catch(() => undefined); return () => { stopped = true; unsubscribe?.(); }; }, []);
+  useEffect(() => { let stopped = false; let unsubscribe: (() => void) | undefined; void listen('window-remote-revoked', () => hideMediaRef.current()).then(fn => { if (stopped) fn(); else unsubscribe = fn; }).catch(() => undefined); return () => { stopped = true; unsubscribe?.(); }; }, []);
   useEffect(() => {
     const retry = () => flushOutboxRef.current();
     window.addEventListener('online', retry);
@@ -1247,7 +1261,7 @@ export default function App() {
     // Message actions (reactions/receipts) arrive embedded in messages_direct / messages_history.
   };
   reconcileActionsRef.current = () => { void reconcileMessageActions(); };
-  const notifyRemoteThrottled = (key: 'remote.dropFeedback' | 'call.err.shareEnded' | 'call.err.remoteExpired' | 'call.err.remoteSignature' | 'call.err.signalRateLimited') => {
+  const notifyRemoteThrottled = (key: 'remote.dropFeedback' | 'call.err.shareEnded' | 'call.err.remoteExpired' | 'call.err.remoteSignature' | 'call.err.signalRateLimited' | 'remote.captureRestricted') => {
     const now = Date.now();
     if (now - remoteNoticeAtRef.current < 4000) return;
     remoteNoticeAtRef.current = now;
@@ -1305,7 +1319,9 @@ export default function App() {
   const grantRemoteControl = async () => {
     if (!remoteIncoming || !localShareRef.current || activeCallRef.current.status !== 'connected' || !REMOTE_PERMISSIONS.some((key) => remoteSelection[key])) return;
     try {
-      await invoke('remote_input_grant', { callId: voiceCall.call.callId, permissions: remoteSelection });
+      const fullMonitorVerified=fullMonitorRef.current();
+      if((remoteSelection.mouse||remoteSelection.keyboard)&&!fullMonitorVerified){await stopRemoteControl();announce(t('remote.captureRestricted'));return;}
+      await invoke('remote_input_grant', { callId: voiceCall.call.callId, permissions: remoteSelection, fullMonitorVerified });
       if (!localShareRef.current || !(await sendRemoteSignal('remote_consent', { accepted: true, permissions: remoteSelection }))) { await invoke('remote_input_stop', { callId: voiceCall.call.callId }).catch(() => {}); return; }
       remotePhaseRef.current = 'active-owner'; setRemotePhase('active-owner'); setRemoteGranted(remoteSelection); setRemoteIncoming(null);
       announce(t('call.remoteActiveHint'));
@@ -1313,7 +1329,8 @@ export default function App() {
     } catch (error) { announce(localizeError(String(error))); }
   };
   const denyRemoteControl = async () => {
-    if (!remoteIncoming) return;
+    if (!remoteIncomingRef.current) return;
+    remoteIncomingRef.current=null; setRemoteIncoming(null);
     try { await invoke('remote_input_deny', { callId: voiceCall.call.callId }); } catch { /* session may already be gone */ }
     await sendRemoteSignal('remote_consent', { accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
     remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
@@ -2116,7 +2133,7 @@ export default function App() {
       </header>
       {voiceCall.call.status !== 'idle' ? <div className={`call-stage${callChatOpen ? ' is-chat-open' : ''}`}>
         <div className="call-stage-main">
-          <CallPanel avatarUrl={voiceCall.call.peerId === peer?.id ? peerAvatarUrl : avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.privateContact')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} remoteVolume={voiceCall.remoteVolume} onRemoteVolumeChange={voiceCall.changeRemoteVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => { if (voiceCall.call.conversationId === conversationId) void uploadAttachment(); else announce(t('call.err.switchDuringCall')); }} onRemoteInput={sendRemoteInput} />
+          <CallPanel avatarUrl={voiceCall.call.peerId === peer?.id ? peerAvatarUrl : avatarFor(voiceCall.call.peerId)} isAndroidRuntime={isAndroidRuntime} contactName={voiceCall.call.peerId === peer?.id ? peerName : conversations?.find(item => item.peer.id === voiceCall.call.peerId)?.peer.displayName || t('peer.privateContact')} status={voiceCall.call.status} error={voiceCall.call.error} muted={voiceCall.muted} cameraEnabled={voiceCall.cameraEnabled} remoteHasVideo={voiceCall.remoteHasVideo} cameraWarning={voiceCall.cameraError} screenSharing={voiceCall.screenSharing} screenAudioEnabled={voiceCall.screenAudioEnabled} screenAudioVolume={voiceCall.screenAudioVolume} screenAudioAvailable={voiceCall.screenAudioAvailable} screenAudioWarning={voiceCall.screenAudioWarning} screenQualityLabel={voiceCall.screenQualityLabel} pingMs={voiceCall.pingMs} remoteScreenActive={remoteScreenActive} remoteScreenAudioActive={voiceCall.remoteScreenAudioActive} remoteScreenVolume={voiceCall.remoteScreenVolume} remoteVolume={voiceCall.remoteVolume} onRemoteVolumeChange={voiceCall.changeRemoteVolume} onRemoteScreenVolumeChange={voiceCall.changeRemoteScreenVolume} remoteScreenAudioRef={voiceCall.remoteScreenAudioRef} chatOpen={callChatOpen} unreadChatCount={callChatUnread} onScreenAudioEnabledChange={voiceCall.setScreenAudioEnabled} onScreenAudioVolumeChange={voiceCall.changeScreenAudioVolume} remoteAudioRef={voiceCall.remoteAudioRef} remoteVideoRef={voiceCall.remoteVideoRef} localVideoRef={voiceCall.localVideoRef} onAccept={() => void voiceCall.accept()} onReject={() => void voiceCall.reject()} onToggleMute={voiceCall.toggleMute} onToggleCamera={() => void voiceCall.toggleCamera()} onToggleScreenShare={() => { if (voiceCall.screenSharing) void voiceCall.stopScreenShare(); else void voiceCall.startScreenShare().catch((error) => announce(error instanceof Error ? error.message : String(error))); }} onToggleChat={toggleCallChat} onEndCall={() => void voiceCall.end()} remotePhase={remotePhase} remoteGranted={remoteGranted} remoteIncoming={remoteIncoming} remoteSelection={remoteSelection} remoteFileBusy={uploading} onRemoteRequest={() => void requestRemoteControl()} onRemoteStop={() => void stopRemoteControl()} onRemoteSelectionChange={(key, enabled) => setRemoteSelection((current) => ({ ...current, [key]: enabled && remoteIncoming?.permissions[key] === true }))} onRemoteAllow={() => void grantRemoteControl()} onRemoteDeny={() => void denyRemoteControl()} onRemoteSendFile={() => { if (voiceCall.call.conversationId === conversationId) void uploadAttachment(); else announce(t('call.err.switchDuringCall')); }} onRemoteInput={sendRemoteInput} />
         </div>
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />

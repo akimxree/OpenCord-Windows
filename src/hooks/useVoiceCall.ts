@@ -719,6 +719,8 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     screenStatsPreviousRef.current = null;
     screenStream.getTracks().forEach((track) => { track.onended = null; track.stop(); });
     screenStreamRef.current = null;
+    setScreenSharing(false);
+    void invoke('remote_input_call_ended', {callId:callRef.current.callId}).catch(()=>undefined);
     const cameraTrack = localStreamRef.current?.getVideoTracks()[0] ?? null;
     const videoSender = cameraVideoSenderRef.current ?? peerConnectionRef.current?.getSenders().find((sender) => sender.track?.kind === 'video');
     if (videoSender) {
@@ -1350,6 +1352,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
     call, busyInvite, dismissBusyInvite: () => setBusyInvite(null), muted, speakerEnabled, cameraEnabled, remoteHasVideo, cameraError, remoteAudioRef, remoteScreenAudioRef, remoteVideoRef, localVideoRef,
     start, accept, reject: () => finishCall('reject'), end: () => finishCall('end'),
     toggleMute, toggleSpeaker, toggleCamera, screenSharing, startScreenShare, stopScreenShare,
+    hasFullMonitorCapture: () => { const track=screenStreamRef.current?.getVideoTracks()[0]; return Boolean(track && track.readyState === 'live' && !track.muted && track.getSettings().displaySurface === 'monitor'); },
     screenAudioEnabled, setScreenAudioEnabled, screenAudioVolume, screenAudioAvailable, screenAudioWarning, changeScreenAudioVolume, screenQualityLabel,
     remoteScreenAudioActive, remoteScreenVolume, changeRemoteScreenVolume, pingMs,
     devices, audioInputId, audioOutputId, videoInputId, remoteVolume, audioProcessing, videoQuality,

@@ -107,7 +107,7 @@ export function RemoteConsentDialog({ incoming, selection, onToggle, onAllow, on
           </label>;
         })}
       </div>
-      <div className="remote-consent-security"><ShieldCheck size={15} /><span>{t('remote.securityNote')}</span></div>
+      <div className="remote-consent-security"><ShieldCheck size={15} /><span>{t('remote.securityNote')}{(!incoming.permissions.mouse || !incoming.permissions.keyboard) && <><br/>{t('remote.captureRestricted')}</>}</span></div>
       <div className="remote-consent-actions">
         <button type="button" className="remote-control-btn" onClick={onDeny}>{t('remote.deny')}</button>
         <button type="button" className="remote-control-btn remote-control-btn--primary" onClick={onAllow} disabled={!hasSelection}><ShieldCheck size={15} />{t('remote.allow')}</button>

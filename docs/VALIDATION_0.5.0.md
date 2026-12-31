@@ -19,3 +19,8 @@ This branch is a **candidate source change**, not a signed release or deployment
 - New UI test uses mock Tauri responses and synthetic media, not a production server.
 - Physical Windows tray, notification area, OS media choices and full Windows installer should be checked against an unsigned candidate before release.
 - Cross-platform sharing/playback and current-server authenticated/E2EE behavior require integration testing after Android and server candidates are available.
+
+### Capture safety gate
+Host mouse/keyboard consent is fail-closed: WebView must attest an entire live monitor capture, and native Windows must report exactly one monitor. A selected window, browser tab, unknown surface, disconnected capture, or multi-monitor setup cannot grant host input. The check is repeated for each executed command and when granting. Only view/files may be granted on other surfaces. Successful injected pressed inputs are tracked and released on revoke; closing the window revokes input and stops video capture while audio calls may continue.
+
+The decrypted message vault now retains creation timestamps and compares RFC3339 instants (including fractional seconds and offsets). Clear-history purges use the E2EE session lock and remove only the confirmed conversation records at or before the server cutoff; later records and other conversations remain intact. Legacy records without creation timestamps are purged conservatively for that conversation.

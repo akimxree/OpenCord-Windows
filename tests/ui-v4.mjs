@@ -212,7 +212,7 @@ async function run() {
       await firstCategory.click();
       assert.equal(await firstCategory.getAttribute('aria-checked'), 'false');
       await firstCategory.click();
-      pass('PC Notifications: clean two-column feed + grouped delivery/sound settings, all controls work', '3 feed items, 3 delivery switches, 4 sound categories, mark-all-read');
+      pass('PC Notifications: clean two-column feed + grouped delivery/sound settings, all controls work', '4 feed items (messages + friend request), 3 delivery switches, 4 sound categories, mark-all-read');
 
       await page.locator('.notifications-view .feature-close').click();
       await page.waitForTimeout(300);
