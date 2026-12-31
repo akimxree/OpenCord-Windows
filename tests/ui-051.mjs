@@ -72,6 +72,12 @@ try {
  await p.evaluate(()=>{window.__release('prefs-c-alice');window.__release('list');});await p.waitForTimeout(500);
  assert.ok(await p.locator('.pinned-message-list').getByText('Secret test text').isVisible());
  console.log('PASS delayed stale preferences/list cannot remove successful pin');
+ await p.mouse.move(1,1);
+ await p.waitForTimeout(200);
+ const pinStyle=await p.locator('.pinned-message-list .oc-btn').first().evaluate(button=>{const style=getComputedStyle(button);return {background:style.backgroundColor,color:style.color,appearance:style.appearance,radius:style.borderRadius};});
+ assert.deepEqual(pinStyle,{background:'rgb(27, 29, 34)',color:'rgb(241, 241, 244)',appearance:'none',radius:'10px'});
+ console.log('PASS pinned message control uses themed surface, text, rounded border, not native button styling');
+
  await card('Bob').click({button:'right'});
  await p.getByRole('menuitem',{name:'Delete chat for me',exact:true}).click();
  assert.equal(await p.evaluate(()=>window.__testCalls.filter(x=>x.cmd==='conversation_clear').length),0);

@@ -1582,3 +1582,24 @@ textarea:focus-visible,
 
 .pinned-message-list{flex:0 0 auto;max-height:120px;overflow:auto;min-width:0;background:#11141a;border-bottom:1px solid rgba(255,255,255,.09);padding:6px 12px;}
 .pinned-message-list button{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+
+/* Consistent OpenCord pin controls on both normal and in-call surfaces. */
+.pinned-message-list .oc-btn {
+  appearance:none;
+  min-height:32px;
+  min-width:0;
+  padding:4px 10px;
+  border:1px solid var(--color-border-strong);
+  border-radius:var(--radius-sm);
+  background:var(--color-surface-hover);
+  color:var(--color-text-primary);
+  font-size:12px;
+  font-weight:650;
+  cursor:pointer;
+}
+.pinned-message-list .oc-btn svg { flex:0 0 auto; color:var(--color-accent); }
+.pinned-message-list .oc-btn:hover:not(:disabled) {
+  border-color:rgba(255,94,0,.42);
+  background:var(--color-interactive-hover);
+}
+.pinned-message-list .oc-btn:disabled { opacity:.45; cursor:not-allowed; }
