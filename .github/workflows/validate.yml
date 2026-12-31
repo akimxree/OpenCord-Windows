@@ -33,6 +33,7 @@ jobs:
       - run: npm run test:ui:051
       - run: npm run test:ui:052
       - run: npm run test:ui:054
+      - run: npm run test:ui:communities
       - name: Stop Vite dev server
         if: always()
         shell: pwsh

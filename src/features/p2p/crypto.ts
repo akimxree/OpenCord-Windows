@@ -60,30 +60,31 @@ async function tauriCore(): Promise<TauriCore | null> {
   }
 }
 
-async function deviceIdentity(): Promise<P2PIdentity | null> {
+async function deviceIdentity(accountId:string): Promise<P2PIdentity | null> {
   const core = await tauriCore();
   if (!core) return null;
   try {
-    const pub = await core.invoke('p2p_public_key');
+    const pub = await core.invoke('p2p_public_key',{accountId});
     if (typeof pub !== 'string' || pub.length < 32) return null;
     // Probe signing once: an older backend without p2p_sign must fall back.
-    const probe = await core.invoke('p2p_sign', { payload: 'opencord-p2p-probe' });
+    const probe = await core.invoke('p2p_sign', { accountId, payload: 'opencord-p2p-probe' });
     if (typeof probe !== 'string' || probe.length < 32) return null;
     return {
       pub,
       backend: 'device',
-      sign: async (payload) => String(await core.invoke('p2p_sign', { payload })),
-      verify: async (key, payload, signature) => Boolean(await core.invoke('p2p_verify', { publicKey: key, payload, signature })),
+      sign: async (payload) => String(await core.invoke('p2p_sign', { accountId, payload })),
+      verify: async (key, payload, signature) => Boolean(await core.invoke('p2p_verify', { accountId, publicKey: key, payload, signature })),
     };
   } catch {
     return null;
   }
 }
 
-async function webCryptoIdentity(): Promise<P2PIdentity> {
+async function webCryptoIdentity(accountId:string): Promise<P2PIdentity> {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) throw new Error('WebCrypto недоступен: невозможно создать ключ для P2P-комнаты.');
-  const stored = localStorage.getItem(WEB_KEY_STORAGE);
+  const storageKey=WEB_KEY_STORAGE+":"+encodeURIComponent(accountId);
+  const stored = localStorage.getItem(storageKey);
   let privateKey: CryptoKey;
   let publicKey: CryptoKey;
   try {
@@ -91,13 +92,13 @@ async function webCryptoIdentity(): Promise<P2PIdentity> {
     const pkcs8 = b64ToBytes(stored);
     privateKey = await subtle.importKey('pkcs8', pkcs8.buffer as ArrayBuffer, { name: 'Ed25519' }, true, ['sign']);
     const jwk = await subtle.exportKey('jwk', privateKey);
-    publicKey = await subtle.importKey('jwk', { ...jwk, key_ops: ['verify'] } as JsonWebKey, { name: 'Ed25519' }, true, ['verify']);
+    publicKey = await subtle.importKey('jwk', { kty:jwk.kty, crv:jwk.crv, x:jwk.x, ext:true, key_ops: ['verify'] } as JsonWebKey, { name: 'Ed25519' }, true, ['verify']);
   } catch {
     const pair = (await subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair;
     privateKey = pair.privateKey;
     publicKey = pair.publicKey;
     const pkcs8 = new Uint8Array(await subtle.exportKey('pkcs8', privateKey));
-    localStorage.setItem(WEB_KEY_STORAGE, bytesToB64(pkcs8));
+    localStorage.setItem(storageKey, bytesToB64(pkcs8));
   }
   const rawPublic = new Uint8Array(await subtle.exportKey('raw', publicKey));
   return {
@@ -117,14 +118,18 @@ async function webCryptoIdentity(): Promise<P2PIdentity> {
   };
 }
 
-let cached: Promise<P2PIdentity> | null = null;
-
-export function loadIdentity(): Promise<P2PIdentity> {
-  if (!cached) {
-    cached = (async () => (await deviceIdentity()) ?? (await webCryptoIdentity()))().catch((error) => {
-      cached = null;
-      throw error;
-    });
+/** Native accounts must use the encrypted, origin/account-scoped signing key.
+ * The WebCrypto fallback is only an explicit synthetic dev-test fixture.
+ * Never silently move a real account to a plaintext WebView key. */
+const fixtureIdentities=new Map<string,Promise<P2PIdentity>>();
+export async function loadIdentity(accountId:string): Promise<P2PIdentity> {
+  if(!accountId)throw new Error('Authenticated community account required.');
+  if(import.meta.env.DEV && (window as unknown as {__OPEN_CORD_TEST_P2P__?:boolean}).__OPEN_CORD_TEST_P2P__===true){
+    let pending=fixtureIdentities.get(accountId);
+    if(!pending){pending=webCryptoIdentity(accountId).catch(error=>{fixtureIdentities.delete(accountId);throw error;});fixtureIdentities.set(accountId,pending);}
+    return pending;
   }
-  return cached;
+  const identity=await deviceIdentity(accountId);
+  if(!identity)throw new Error('Secure community identity is unavailable. Reconnect using the current OpenCord client.');
+  return identity;
 }

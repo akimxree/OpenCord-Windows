@@ -15,6 +15,7 @@ const SHOTS = path.resolve(process.env.OPENCORD_SHOTS || fs.mkdtempSync(path.joi
 const ANDROID_UA = 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 function mockTauri() {
+  window.__OPEN_CORD_TEST_P2P__=true;
   const now = Date.now();
   const iso = (min) => new Date(now - min * 60_000).toISOString();
   const self = { id: 'u-self', username: 'alex', displayName: 'Alexandria Very Long Account Display Name', status: 'online', bio: 'Designing quiet software.', showBio: true, showAvatar: true, showBanner: true, showLastSeen: true };

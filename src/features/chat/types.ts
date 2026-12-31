@@ -1,7 +1,9 @@
 import { getLocale, t, localizeE2eeText } from '../../localization';
 
 /** Shared client-side chat/message types used by the main chat and in-call chat. */
+import type { CommunityControl } from '../p2p/communityTransport';
 export type ApiMessage = {
+  communityControl?:CommunityControl|null;
   id: string;
   senderId: string;
   content: string;

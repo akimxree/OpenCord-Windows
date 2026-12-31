@@ -10,6 +10,7 @@ const CHROME_PATH = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/A
 const origin = new URL(PAGE_URL).origin;
 
 function mockTauri(user) {
+  window.__OPEN_CORD_TEST_P2P__=true;localStorage.setItem('opencord.locale','ru');
   const callbacks = new Map();
   let nextId = 1;
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -98,14 +99,14 @@ try {
   await host.getByTestId('p2p-tab-members').waitFor({ timeout: 10000 });
   check('room opens on the members tab with the owner role', (await host.locator('.p2p-member').filter({ hasText: 'Аня' }).innerText()).toLowerCase().includes('владелец'));
   check('side panel shows one tab at a time (members only)', (await host.locator('.p2p-participants').count()) === 1 && (await host.locator('.p2p-connect').count()) === 0 && (await host.locator('.p2p-roles').count()) === 0);
-  await host.locator('.p2p-invite').click();
+  await host.locator('.p2p-invite').click();await host.getByTestId('p2p-advanced').click();
   await host.getByTestId('p2p-invite-code').waitFor({ timeout: 10000 });
   check('"Пригласить участника" switches to the connection tab', (await host.locator('.p2p-connect').count()) === 1 && (await host.locator('.p2p-participants').count()) === 0);
   const invite = await host.getByTestId('p2p-invite-code').inputValue();
   check('invite has ocp2p1 prefix', invite.startsWith('ocp2p1:') && invite.length > 120);
 
   // 2. Tampered invite is rejected with a clear error.
-  await guest.locator('.p2p-home textarea').fill(invite.slice(0, -4) + 'AAAA');
+  await guest.getByTestId('p2p-manual-join').locator('summary').click();await guest.locator('.p2p-home textarea').fill(invite.slice(0, -4) + 'AAAA');
   await guest.getByTestId('p2p-join').click();
   await guest.locator('.auth-error').first().waitFor({ timeout: 10000 });
   const tamperError = await guest.locator('.auth-error').first().innerText();
@@ -114,7 +115,7 @@ try {
   // 3. Guest joins: WebCrypto Ed25519 identity + signed offer code.
   await guest.locator('.p2p-home textarea').fill(invite);
   await guest.getByTestId('p2p-join').click();
-  await guest.getByTestId('p2p-tab-connect').click();
+  await guest.getByTestId('p2p-tab-connect').click();if(await guest.getByTestId('p2p-advanced').getAttribute('aria-expanded')!=='true')await guest.getByTestId('p2p-advanced').click();
   await guest.getByTestId('p2p-offer-code').waitFor({ timeout: 10000 });
   const offer = await guest.getByTestId('p2p-offer-code').inputValue();
   check('offer code is signed and encoded', offer.startsWith('ocp2p1:') && offer.length > 200);
@@ -250,7 +251,7 @@ try {
   check('no API or WebSocket calls', apiTraffic.length === 0, JSON.stringify(apiTraffic));
 
   // 15. Participant limit options 2..10 are still validated in the create form.
-  await host.getByRole('button', { name: 'Покинуть сообщество' }).click();
+  await host.getByTestId('p2p-room-list').click();
   await host.locator('.p2p-home select').waitFor({ timeout: 10000 });
   const options = await host.locator('.p2p-home select option').evaluateAll((nodes) => nodes.map((node) => Number(node.value)));
   check('participant limit options 2..10', options[0] === 2 && options[options.length - 1] === 10, JSON.stringify(options));

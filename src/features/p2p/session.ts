@@ -5,10 +5,10 @@
 // WebSocket API is used.
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
 import {
-  P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, seal, openSealed,
+  P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, renewHostInvite, validateSavedCommunity,
   createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
   signRoster, verifyRoster,
-  type Invite, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission,
+  type Invite, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission, type SavedCommunity, type Roster,
 } from './protocol';
 
 export type AccountProfile = { id?: string; username?: string; displayName: string };
@@ -21,9 +21,11 @@ export type SessionEvents = {
   onSignal: (inner: Record<string, unknown>) => void;
   onKicked: (reason: string) => void;
   onError: (text: string) => void;
+  onPersist?: (record: SavedCommunity) => void | Promise<void>;
+  onRemoved?: (roomId: string) => void;
 };
 
-type PeerLink = { pub: string; name: string; username?: string; accountId?: string; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
+type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
 type FileAssembly = { name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number };
 type VoiceFlags = { inVoice: boolean; sharing: boolean };
 
@@ -47,7 +49,8 @@ function waitIce(pc: RTCPeerConnection, timeoutMs = 4000): Promise<void> {
 export class P2PSession {
   readonly role: 'host' | 'guest';
   readonly identity: P2PIdentity;
-  readonly invite: Invite;
+  private inviteRecord: Invite;
+  get invite(): Invite { return this.inviteRecord; }
   readonly myName: string;
   private readonly account: AccountProfile;
   private readonly roomKey: CryptoKey;
@@ -57,6 +60,7 @@ export class P2PSession {
   private readonly seen = new Set<string>();
   private readonly banned = new Set<string>();
   private readonly memberRoles = new Map<string, string[]>();
+  private readonly memberAccounts = new Map<string, string>();
   private readonly mutedSet = new Set<string>();
   private readonly voiceState = new Map<string, VoiceFlags>();
   private hostLink: PeerLink | null = null;
@@ -66,17 +70,22 @@ export class P2PSession {
   private roleDefs: RoleDef[] = DEFAULT_ROLES.map((role) => ({ ...role, permissions: [...role.permissions] }));
   private closed = false;
   private kicked = false;
+  private deleting = false;
+  private guestRosterProof?: string;
+  private expectedHostAccountId?: string;
+  private legacyOfferCompatible = true;
 
   private constructor(role: 'host' | 'guest', identity: P2PIdentity, account: AccountProfile, myName: string, invite: Invite, roomKey: CryptoKey, events: SessionEvents) {
     this.role = role;
     this.identity = identity;
     this.account = account;
     this.myName = myName;
-    this.invite = invite;
+    this.inviteRecord = invite;
     this.roomKey = roomKey;
     this.events = events;
     if (role === 'host') {
       this.memberRoles.set(identity.pub, ['owner']);
+      if (account.id) this.memberAccounts.set(identity.pub, account.id);
       this.voiceState.set(identity.pub, { inVoice: false, sharing: false });
     }
   }
@@ -86,7 +95,6 @@ export class P2PSession {
     const invite = await createInvite(identity, myName, title, max);
     const roomKey = await roomKeyFromInvite(invite);
     const session = new P2PSession('host', identity, account, myName, invite, roomKey, events);
-    await session.restoreHistory();
     await session.publishRoster();
     return { session, inviteCode: encodeInvite(invite) };
   }
@@ -96,19 +104,112 @@ export class P2PSession {
     const roomKey = await roomKeyFromInvite(invite);
     const myName = cleanName(account.displayName, 'Участник');
     const session = new P2PSession('guest', identity, account, myName, invite, roomKey, events);
-    await session.restoreHistory();
-    const pc = session.newPc();
-    const dc = pc.createDataChannel('oc', { ordered: true });
-    const link: PeerLink = { pub: invite.hostPub, name: invite.hostName, pc, dc, channelOpen: false };
-    session.hostLink = link;
-    session.attach(dc, link);
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
-    await waitIce(pc);
-    const offerCode = await createOfferCode(identity, invite, myName, pc.localDescription?.sdp ?? '', { username: account.username, id: account.id });
+    const offerCode = await session.createGuestOffer(false);
     return { session, offerCode };
   }
 
+  /** Restores an opaque record supplied only by the authenticated encrypted
+   * native store. Host keys, IDs and secrets are unchanged; guest records
+   * require signed admission and reconnect only to their existing host. */
+  static async restore(identity: P2PIdentity, account: AccountProfile, value: unknown, events: SessionEvents): Promise<{ session: P2PSession; inviteCode?: string; offerCode?: string }> {
+    const record = await validateSavedCommunity(value, identity, account.id ?? '');
+    const myName = cleanName(account.displayName, record.role === 'host' ? record.invite.hostName : 'Participant');
+    const invite = record.role === 'host' ? await renewHostInvite(identity, record.invite, myName) : record.invite;
+    const session = new P2PSession(record.role, identity, account, myName, invite, await roomKeyFromInvite(invite), events);
+    session.history = record.history.map(entry => ({ ...entry }));
+    if (record.role === 'host' && record.hostState) {
+      session.roleDefs = record.hostState.roleDefs.map(role => ({ ...role, permissions: [...role.permissions] }));
+      session.memberRoles.clear();
+      for (const [pub, roles] of record.hostState.memberRoles) session.memberRoles.set(pub, [...roles]);
+      for (const [pub, accountId] of record.hostState.memberAccounts) session.memberAccounts.set(pub, accountId);
+      for (const pub of record.hostState.banned) session.banned.add(pub);
+      for (const pub of record.hostState.muted) session.mutedSet.add(pub);
+      session.rosterEpoch = record.hostState.rosterEpoch;
+      session.legacyOfferCompatible = false;
+    } else if (record.guestRosterProof) {
+      session.guestRosterProof = record.guestRosterProof;
+      session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
+      session.expectedHostAccountId = record.hostAccountId;
+    }
+    for (const entry of session.history) events.onMessage({ ...entry });
+    try {
+      if (record.role === 'host') {
+        await session.publishRoster();
+        return { session, inviteCode: encodeInvite(invite) };
+      }
+      return { session, offerCode: await session.createGuestOffer(true) };
+    } catch (error) {
+      session.close();
+      throw error;
+    }
+  }
+
+  /** A new signed invitation deliberately keeps the room and its secret. */
+  async renewInvite(): Promise<string> {
+    if (this.closed || this.role !== 'host') throw new Error('Community is closed or not owned by this device.');
+    const invite = await renewHostInvite(this.identity, this.invite, this.myName);
+    if (this.closed) throw new Error('Community is closed.');
+    this.inviteRecord = invite;
+    this.legacyOfferCompatible = false;
+    await this.persist();
+    return encodeInvite(invite);
+  }
+
+  isConnected(): boolean {
+    return !this.closed && !this.deleting && (this.role === 'host' || !!this.hostLink?.channelOpen);
+  }
+
+  hasKnownMemberAccount(accountId: string): boolean {
+    return this.role === 'host' && !this.closed && [...this.memberAccounts].some(([pub, id]) =>
+      pub !== this.identity.pub && id === accountId && this.memberRoles.has(pub) && !this.banned.has(pub));
+  }
+  getSavedCommunity(): SavedCommunity | null {
+    if (this.closed || this.kicked || this.deleting || !this.account.id) return null;
+    if (this.role === 'guest' && !this.guestRosterProof) return null;
+    const saved: SavedCommunity = {
+      v: 1, accountId: this.account.id, devicePub: this.identity.pub,
+      roomId: this.invite.roomId, title: this.invite.title, role: this.role,
+      invite: { ...this.invite }, updatedAt: Date.now(),
+      history: this.history.map(entry => ({ ...entry })),
+      hostAccountId: this.role === 'host' ? this.account.id : this.expectedHostAccountId,
+    };
+    if (this.role === 'host') saved.hostState = {
+      roleDefs: this.roleDefs.map(role => ({ ...role, permissions: [...role.permissions] })),
+      memberRoles: Array.from(this.memberRoles, ([pub, roles]) => [pub, [...roles]]),
+      memberAccounts: [...this.memberAccounts],
+      banned: [...this.banned], muted: [...this.mutedSet], rosterEpoch: this.rosterEpoch,
+    };
+    else saved.guestRosterProof = this.guestRosterProof!;
+    return saved;
+  }
+
+  private async persist(): Promise<void> {
+    const record = this.getSavedCommunity();
+    if (!record) return;
+    try { await this.events.onPersist?.(record); }
+    catch (error) {
+      if (!this.closed) this.events.onError('Community changes could not be saved: ' + String((error as Error)?.message ?? error));
+    }
+  }
+
+  private async createGuestOffer(reconnect: boolean): Promise<string> {
+    const pc = this.newPc();
+    try {
+      const dc = pc.createDataChannel('oc', { ordered: true });
+      const link: PeerLink = { pub: this.invite.hostPub, name: this.invite.hostName, pc, dc, channelOpen: false };
+      this.hostLink = link;
+      this.attach(dc, link);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await waitIce(pc);
+      if (this.closed) throw new Error('Community is closed.');
+      return await createOfferCode(this.identity, this.invite, this.myName, pc.localDescription?.sdp ?? '', { username: this.account.username, id: this.account.id }, reconnect);
+    } catch (error) {
+      this.close();
+      try { pc.close(); } catch { /* already closed */ }
+      throw error;
+    }
+  }
   private newPc(): RTCPeerConnection {
     return new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
   }
@@ -116,11 +217,13 @@ export class P2PSession {
   private attach(dc: RTCDataChannel, link: PeerLink): void {
     link.dc = dc;
     dc.onopen = () => {
+      if (this.closed || this.kicked) { dc.close(); return; }
       link.channelOpen = true;
       if (this.role === 'host') {
         this.pending.delete(link.pub);
         this.peers.set(link.pub, link);
         if (!this.memberRoles.has(link.pub)) this.memberRoles.set(link.pub, ['member']);
+        if (link.verifiedAccountId) this.memberAccounts.set(link.pub, link.verifiedAccountId);
         this.voiceState.set(link.pub, { inVoice: false, sharing: false });
         void this.publishRoster();
         this.events.onStatus('Участник ' + link.name + ' подключился.');
@@ -129,8 +232,10 @@ export class P2PSession {
       }
     };
     dc.onclose = () => {
+      if (this.closed || this.kicked) return;
       link.channelOpen = false;
       if (this.role === 'host') {
+        if (this.peers.get(link.pub) !== link) return;
         this.peers.delete(link.pub);
         this.pending.delete(link.pub);
         this.voiceState.delete(link.pub);
@@ -140,17 +245,27 @@ export class P2PSession {
         this.events.onStatus('Соединение с владельцем сообщества закрыто.');
       }
     };
-    dc.onerror = () => { if (this.role === 'guest' && !this.kicked) this.events.onError('Ошибка канала данных.'); };
+    dc.onerror = () => { if (!this.closed && this.role === 'guest' && !this.kicked) this.events.onError('Ошибка канала данных.'); };
     dc.onmessage = (event) => { void this.onWire(link, String(event.data)); };
     link.pc.onconnectionstatechange = () => {
-      if (link.pc.connectionState === 'failed') this.events.onError('WebRTC-соединение не установлено (проверьте сеть или брандмауэр).');
+      if (!this.closed && link.pc.connectionState === 'failed') this.events.onError('WebRTC-соединение не установлено (проверьте сеть или брандмауэр).');
     };
   }
 
   /** Host: accepts a signed offer code from a guest and returns the answer code to send back. */
-  async acceptOfferCode(code: string): Promise<string> {
+  async acceptOfferCode(code: string, expectedAccountId?: string, requireReconnect = false): Promise<string> {
+    if (this.closed || this.deleting || this.role !== "host") throw new Error("Community is closed or not owned.");
     const offer = await verifyOfferCode(this.identity, this.invite, code);
+    if (this.closed) throw new Error("Community is closed.");
+    if (expectedAccountId !== undefined && offer.accountId !== expectedAccountId) throw new Error("Connection account mismatch.");
+    if (requireReconnect && (!expectedAccountId || !offer.reconnect || !offer.proof)) throw new Error("A verified reconnect offer is required.");
+    const previousAccount = this.memberAccounts.get(offer.from);
+    if (previousAccount !== undefined && offer.accountId !== previousAccount) throw new Error("Known member account mismatch.");
+    if (offer.reconnect && expectedAccountId !== undefined && previousAccount !== expectedAccountId) throw new Error("Reconnect account is not a verified former member.");
+    if (offer.reconnect && !this.memberRoles.has(offer.from)) throw new Error("Guest is not a known member.");
+    if (!offer.proof && !this.legacyOfferCompatible) throw new Error("Request a fresh invitation and update your community client.");
     if (this.banned.has(offer.from)) throw new Error('Этот участник исключён из сообщества.');
+    if (!this.memberRoles.has(offer.from) && new Set([...this.memberRoles.keys(), ...this.banned, ...this.pending.keys()]).size >= P2P_LIMITS.maxSavedMembers) throw new Error("Community membership limit reached.");
     const active = this.peers.get(offer.from);
     const waiting = this.pending.get(offer.from);
     if (active?.channelOpen || waiting) throw new Error('Этот участник уже подключён или ожидает ответа.');
@@ -158,21 +273,35 @@ export class P2PSession {
       throw new Error('Достигнут лимит участников сообщества: ' + this.invite.max + '.');
     }
     const pc = this.newPc();
-    const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, pc, dc: null, channelOpen: false };
+    const link: PeerLink = { pub: offer.from, name: offer.name, username: offer.username, accountId: offer.accountId, verifiedAccountId: expectedAccountId, pc, dc: null, channelOpen: false };
+    this.pending.set(offer.from, { pc, name: offer.name });
+    try {
     pc.ondatachannel = (event) => { this.attach(event.channel, link); };
     await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
     await waitIce(pc);
-    this.pending.set(offer.from, { pc, name: offer.name });
+    if (this.closed) { pc.close(); throw new Error("Community is closed."); }
+
     const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, pc.localDescription?.sdp ?? '', { username: this.account.username, id: this.account.id });
+    if (this.closed) throw new Error("Community is closed.");
     this.events.onStatus('Подготовлен ответ для ' + offer.name + '. Передайте ему код ответа.');
     return answerCode;
+    } catch (error) {
+      if (this.pending.get(offer.from)?.pc === pc) this.pending.delete(offer.from);
+      try { pc.close(); } catch { /* closed */ }
+      throw error;
+    }
   }
 
   /** Guest: applies the host's signed answer code and completes the connection. */
-  async completeJoin(answerCode: string): Promise<void> {
+  async completeJoin(answerCode: string, expectedHostAccountId?: string): Promise<void> {
+    if (this.closed || this.role !== "guest") throw new Error("Community is closed or not a guest session.");
     const answer = await verifyAnswerCode(this.identity, this.invite, answerCode);
+    if (this.closed) throw new Error("Community is closed.");
+    const expected = expectedHostAccountId ?? this.expectedHostAccountId;
+    if (expected !== undefined && answer.accountId !== expected) throw new Error("Community owner account mismatch.");
+    if (expected) this.expectedHostAccountId = expected;
     if (!this.hostLink) throw new Error('Сначала создайте код подключения.');
     this.hostLink.username = answer.username;
     this.hostLink.accountId = answer.accountId;
@@ -193,11 +322,15 @@ export class P2PSession {
   }
 
   private async publishRoster(): Promise<void> {
-    if (this.role !== 'host') return;
+    if (this.closed || this.deleting || this.role !== 'host') return;
     const members: RosterMember[] = [this.rosterMember(this.identity.pub, this.myName, 'owner', this.account.username, this.account.id)];
     for (const peer of this.peers.values()) members.push(this.rosterMember(peer.pub, peer.name, 'member', peer.username, peer.accountId));
     this.rosterEpoch += 1;
-    const roster = await signRoster(this.identity, this.invite.roomId, this.rosterEpoch, members, this.roleDefs);
+    const epoch = this.rosterEpoch;
+    const roster = await signRoster(this.identity, this.invite.roomId, epoch, members, this.roleDefs);
+    if (this.closed || epoch !== this.rosterEpoch) return;
+    await this.persist();
+    if (this.closed || epoch !== this.rosterEpoch) return;
     this.events.onRoster(members, this.roleDefs);
     this.broadcast(JSON.stringify(roster));
   }
@@ -215,7 +348,9 @@ export class P2PSession {
 
   /** Sends a sealed, signed control message (media signaling, voice state, administration). */
   async sendSignal(inner: Record<string, unknown>): Promise<void> {
+    if (this.closed || this.kicked) return;
     const envelope = await sealEnvelope(this.identity, this.roomKey, { ...inner, from: this.identity.pub });
+    if (this.closed || this.kicked) return;
     this.seen.add(envelope.id);
     this.broadcast(JSON.stringify(envelope));
   }
@@ -256,7 +391,7 @@ export class P2PSession {
 
   async setMemberRoles(pub: string, roleIds: string[]): Promise<void> {
     if (pub === this.invite.hostPub) throw new Error('Роли владельца изменить нельзя.');
-    if (this.role === 'host') { this.applyRoles(pub, roleIds); await this.publishRoster(); }
+    if (this.role === 'host') { if (!this.memberRoles.has(pub)) throw new Error("Unknown community member."); this.applyRoles(pub, roleIds); await this.publishRoster(); }
     else await this.sendSignal({ t: 'admin', action: 'setRoles', pub, roles: roleIds });
   }
 
@@ -271,7 +406,7 @@ export class P2PSession {
 
   async setMuted(pub: string, muted: boolean): Promise<void> {
     if (pub === this.invite.hostPub) throw new Error('Владельца сообщества нельзя заглушить.');
-    if (this.role === 'host') { this.applyMuted(pub, muted); await this.publishRoster(); }
+    if (this.role === 'host') { if (!this.memberRoles.has(pub)) throw new Error("Unknown community member."); this.applyMuted(pub, muted); await this.publishRoster(); }
     else await this.sendSignal({ t: 'admin', action: 'mute', pub, muted });
   }
 
@@ -285,6 +420,7 @@ export class P2PSession {
     this.peers.delete(pub);
     this.pending.delete(pub);
     this.memberRoles.delete(pub);
+    this.memberAccounts.delete(pub);
     this.mutedSet.delete(pub);
     this.voiceState.delete(pub);
     try { link.dc?.close(); link.pc.close(); } catch { /* already closed */ }
@@ -305,15 +441,25 @@ export class P2PSession {
     if (parsed.t === 'roster') {
       if (this.role !== 'guest') return;
       const roster = await verifyRoster(this.identity, this.invite, raw);
-      if (roster && roster.epoch >= this.rosterEpoch) {
+      if (this.closed || this.kicked) return;
+      if (roster && roster.epoch > this.rosterEpoch) {
+        const owner = roster.members.find(member => member.pub === this.invite.hostPub);
+        const self = roster.members.find(member => member.pub === this.identity.pub);
+        if (!owner || !self || (this.account.id && self.accountId !== this.account.id)
+          || (this.expectedHostAccountId !== undefined && owner.accountId !== this.expectedHostAccountId)) return;
         this.rosterEpoch = roster.epoch;
         this.roleDefs = roster.roleDefs ?? DEFAULT_ROLES;
+        this.memberRoles.clear();
         this.mutedSet.clear();
         for (const member of roster.members) {
           this.memberRoles.set(member.pub, member.roles ?? ['member']);
           if (member.muted) this.mutedSet.add(member.pub);
         }
+        this.expectedHostAccountId = owner.accountId;
+        this.guestRosterProof = raw;
+        this.noteRoster(roster.members);
         this.events.onRoster(roster.members, this.roleDefs);
+        await this.persist();
       } else if (!roster) {
         this.events.onError('Подпись списка участников недействительна.');
       }
@@ -325,6 +471,7 @@ export class P2PSession {
       this.events.onError('Отброшено сообщение с недействительной подписью или шифрованием.');
       return;
     }
+    if (this.closed || this.kicked) return;
     const sender = verified.envelope.pub;
     if (this.role === 'host') {
       // A peer may only submit its own envelopes; other peers are never trusted to impersonate a relay.
@@ -351,8 +498,22 @@ export class P2PSession {
     const from = String(inner.from ?? '');
     if (!from) return;
     if (inner.t === 'rtc') {
+      if (inner.kind === 'room-deleted') {
+        if (this.role === 'guest' && from === this.invite.hostPub && inner.roomId === this.invite.roomId) {
+          this.kicked = true;
+          this.events.onRemoved?.(this.invite.roomId);
+          this.events.onKicked('Community was deleted by its owner.');
+          this.close();
+        }
+        return;
+      }
       if (inner.kind === 'kicked') {
-        if (inner.to === this.identity.pub) { this.kicked = true; this.events.onKicked(String(inner.reason ?? '')); }
+        if (this.role === 'guest' && from === this.invite.hostPub && inner.to === this.identity.pub) {
+          this.kicked = true;
+          this.events.onRemoved?.(this.invite.roomId);
+          this.events.onKicked(String(inner.reason ?? ""));
+          this.close();
+        }
         return;
       }
       if (inner.kind === 'state' && this.role === 'host') {
@@ -373,7 +534,7 @@ export class P2PSession {
       if (this.mutedSet.has(from)) return;
       const text = String(inner.text ?? '').slice(0, P2P_LIMITS.maxText);
       if (!text) return;
-      const entry: ChatEntry = { id: String(inner.id ?? randomId()), from, name: cleanName(String(inner.name ?? ''), 'Участник'), ts: Number(inner.ts) || Date.now(), text };
+      const entry: ChatEntry = { id: String(inner.id ?? randomId()).slice(0, 128), from, name: cleanName(String(inner.name ?? ''), 'Участник'), ts: Number.isSafeInteger(inner.ts) && Number(inner.ts) >= 0 ? Number(inner.ts) : Date.now(), text };
       if (this.history.some((item) => item.id === entry.id)) return;
       await this.deliver(entry);
     } else if (inner.t === 'file') {
@@ -412,7 +573,7 @@ export class P2PSession {
       if (!role || typeof role.id !== 'string' || typeof role.name !== 'string' || !Array.isArray(role.permissions)) return;
       if (this.roleDefs.some((item) => item.id === role.id)) return;
       if (this.roleDefs.length >= P2P_LIMITS.maxRoles) return;
-      const permissions = role.permissions.filter((item): item is P2PPermission => typeof item === 'string' && (P2P_PERMISSIONS as readonly string[]).includes(item));
+      const permissions = Array.from(new Set(role.permissions.filter((item): item is P2PPermission => typeof item === 'string' && (P2P_PERMISSIONS as readonly string[]).includes(item))));
       this.roleDefs = [...this.roleDefs, { id: role.id.slice(0, 32), name: cleanName(role.name, 'Роль').slice(0, 32), permissions }];
       await this.publishRoster();
     } else if (action === 'setRoles') {
@@ -434,24 +595,14 @@ export class P2PSession {
   }
 
   private async deliver(entry: ChatEntry): Promise<void> {
+    if (this.closed || this.kicked) return;
     this.history.push(entry);
     if (this.history.length > P2P_LIMITS.maxHistory) this.history = this.history.slice(-P2P_LIMITS.maxHistory);
     this.events.onMessage(entry);
-    try { localStorage.setItem('opencord-p2p-history:' + this.invite.roomId, await seal(this.roomKey, this.history)); } catch { /* storage is best-effort */ }
+    await this.persist();
   }
-
-  private async restoreHistory(): Promise<void> {
-    try {
-      const raw = localStorage.getItem('opencord-p2p-history:' + this.invite.roomId);
-      if (!raw) return;
-      const items = await openSealed<ChatEntry[]>(this.roomKey, raw);
-      if (!Array.isArray(items)) return;
-      this.history = items.slice(-P2P_LIMITS.maxHistory);
-      for (const item of this.history) this.events.onMessage(item);
-    } catch { /* history from another secret or corrupted: start fresh */ }
-  }
-
   async sendText(text: string): Promise<void> {
+    if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
     if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете писать.');
     const value = text.trim();
     if (!value) return;
@@ -464,6 +615,7 @@ export class P2PSession {
   }
 
   async sendFile(file: File): Promise<void> {
+    if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
     if (this.mutedSet.has(this.identity.pub)) throw new Error('Вы заглушены администратором и не можете отправлять файлы.');
     if (file.size > P2P_LIMITS.maxFileBytes) throw new Error('Файл больше ' + Math.round(P2P_LIMITS.maxFileBytes / 1024 / 1024) + ' МБ.');
     const id = randomId();
@@ -481,7 +633,26 @@ export class P2PSession {
     }
   }
 
+  /** Explicit owner deletion: connected guests get an authenticated room
+   * deletion signal. Offline guests can't receive a live P2P notification. */
+  async deleteOwnedCommunity(): Promise<void> {
+    if (this.closed || this.deleting || this.role !== 'host') throw new Error('Community is closed or not owned by this device.');
+    this.deleting = true;
+    try {
+      const envelope = await sealEnvelope(this.identity, this.roomKey, {
+        t: 'rtc', kind: 'room-deleted', roomId: this.invite.roomId, from: this.identity.pub,
+      });
+      if (this.closed) return;
+      this.broadcast(JSON.stringify(envelope));
+      // Let reliable DataChannels flush their queued notification before
+      // closing; this is best-effort, not an offline delivery guarantee.
+      for (let i = 0; i < 20 && [...this.peers.values()].some(peer => (peer.dc?.bufferedAmount ?? 0) > 0); i++)
+        await new Promise(resolve => setTimeout(resolve, 25));
+      this.events.onRemoved?.(this.invite.roomId);
+    } finally { this.close(); }
+  }
   close(): void {
+    if (this.closed) return;
     this.closed = true;
     for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }
     for (const pending of this.pending.values()) { try { pending.pc.close(); } catch { /* already closed */ } }

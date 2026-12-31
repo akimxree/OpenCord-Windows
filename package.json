@@ -45,7 +45,8 @@
     "test:ui:050": "node tests/ui-050.mjs && node tests/ui-clear-both.mjs",
     "test:ui:051": "node tests/ui-051.mjs && node tests/ui-privacy-051.mjs",
     "test:ui:052": "node tests/ui-audit-052.mjs",
-    "test:ui:054": "node tests/ui-v054-identity.mjs"
+    "test:ui:054": "node tests/ui-v054-identity.mjs",
+    "test:ui:communities": "node tests/p2p-persistence.mjs && node tests/ui-community-054.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

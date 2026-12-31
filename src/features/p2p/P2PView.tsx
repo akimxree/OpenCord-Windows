@@ -1,10 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Radio } from 'lucide-react';
 import { loadIdentity, type P2PIdentity } from './crypto';
-import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
+import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
+import { getLocale, useLocale } from '../../localization';
+import { loadRooms, saveRooms } from './communityStore';
+import { validReceipt, makeControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
 import './p2p.css';
+
+const tr=(ru:string,en:string):string=>getLocale()==='ru'?ru:en;
+const EN_PERMISSION_LABELS:Record<P2PPermission,string>={manageRoles:'Manage roles',kick:'Remove members',mute:'Mute members',chat:'Send messages',speak:'Speak',screen:'Share screen'};
+const permissionLabel=(id:P2PPermission)=>getLocale()==='ru'?PERMISSION_LABELS[id]:EN_PERMISSION_LABELS[id];
 
 type Mode = 'home' | 'host' | 'guest';
 type RoomTab = 'members' | 'connect' | 'roles';
@@ -58,11 +65,18 @@ function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean })
   return <audio ref={ref} autoPlay data-testid="p2p-remote-audio" />;
 }
 
-export function P2PView({ account, onClose }: { account: AccountProfile; onClose: () => void }) {
+type CommunityFriend = { id: string; username: string; displayName: string };
+type CommunityProps = { account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
+  selectedInviteId?: string | null; onSelectedInviteHandled?: () => void; onControlsChanged?: () => void };
+type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
+const EMPTY_CONTROLS: CommunityReceipt[] = [];
+const EMPTY_FRIENDS: CommunityFriend[] = [];
+export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged }: CommunityProps) {
+  useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
   const [mode, setMode] = useState<Mode>('home');
-  const [hostTitle, setHostTitle] = useState('Моё сообщество');
+  const [hostTitle, setHostTitle] = useState(tr("Моё сообщество","My community"));
   const [hostMax, setHostMax] = useState(6);
   const [inviteInput, setInviteInput] = useState('');
   const [inviteCode, setInviteCode] = useState('');
@@ -88,107 +102,298 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
   const mediaRef = useRef<P2PMedia | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    loadIdentity().then((value) => { if (!cancelled) setIdentity(value); }).catch((err: unknown) => { if (!cancelled) setIdentityError(String((err as Error)?.message || err)); });
-    return () => { cancelled = true; };
-  }, []);
+  const accountId = account.id ?? '';
+  const [rooms, setRooms] = useState<SavedCommunity[]>([]);
+  const [storageReady, setStorageReady] = useState(false);
+  const [advanced, setAdvanced] = useState(false);
+  const [friendId, setFriendId] = useState('');
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [retryVersion, setRetryVersion] = useState(0);
+  const [connected, setConnected] = useState(false);
+  const roomsRef = useRef<SavedCommunity[]>([]);
+  const scopeRef = useRef(0);
+  const sessionEpoch = useRef(0);
+  const busyRef = useRef(false);
+  const writeTail = useRef<Promise<void>>(Promise.resolve());
+  const pendingGuest = useRef<GuestExchange | null>(null);
+  const pendingAnswers = useRef(new Map<string, CommunityControl>());
+  const processed = useRef(new Set<string>());
+  const attempted = useRef(new Set<string>());
+  const selectedHandled = useRef<string | null>(null);
+  const fileUrls = useRef(new Set<string>());
+  const activeAccount = useRef(accountId);
+  activeAccount.current = accountId;
 
   function stopRoom(): void {
-    mediaRef.current?.dispose();
-    mediaRef.current = null;
-    sessionRef.current?.close();
-    sessionRef.current = null;
+    sessionEpoch.current += 1;
+    mediaRef.current?.dispose(); mediaRef.current = null;
+    sessionRef.current?.close(); sessionRef.current = null;
+    pendingGuest.current = null;
+    pendingAnswers.current.clear();
+    for (const url of fileUrls.current) URL.revokeObjectURL(url);
+    fileUrls.current.clear();
   }
 
   function resetRoom(): void {
     stopRoom();
-    setMode('home'); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
+    setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
     setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
-    setDraft(''); setTab('members'); setExpandedMember(null); setVoiceSeconds(0);
+    setDraft(''); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
   }
 
-  useEffect(() => () => { stopRoom(); }, []);
+  useEffect(() => {
+    const scope = ++scopeRef.current;
+    resetRoom(); busyRef.current=false; setBusy(false); setIdentity(null); setIdentityError(''); setError('');
+    roomsRef.current=[]; setRooms([]); setStorageReady(false); setDeleteId(null);
+    processed.current.clear(); attempted.current.clear(); selectedHandled.current=null;
+    const run=async()=>{
+      try {
+        const key=await loadIdentity(accountId);
+        const saved=await loadRooms(accountId);
+        const verified=await Promise.all(saved.map(record=>validateSavedCommunity(record,key,accountId)));
+        if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
+        roomsRef.current=verified;setRooms(verified);setIdentity(key);setStorageReady(true);
+      } catch(err) {
+        if(scope===scopeRef.current&&activeAccount.current===accountId)setIdentityError(String((err as Error)?.message||err));
+      }
+    };
+    void run();
+    return ()=>{++scopeRef.current;stopRoom();};
+  }, [accountId]);
+
+  function updateRegistry(scope:number, updater:(current:SavedCommunity[])=>SavedCommunity[]):Promise<void> {
+    if(scope!==scopeRef.current||activeAccount.current!==accountId)return Promise.resolve();
+    const next=updater(roomsRef.current);
+    roomsRef.current=next;setRooms(next);
+    const snapshot=structuredClone(next);
+    const write=writeTail.current.catch(()=>{}).then(async()=>{
+      if(scope!==scopeRef.current||activeAccount.current!==accountId)return;
+      await saveRooms(accountId,snapshot);
+    });
+    writeTail.current=write;
+    return write.catch(err=>{
+      if(scope===scopeRef.current&&activeAccount.current===accountId)setError(tr("Не удалось сохранить сообщества: ","Could not save communities: ")+String((err as Error)?.message||err));
+      throw err;
+    });
+  }
+
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [messages]);
 
-  const events = useCallback((): SessionEvents => ({
-    onStatus: (text: string) => setStatus(text),
-    onMessage: (entry: ChatEntry) => setMessages((current) => (current.some((item) => item.id === entry.id) ? current : [...current, entry])),
-    onRoster: (members: RosterMember[], roles: RoleDef[]) => {
-      setRoster(members); setRoleDefs(roles);
-      sessionRef.current?.noteRoster(members);
-      mediaRef.current?.syncMembers(members.map((member) => ({ pub: member.pub, inVoice: !!member.inVoice, muted: !!member.muted })));
-      setExpandedMember((current) => (current && members.some((member) => member.pub === current) ? current : null));
-    },
-    onFile: (file: IncomingFile) => setFiles((current) => [...current, file]),
-    onSignal: (inner: Record<string, unknown>) => { void mediaRef.current?.handleSignal(inner); },
-    onKicked: (reason: string) => {
+  function events(scope:number,epoch:number):SessionEvents {
+    const live=()=>scope===scopeRef.current&&epoch===sessionEpoch.current&&activeAccount.current===accountId;
+    return {
+      onStatus: (text) => {if(live()){setStatus(text);setConnected(sessionRef.current?.isConnected()??false);}},
+      onMessage: (entry) => {if(live())setMessages(current=>current.some(item=>item.id===entry.id)?current:[...current,entry].slice(-P2P_LIMITS.maxHistory));},
+      onRoster: (members,roles) => {
+        if(!live())return;
+        setRoster(members);setRoleDefs(roles);setConnected(sessionRef.current?.isConnected()??false);
+        mediaRef.current?.syncMembers(members.map(member=>({pub:member.pub,inVoice:!!member.inVoice,muted:!!member.muted})));
+        setExpandedMember(current=>current&&members.some(member=>member.pub===current)?current:null);
+      },
+      onFile: file=>{if(live()){fileUrls.current.add(file.url);setFiles(current=>[...current,file]);}else URL.revokeObjectURL(file.url);},
+      onSignal: inner=>{if(live())void mediaRef.current?.handleSignal(inner);},
+      onRemoved: roomId=>{if(live())void updateRegistry(scope,current=>current.filter(room=>room.roomId!==roomId)).catch(()=>{});},
+      onKicked: reason=>{if(live()){resetRoom();setError(reason==="Community was deleted by its owner."?tr("Владелец удалил сообщество.","The owner deleted the community."):tr("Вас исключили из сообщества: ","You were removed from the community: ")+reason);}},
+      onError: text=>{if(live())setError(text);},
+      onPersist: record=>{
+        if(!live()||record.accountId!==accountId)return;
+        return updateRegistry(scope,current=>[...current.filter(room=>room.roomId!==record.roomId),record].sort((a,b)=>b.updatedAt-a.updatedAt));
+      },
+    };
+  }
+
+  const fail=(err:unknown)=>setError(String((err as Error)?.message||err));
+  const copy=(text:string,what:string)=>{
+    if(!text)return;
+    navigator.clipboard?.writeText(text).then(()=>setStatus(what+tr(" скопирован."," copied."))).catch(()=>setError(tr("Не удалось скопировать код.","Could not copy the code.")));
+  };
+  function install(session:P2PSession,key:P2PIdentity,scope:number,epoch:number):boolean {
+    if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId){session.close();return false;}
+    sessionRef.current=session;setActiveRoomId(session.invite.roomId);setMode(session.role);setConnected(session.isConnected());
+    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);}});
+    mediaRef.current=manager;manager.syncMembers([{pub:key.pub,inVoice:false,muted:false}]);setMedia(manager.snapshot());return true;
+  }
+  async function operation(run:(scope:number)=>Promise<void>):Promise<void>{
+    if(busyRef.current||!storageReady||!identity)return;
+    const scope=scopeRef.current;busyRef.current=true;setBusy(true);setError('');
+    try{await run(scope);}catch(err){if(scope===scopeRef.current)fail(err);}
+    finally{if(scope===scopeRef.current){busyRef.current=false;setBusy(false);}}
+  }
+
+  const createHost=()=>operation(async scope=>{
+    if(!identity)return;
+    if(roomsRef.current.length>=32)throw new Error(tr("Лимит сообществ: 32.","Community limit: 32."));
+    resetRoom();const epoch=sessionEpoch.current;
+    const result=await P2PSession.host(identity,account,hostTitle,hostMax,events(scope,epoch));
+    if(install(result.session,identity,scope,epoch)){setInviteCode(result.inviteCode);setStatus(tr("Сообщество создано. Пригласите друзей.","Community created. Invite your friends."));}
+  });
+
+  async function sendControl(control:CommunityControl,scope:number):Promise<void>{
+    if(scope!==scopeRef.current||activeAccount.current!==accountId)throw new Error('Community account changed.');
+    await sendCommunityControl(accountId,control);
+    if(scope===scopeRef.current&&activeAccount.current===accountId)onControlsChanged?.();
+  }
+
+  async function sendGuestExchange(pending:GuestExchange,scope:number):Promise<void>{
+    if(pending.expiresAt<=Date.now())throw new Error(tr("Запрос истёк. Откройте сообщество заново.","Request expired. Reopen the community."));
+    await sendControl(pending.offer,scope);
+    if(pendingGuest.current===pending){pending.sent=true;setStatus(tr("Запрос отправлен. Ожидается владелец сообщества.","Request sent. Waiting for the community owner."));}
+  }
+
+  async function activateSaved(record:SavedCommunity,scope:number,sendReconnect:boolean):Promise<P2PSession|null>{
+    if(!identity)return null;
+    resetRoom();const epoch=sessionEpoch.current;
+    const result=await P2PSession.restore(identity,account,record,events(scope,epoch));
+    if(!install(result.session,identity,scope,epoch))return null;
+    setInviteCode(result.inviteCode??'');setOfferCode(result.offerCode??'');setTab(record.role==='guest'?'connect':'members');
+    if(record.role==='guest'&&result.offerCode&&record.hostAccountId&&sendReconnect){
+      const offer=makeControl(accountId,record.hostAccountId,'offer',record.roomId,result.offerCode);
+      const pending={roomId:record.roomId,hostId:record.hostAccountId,exchangeId:offer.exchangeId,expiresAt:offer.expiresAt,offer,sent:false};
+      pendingGuest.current=pending;await sendGuestExchange(pending,scope);
+    }else if(record.role==='guest')setStatus(tr("Для соединения нужен владелец. Используйте ручное подключение в расширенном разделе.","The owner must be online. Manual connection is available under Advanced."));
+    return result.session;
+  }
+
+  const reopenSaved=(record:SavedCommunity)=>operation(async scope=>{await activateSaved(record,scope,true);});
+  const retryGuest=()=>operation(async scope=>{const pending=pendingGuest.current;if(pending)await sendGuestExchange(pending,scope);});
+
+  const acceptOffer=()=>operation(async()=>{
+    const session=sessionRef.current;if(!session)return;
+    const code=await session.acceptOfferCode(offerInput);
+    if(sessionRef.current===session){setAnswerCode(code);setOfferInput('');}
+  });
+
+  const startGuest=()=>operation(async scope=>{
+    if(!identity)return;
+    resetRoom();const epoch=sessionEpoch.current;
+    const result=await P2PSession.guest(identity,account,inviteInput,events(scope,epoch));
+    if(install(result.session,identity,scope,epoch)){setOfferCode(result.offerCode);setTab('connect');setAdvanced(true);setStatus(tr("Передайте код владельцу сообщества.","Send the connection code to the community owner."));}
+  });
+
+  const finishJoin=()=>operation(async()=>{
+    const session=sessionRef.current;if(!session)return;
+    await session.completeJoin(answerInput);if(sessionRef.current===session)setAnswerInput('');
+  });
+
+  const inviteFriend=()=>operation(async scope=>{
+    const session=sessionRef.current;
+    if(!session||session.role!=='host'||!friends.some(friend=>friend.id===friendId))return;
+    const code=await session.renewInvite();
+    if(sessionRef.current!==session)return;
+    setInviteCode(code);
+    const control=makeControl(accountId,friendId,'invite',session.invite.roomId,code,undefined,session.invite.expiresAt);
+    await sendControl(control,scope);
+    setStatus(tr("Приглашение отправлено в личный чат.","Invitation sent in your direct chat."));
+  });
+
+  const acceptInvitation=(receipt:CommunityReceipt)=>operation(async scope=>{
+    if(!identity||!validReceipt(receipt,accountId))return;
+    const c=receipt.control;
+    if(c.kind!=='invite'||c.senderId===accountId||c.targetId!==accountId||c.expiresAt<=Date.now())throw new Error(tr("Приглашение истекло или недействительно.","Invitation expired or is invalid."));
+    if(sessionRef.current)throw new Error(tr("Сначала вернитесь к списку сообществ.","Return to the community list before joining another room."));
+    const invite=await decodeInvite(c.code,identity);
+    if(invite.roomId!==c.roomId||c.expiresAt>invite.expiresAt)throw new Error('Invitation room or expiration mismatch.');
+    const known=roomsRef.current.find(room=>room.roomId===c.roomId);
+    if(known&&known.invite.hostPub!==invite.hostPub)throw new Error('Saved community owner key mismatch.');
+    if(known?.hostAccountId&&known.hostAccountId!==c.senderId)throw new Error('Saved community owner account mismatch.');
+    if(known){
+      // Never re-create an already saved guest session from a bearer invite:
+      // that would replace its encrypted history and prior admission proof.
+      const priorVerifiedExchange=controls.some(previous=>validReceipt(previous,accountId)&&previous.control.kind==='answer'
+        &&previous.control.roomId===known.roomId&&previous.control.senderId===c.senderId&&previous.control.targetId===accountId);
+      const automatic=!!known.hostAccountId&&priorVerifiedExchange;
+      await activateSaved(known,scope,automatic);
+      if(!automatic){
+        setAdvanced(true);setStatus(tr("Сообщество уже сохранено. Для ранее ручного подключения используйте расширенный раздел, чтобы сохранить историю.","This community is already saved. Use Advanced for a previously manual connection to retain its history."));
+      }
+      return;
+    }
+    resetRoom();const epoch=sessionEpoch.current;
+    const result=await P2PSession.guest(identity,account,c.code,events(scope,epoch));
+    if(!install(result.session,identity,scope,epoch))return;
+    setOfferCode(result.offerCode);setTab('connect');
+    const offer=makeControl(accountId,c.senderId,'offer',c.roomId,result.offerCode,c.exchangeId,Math.min(c.expiresAt,Date.now()+5*60_000));
+    const pending={roomId:c.roomId,hostId:c.senderId,exchangeId:c.exchangeId,expiresAt:offer.expiresAt,offer,sent:false};
+    pendingGuest.current=pending;await sendGuestExchange(pending,scope);
+  });
+
+  const deleteRoom=(roomId:string)=>operation(async scope=>{
+    const active=sessionRef.current;
+    if(active?.invite.roomId===roomId){
+      if(active.role==='host')await active.deleteOwnedCommunity();
       resetRoom();
-      setError(reason ? 'Вас исключили из сообщества: ' + reason : 'Вас исключили из сообщества.');
-    },
-    onError: (text: string) => setError(text),
-  }), []);
+    }
+    await updateRegistry(scope,current=>current.filter(room=>room.roomId!==roomId));
+    setDeleteId(null);setStatus(tr("Сообщество удалено с этого устройства.","Community removed from this device."));
+  });
 
-  const fail = (err: unknown) => setError(String((err as Error)?.message || err));
+  const liveReceipts=controls.filter(receipt=>validReceipt(receipt,accountId)&&receipt.control.expiresAt>Date.now());
+  const incomingInvites=liveReceipts.filter(receipt=>receipt.control.kind==='invite'&&receipt.control.senderId!==accountId&&receipt.control.targetId===accountId
+    &&!rooms.some(room=>room.roomId===receipt.control.roomId)
+    &&!liveReceipts.some(other=>other.control.kind==='offer'&&other.control.senderId===accountId&&other.control.exchangeId===receipt.control.exchangeId&&other.control.roomId===receipt.control.roomId));
 
-  const copy = (text: string, what: string) => {
-    if (!text) return;
-    navigator.clipboard?.writeText(text).then(() => setStatus(what + ' скопирован.')).catch(() => setError('Не удалось скопировать: выделите код и нажмите Ctrl+C.'));
-  };
+  useEffect(()=>{
+    if(!storageReady||!identity||!selectedInviteId||selectedHandled.current===selectedInviteId||busyRef.current)return;
+    const receipt=liveReceipts.find(r=>(r.messageId===selectedInviteId||r.control.exchangeId===selectedInviteId)&&r.control.kind==='invite'&&r.control.targetId===accountId);
+    if(!receipt)return;
+    selectedHandled.current=selectedInviteId;
+    void acceptInvitation(receipt).finally(()=>onSelectedInviteHandled?.());
+  },[selectedInviteId,storageReady,identity,controls,busy]);
 
-  const closeAll = () => { resetRoom(); onClose(); };
-
-  const createHost = async () => {
-    if (!identity) return;
-    setBusy(true); setError(''); setStatus('');
-    try {
-      const { session, inviteCode: code } = await P2PSession.host(identity, account, hostTitle, hostMax, events());
-      sessionRef.current = session;
-      const manager = new P2PMedia({ identity, send: (inner) => { void session.sendSignal(inner); }, onChange: (snapshot) => setMedia(snapshot), onError: (text) => setError(text) });
-      mediaRef.current = manager;
-      manager.syncMembers([{ pub: identity.pub, inVoice: false, muted: false }]);
-      setMedia(manager.snapshot());
-      setInviteCode(code); setMode('host'); setTab('members'); setStatus('Сообщество создано. Передайте приглашение участникам.');
-    } catch (err) { fail(err); } finally { setBusy(false); }
-  };
-
-  const acceptOffer = async () => {
-    const session = sessionRef.current;
-    if (!session) return;
-    setBusy(true); setError(''); setStatus('');
-    try {
-      const code = await session.acceptOfferCode(offerInput);
-      setAnswerCode(code); setOfferInput('');
-    } catch (err) { fail(err); } finally { setBusy(false); }
-  };
-
-  const startGuest = async () => {
-    if (!identity) return;
-    setBusy(true); setError(''); setStatus('');
-    try {
-      const { session, offerCode: offer } = await P2PSession.guest(identity, account, inviteInput, events());
-      sessionRef.current = session;
-      const manager = new P2PMedia({ identity, send: (inner) => { void session.sendSignal(inner); }, onChange: (snapshot) => setMedia(snapshot), onError: (text) => setError(text) });
-      mediaRef.current = manager;
-      setMedia(manager.snapshot());
-      setOfferCode(offer); setMode('guest'); setTab('members'); setStatus('Код подключения готов. Передайте его владельцу сообщества.');
-    } catch (err) { fail(err); } finally { setBusy(false); }
-  };
-
-  const finishJoin = async () => {
-    const session = sessionRef.current;
-    if (!session) return;
-    setBusy(true); setError(''); setStatus('');
-    try { await session.completeJoin(answerInput); setAnswerInput(''); } catch (err) { fail(err); } finally { setBusy(false); }
-  };
-
+  useEffect(()=>{
+    if(!storageReady||!identity||busyRef.current)return;
+    const receipt=liveReceipts.find(r=>{
+      const c=r.control;
+      if(c.targetId!==accountId||c.senderId===accountId||processed.current.has(r.messageId)||attempted.current.has(r.messageId))return false;
+      if(c.kind==='answer'){
+        const pending=pendingGuest.current;
+        return !!pending&&pending.roomId===c.roomId&&pending.hostId===c.senderId&&pending.exchangeId===c.exchangeId&&pending.expiresAt>Date.now()&&sessionRef.current?.role==='guest';
+      }
+      if(c.kind!=='offer')return false;
+      const active=sessionRef.current;
+      if(active&&(active.role!=='host'||active.invite.roomId!==c.roomId))return false;
+      const record=roomsRef.current.find(room=>room.role==='host'&&room.roomId===c.roomId);
+      if(!record)return false;
+      if(liveReceipts.some(other=>other.control.kind==='answer'&&other.control.senderId===accountId&&other.control.exchangeId===c.exchangeId&&other.control.roomId===c.roomId&&other.control.targetId===c.senderId))return false;
+      const explicit=liveReceipts.some(other=>other.control.kind==='invite'&&other.control.senderId===accountId&&other.control.targetId===c.senderId&&other.control.exchangeId===c.exchangeId&&other.control.roomId===c.roomId);
+      return explicit||!!record.hostState?.memberAccounts.some(([pub,id])=>id===c.senderId&&pub!==record.devicePub&&!record.hostState!.banned.includes(pub));
+    });
+    if(!receipt)return;
+    attempted.current.add(receipt.messageId);
+    void operation(async scope=>{
+      const c=receipt.control;
+      if(c.kind==='answer'){
+        const pending=pendingGuest.current,session=sessionRef.current;
+        if(!pending||!session||session.role!=='guest'||pending.roomId!==c.roomId||pending.exchangeId!==c.exchangeId||pending.hostId!==c.senderId)return;
+        await session.completeJoin(c.code,c.senderId);
+        if(sessionRef.current===session)pendingGuest.current=null;
+      }else{
+        const explicit=liveReceipts.some(other=>other.control.kind==='invite'&&other.control.senderId===accountId&&other.control.targetId===c.senderId&&other.control.exchangeId===c.exchangeId&&other.control.roomId===c.roomId&&other.control.expiresAt>Date.now());
+        let session=sessionRef.current;
+        if(!session){const record=roomsRef.current.find(room=>room.role==='host'&&room.roomId===c.roomId);if(!record)return;session=await activateSaved(record,scope,false);}
+        if(!session||session.role!=='host'||session.invite.roomId!==c.roomId)return;
+        if(!explicit&&!session.hasKnownMemberAccount(c.senderId))throw new Error('Unknown reconnect account.');
+        let response=pendingAnswers.current.get(receipt.messageId);
+        if(!response){
+          if(session.invite.expiresAt<=Date.now())await session.renewInvite();
+          const answer=await session.acceptOfferCode(c.code,c.senderId,!explicit);
+          if(sessionRef.current!==session)return;
+          response=makeControl(accountId,c.senderId,'answer',c.roomId,answer,c.exchangeId,Math.min(c.expiresAt,Date.now()+5*60_000));
+          pendingAnswers.current.set(receipt.messageId,response);
+        }
+        await sendControl(response,scope);pendingAnswers.current.delete(receipt.messageId);
+      }
+      processed.current.add(receipt.messageId);
+    });
+  },[controls,storageReady,identity,busy,activeRoomId,retryVersion]);
   const toggleVoice = async () => {
     const manager = mediaRef.current; const session = sessionRef.current;
     if (!manager || !session) return;
     setError('');
     try {
-      if (manager.isInVoice()) { manager.leaveVoice(); await session.setVoiceState(false, manager.isSharing()); setStatus('Вы вышли из голосового канала.'); }
-      else { await manager.joinVoice(); await session.setVoiceState(true, manager.isSharing()); setStatus('Голосовой канал подключён.'); }
+      if (manager.isInVoice()) { manager.leaveVoice(); await session.setVoiceState(false, manager.isSharing()); setStatus(tr("Вы вышли из голосового канала.","You left the voice channel.")); }
+      else { await manager.joinVoice(); await session.setVoiceState(true, manager.isSharing()); setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
     } catch (err) { fail(err); }
   };
 
@@ -197,8 +402,8 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
     if (!manager || !session) return;
     setError('');
     try {
-      if (manager.isSharing()) { manager.stopScreen(); await session.setVoiceState(manager.isInVoice(), false); setStatus('Демонстрация экрана остановлена.'); }
-      else { await manager.startScreen(); await session.setVoiceState(manager.isInVoice(), true); setStatus('Демонстрация экрана началась.'); }
+      if (manager.isSharing()) { manager.stopScreen(); await session.setVoiceState(manager.isInVoice(), false); setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped.")); }
+      else { await manager.startScreen(); await session.setVoiceState(manager.isInVoice(), true); setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
     } catch (err) { fail(err); }
   };
 
@@ -215,7 +420,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
     const session = sessionRef.current;
     if (!session || !file) return;
     setError('');
-    try { await session.sendFile(file); setStatus('Файл «' + file.name + '» отправлен.'); } catch (err) { fail(err); }
+    try { await session.sendFile(file); setStatus(tr("Файл «","File “") + file.name + tr("» отправлен.","” sent.")); } catch (err) { fail(err); }
   };
 
   const adminAction = async (action: () => Promise<void>) => { setError(''); try { await action(); } catch (err) { fail(err); } };
@@ -223,7 +428,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
   const createRole = async () => {
     const session = sessionRef.current; if (!session) return;
     setError('');
-    try { await session.createRole(newRoleName, newRolePerms); setNewRoleName(''); setNewRolePerms(['chat', 'speak']); setStatus('Роль создана.'); }
+    try { await session.createRole(newRoleName, newRolePerms); setNewRoleName(''); setNewRolePerms(['chat', 'speak']); setStatus(tr("Роль создана.","Role created.")); }
     catch (err) { fail(err); }
   };
 
@@ -235,7 +440,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
     const roles = myMember?.roles ?? [];
     return roleDefs.some((role) => roles.includes(role.id) && role.permissions.includes(permission));
   };
-  const roleName = (id: string): string => roleDefs.find((role) => role.id === id)?.name ?? id;
+  const roleName = (id: string): string => getLocale()==='en'&&['owner','admin','moderator','member'].includes(id)?({owner:'Owner',admin:'Administrator',moderator:'Moderator',member:'Member'} as Record<string,string>)[id]:roleDefs.find((role)=>role.id===id)?.name??id;
   const isMemberMuted = (pub: string): boolean => !!roster.find((member) => member.pub === pub)?.muted;
 
   useEffect(() => {
@@ -263,7 +468,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
   const chat = (
     <section className="p2p-chat">
       <div className="p2p-log" ref={logRef} data-testid="p2p-log">
-        <div className="p2p-chat-notice"><span aria-hidden="true">🔒</span><span>Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.</span></div>
+        <div className="p2p-chat-notice"><span aria-hidden="true">🔒</span><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
           {messages.map((entry) => (
             <div key={entry.id} className="p2p-msg" data-testid="p2p-message">
@@ -276,9 +481,9 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
           ))}
           {files.map((file) => (
             <div key={file.id} className="p2p-msg p2p-file">
-              <span className="p2p-msg-avatar" aria-hidden="true">Ф</span>
+              <span className="p2p-msg-avatar" aria-hidden="true">{tr("Ф","F")}</span>
               <div className="p2p-msg-body">
-                <div className="p2p-msg-meta"><strong>Файл</strong><span>{file.size} байт</span></div>
+                <div className="p2p-msg-meta"><strong>{tr("Файл","File")}</strong><span>{file.size}{tr(" байт"," bytes")}</span></div>
                 <a href={file.url} download={file.name}>{file.name}</a>
               </div>
             </div>
@@ -286,9 +491,9 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
         </div>
       </div>
       <form className="p2p-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <label className="p2p-file-label">+ Файл<input type="file" disabled={myMuted} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? 'Вы заглушены администратором' : 'Сообщество…'} maxLength={P2P_LIMITS.maxText} aria-label="Сообщество" disabled={myMuted} />
-        <button type="submit" disabled={!draft.trim() || myMuted}>Отправить</button>
+        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={myMuted || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
+        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={myMuted || !connected} />
+        <button type="submit" disabled={!draft.trim() || myMuted || !connected}>{tr("Отправить","Send")}</button>
       </form>
     </section>
   );
@@ -297,17 +502,17 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
 
   const remoteStreams = (
     <div className="p2p-streams" data-testid="p2p-streams">
-      {localScreen && <div className="p2p-stream-card has-video" data-testid="p2p-local-screen"><RemoteVideo stream={localScreen} /><span className="p2p-stream-name">Ваш экран</span></div>}
+      {localScreen && <div className="p2p-stream-card has-video" data-testid="p2p-local-screen"><RemoteVideo stream={localScreen} /><span className="p2p-stream-name">{tr("Ваш экран","Your screen")}</span></div>}
       {(media?.peers ?? []).map((peer) => peer.streams.map((stream, index) => {
         const hasVideo = stream.getVideoTracks().some((track) => track.readyState === 'live');
         const hasAudio = stream.getAudioTracks().some((track) => track.readyState === 'live');
         if (!hasVideo && !hasAudio) return null;
-        const name = roster.find((member) => member.pub === peer.pub)?.name ?? 'Участник';
+        const name = roster.find((member) => member.pub === peer.pub)?.name ?? tr("Участник","Participant");
         return (
           <div key={peer.pub + ':' + index} className={'p2p-stream-card' + (hasVideo ? ' has-video' : ' has-audio-only')} data-testid="p2p-stream-card">
             {hasVideo && <RemoteVideo stream={stream} />}
             {hasAudio && <RemoteAudio stream={stream} muted={isMemberMuted(peer.pub)} />}
-            <span className="p2p-stream-name">{hasVideo ? name + ' — экран' : name}</span>
+            <span className="p2p-stream-name">{hasVideo ? name + tr(" — экран"," — screen") : name}</span>
           </div>
         );
       }))}
@@ -318,19 +523,19 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
     <section className="p2p-voice" data-testid="p2p-voicebar">
       <div className="p2p-voice-top">
         <div className="p2p-voice-head">
-          <strong className="p2p-voice-title">Голосовой канал</strong>
+          <strong className="p2p-voice-title">{tr("Голосовой канал","Voice channel")}</strong>
           <div className="p2p-voice-meta">
-            <span className={'p2p-voice-state' + (inVoice ? ' is-live' : '')} data-testid="p2p-voice-state">{inVoice ? 'Голос подключён' : 'Не подключён'}</span>
+            <span className={'p2p-voice-state' + (inVoice ? ' is-live' : '')} data-testid="p2p-voice-state">{inVoice ? tr("Голос подключён","Voice connected") : tr("Не подключён","Not connected")}</span>
             <span className="p2p-voice-sep" aria-hidden="true">·</span>
-            <span className="p2p-voice-count" data-testid="p2p-voice-count">в голосе: {voiceCount}</span>
+            <span className="p2p-voice-count" data-testid="p2p-voice-count">{tr("в голосе: ","In voice: ")}{voiceCount}</span>
           </div>
         </div>
         {inVoice ? (
           <span className="p2p-voice-timer" aria-hidden="true">{formatDuration(voiceSeconds)}</span>
         ) : (
           <div className="p2p-voice-actions">
-            <button type="button" className="p2p-ghost" data-testid="p2p-screen-toggle" disabled={myMuted} onClick={() => void toggleScreen()}>Показать экран</button>
-            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={myMuted} onClick={() => void toggleVoice()}>Войти в голос</button>
+            <button type="button" className="p2p-ghost" data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{tr("Показать экран","Share screen")}</button>
+            <button type="button" className="p2p-voice-toggle" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Войти в голос","Join voice")}</button>
           </div>
         )}
       </div>
@@ -343,16 +548,16 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
                 <div key={member.pub} className={'p2p-voice-tile' + (muted ? ' is-muted' : '')}>
                   <span className="p2p-avatar p2p-avatar--lg" aria-hidden="true">{initialsOf(member.name)}<i className="p2p-avatar-dot is-live" /></span>
                   <strong>{member.name}</strong>
-                  <small>{muted ? 'микрофон выключен' : 'говорит'}</small>
+                  <small>{muted ? tr("микрофон выключен","Microphone off") : tr("говорит","Speaking")}</small>
                 </div>
               );
             })}
           </div>
           {remoteStreams}
           <div className="p2p-voice-controls">
-            <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-mic-toggle" onClick={toggleMic}>{media?.micMuted ? 'Включить микрофон' : 'Микрофон'}</button>
-            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={myMuted} onClick={() => void toggleScreen()}>{sharing ? 'Остановить показ' : 'Показать экран'}</button>
-            <button type="button" className="p2p-ghost p2p-btn-sm p2p-leave-voice" data-testid="p2p-voice-toggle" disabled={myMuted} onClick={() => void toggleVoice()}>Отключиться</button>
+            <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-mic-toggle" onClick={toggleMic}>{media?.micMuted ? tr("Включить микрофон","Unmute mic") : tr("Микрофон","Microphone")}</button>
+            <button type="button" className={'p2p-ghost p2p-btn-sm' + (sharing ? ' is-sharing' : '')} data-testid="p2p-screen-toggle" disabled={myMuted || !connected} onClick={() => void toggleScreen()}>{sharing ? tr("Остановить показ","Stop sharing") : tr("Показать экран","Share screen")}</button>
+            <button type="button" className="p2p-ghost p2p-btn-sm p2p-leave-voice" data-testid="p2p-voice-toggle" disabled={myMuted || !connected} onClick={() => void toggleVoice()}>{tr("Отключиться","Disconnect")}</button>
           </div>
         </>
       )}
@@ -377,33 +582,33 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
               <button type="button" className="p2p-member-row" aria-expanded={canAct ? isOpen : undefined} onClick={() => { if (canAct) setExpandedMember(isOpen ? null : member.pub); }}>
                 <span className="p2p-avatar" aria-hidden="true">{initialsOf(member.name)}<i className={'p2p-avatar-dot' + (member.inVoice ? ' is-live' : '')} /></span>
                 <span className="p2p-member-info">
-                  <strong>{member.name}{isSelf && <em> (вы)</em>}</strong>
+                  <strong>{member.name}{isSelf && <em>{tr(" (вы)"," (you)")}</em>}</strong>
                   {member.username && <small>@{member.username}</small>}
                 </span>
                 <span className={'p2p-role-chip p2p-role-chip--' + roleTone(topRole)} data-testid="p2p-role-chip">{roleName(topRole)}</span>
               </button>
               {(muted || member.sharing) && (
                 <div className="p2p-member-flags">
-                  {muted && <span className="p2p-flag p2p-flag--muted">заглушён</span>}
-                  {member.sharing && <span className="p2p-flag">демонстрация экрана</span>}
+                  {muted && <span className="p2p-flag p2p-flag--muted">{tr("заглушён","Muted")}</span>}
+                  {member.sharing && <span className="p2p-flag">{tr("демонстрация экрана","Screen sharing")}</span>}
                 </div>
               )}
               {isOpen && canAct && (
                 <div className="p2p-admin-actions">
                   {canManageRoles && (
                     <div className="p2p-role-assign">
-                      <span className="p2p-admin-title">Роли</span>
+                      <span className="p2p-admin-title">{tr("Роли","Roles")}</span>
                       {roleDefs.filter((role) => role.id !== 'owner').map((role) => (
                         <label key={role.id} className="p2p-role-option">
                           <input type="checkbox" checked={member.roles.includes(role.id)} onChange={(event) => { const rest = member.roles.filter((id) => id !== role.id && id !== 'owner'); const next = event.target.checked ? Array.from(new Set([...rest, role.id])) : (rest.length ? rest : ['member']); void adminAction(() => sessionRef.current!.setMemberRoles(member.pub, next)); }} />
-                          <span>{role.name}</span>
+                          <span>{roleName(role.id)}</span>
                         </label>
                       ))}
                     </div>
                   )}
                   <div className="p2p-member-buttons">
-                    {myPerm('mute') && <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-member-mute" onClick={() => void adminAction(() => sessionRef.current!.setMuted(member.pub, !member.muted))}>{member.muted ? 'Снять заглушку' : 'Заглушить'}</button>}
-                    {myPerm('kick') && <button type="button" className="p2p-ghost p2p-btn-sm p2p-danger" data-testid="p2p-member-kick" onClick={() => void adminAction(() => sessionRef.current!.kickMember(member.pub))}>Исключить</button>}
+                    {myPerm('mute') && <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-member-mute" onClick={() => void adminAction(() => sessionRef.current!.setMuted(member.pub, !member.muted))}>{member.muted ? tr("Снять заглушку","Unmute") : tr("Заглушить","Mute")}</button>}
+                    {myPerm('kick') && <button type="button" className="p2p-ghost p2p-btn-sm p2p-danger" data-testid="p2p-member-kick" onClick={() => void adminAction(() => sessionRef.current!.kickMember(member.pub))}>{tr("Исключить","Remove")}</button>}
                   </div>
                 </div>
               )}
@@ -411,7 +616,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
           );
         })}
       </ul>
-      <p className="p2p-hint">Нажмите на участника, чтобы изменить роль, заглушить или исключить.</p>
+      <p className="p2p-hint">{tr("Нажмите на участника, чтобы изменить роль, заглушить или исключить.","Tap a participant to change roles, mute or remove them.")}</p>
     </div>
   );
 
@@ -419,40 +624,52 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
 
   const hostConnection = (
     <div className="p2p-connect">
-      <section className="p2p-step">
-        <div className="p2p-step-head"><span className="p2p-step-num">1</span><strong>Отправьте приглашение</strong></div>
-        <textarea value={inviteCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-invite-code" aria-label="Код приглашения" />
-        <button type="button" className="p2p-copy" onClick={() => copy(inviteCode, 'Код приглашения')}>Копировать приглашение</button>
+      <section className="p2p-step p2p-friend-invite">
+        <h3>{tr("Пригласить друга","Invite a friend")}</h3>
+        <p className="p2p-step-hint">{tr("Приглашение и подключение передаются через личный чат со сквозным шифрованием. Владелец должен быть в сети.","Invitation and connection go through an end-to-end encrypted direct chat. The owner must be online.")}</p>
+        <label className="p2p-field"><span>{tr("Друг","Friend")}</span><select data-testid="p2p-friend-select" value={friendId} onChange={event=>setFriendId(event.target.value)}><option value="">{tr("Выберите друга","Choose a friend")}</option>{friends.filter(friend=>friend.id!==accountId).map(friend=><option key={friend.id} value={friend.id}>{friend.displayName} (@{friend.username})</option>)}</select></label>
+        <button type="button" className="p2p-primary" data-testid="p2p-send-invite" disabled={busy||!friendId} onClick={()=>void inviteFriend()}>{tr("Отправить приглашение","Send invitation")}</button>
       </section>
-      <section className="p2p-step">
-        <div className="p2p-step-head"><span className="p2p-step-num">2</span><strong>Вставьте код участника (offer)</strong></div>
-        <textarea value={offerInput} onChange={(event) => setOfferInput(event.target.value)} placeholder="Участник пришлёт код ocp2p1:…" rows={2} spellCheck={false} aria-label="Код участника (offer)" />
-        <button type="button" className="p2p-copy p2p-copy--quiet" onClick={() => void acceptOffer()} disabled={busy || !offerInput.trim()} data-testid="p2p-accept-offer">Создать код ответа</button>
-      </section>
-      <section className="p2p-step">
-        <div className="p2p-step-head"><span className="p2p-step-num">3</span><strong>Отправьте ему ответ</strong></div>
-        {answerCode ? (
-          <>
-            <textarea value={answerCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-answer-code" aria-label="Код ответа" />
-            <button type="button" className="p2p-copy" onClick={() => copy(answerCode, 'Код ответа')}>Копировать ответ</button>
-          </>
-        ) : <p className="p2p-step-hint">Код ответа появится здесь после шага 2.</p>}
-      </section>
+      <button type="button" className="p2p-ghost p2p-advanced-toggle" data-testid="p2p-advanced" aria-expanded={advanced} onClick={()=>setAdvanced(value=>!value)}>{advanced?tr("Скрыть ручное подключение","Hide manual connection"):tr("Расширенное: ручное подключение","Advanced: manual connection")}</button>
+      {advanced&&<div className="p2p-manual">
+        <button type="button" className="p2p-ghost" onClick={()=>void operation(async()=>{const session=sessionRef.current;if(session?.role==='host')setInviteCode(await session.renewInvite());})}>{tr("Обновить код приглашения","Renew invitation code")}</button>
+        <section className="p2p-step">
+          <div className="p2p-step-head"><span className="p2p-step-num">1</span><strong>{tr("Отправьте приглашение","Send the invitation")}</strong></div>
+          <textarea value={inviteCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-invite-code" aria-label={tr("Код приглашения","Invitation code")} />
+          <button type="button" className="p2p-copy" onClick={()=>copy(inviteCode,tr("Код приглашения","Invitation code"))}>{tr("Копировать приглашение","Copy invitation")}</button>
+        </section>
+        <section className="p2p-step">
+          <div className="p2p-step-head"><span className="p2p-step-num">2</span><strong>{tr("Вставьте код участника (offer)","Paste the participant code (offer)")}</strong></div>
+          <textarea value={offerInput} onChange={event=>setOfferInput(event.target.value)} rows={2} spellCheck={false} aria-label={tr("Код участника (offer)","Participant code (offer)")} />
+          <button type="button" className="p2p-copy p2p-copy--quiet" onClick={()=>void acceptOffer()} disabled={busy||!offerInput.trim()} data-testid="p2p-accept-offer">{tr("Создать код ответа","Create answer code")}</button>
+        </section>
+        <section className="p2p-step">
+          <div className="p2p-step-head"><span className="p2p-step-num">3</span><strong>{tr("Отправьте код ответа","Send the answer")}</strong></div>
+          {answerCode?<><textarea value={answerCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-answer-code" aria-label={tr("Код ответа","Answer code")} /><button type="button" className="p2p-copy" onClick={()=>copy(answerCode,tr("Код ответа","Answer code"))}>{tr("Копировать ответ","Copy answer")}</button></>:<p className="p2p-step-hint">{tr("Код ответа появится после шага 2.","The answer code appears after step 2.")}</p>}
+        </section>
+      </div>}
     </div>
   );
-
   const guestConnection = (
     <div className="p2p-connect">
       <section className="p2p-step">
-        <div className="p2p-step-head"><span className="p2p-step-num">1</span><strong>Отправьте код подключения (offer)</strong></div>
-        <textarea value={offerCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-offer-code" aria-label="Код подключения" />
-        <button type="button" className="p2p-copy" onClick={() => copy(offerCode, 'Код подключения')}>Копировать код подключения</button>
+        <h3>{connected?tr("Подключено","Connected"):tr("Ожидание владельца","Waiting for owner")}</h3>
+        <p className="p2p-step-hint">{tr("Сообщество доступно, пока владелец находится в сети. История сохранена на этом устройстве.","The community is available while its owner is online. History is saved on this device.")}</p>
+        {pendingGuest.current&&!connected&&<button type="button" className="p2p-ghost" data-testid="p2p-retry-guest" disabled={busy||pendingGuest.current.sent} onClick={()=>void retryGuest()}>{pendingGuest.current.sent?tr("Запрос отправлен","Request sent"):tr("Повторить отправку","Retry request")}</button>}
+      </section>
+      <button type="button" className="p2p-ghost p2p-advanced-toggle" data-testid="p2p-advanced" aria-expanded={advanced} onClick={()=>setAdvanced(value=>!value)}>{advanced?tr("Скрыть ручное подключение","Hide manual connection"):tr("Расширенное: ручное подключение","Advanced: manual connection")}</button>
+      {advanced&&<div className="p2p-manual">
+      <section className="p2p-step">
+        <div className="p2p-step-head"><span className="p2p-step-num">1</span><strong>{tr("Отправьте код подключения (offer)","Send the connection code (offer)")}</strong></div>
+        <textarea value={offerCode} readOnly rows={1} spellCheck={false} className="p2p-code" data-testid="p2p-offer-code" aria-label={tr("Код подключения","Connection code")} />
+        <button type="button" className="p2p-copy" onClick={() => copy(offerCode, tr("Код подключения","Connection code"))}>{tr("Копировать код подключения","Copy connection code")}</button>
       </section>
       <section className="p2p-step">
-        <div className="p2p-step-head"><span className="p2p-step-num">2</span><strong>Вставьте ответ владельца (answer)</strong></div>
-        <textarea value={answerInput} onChange={(event) => setAnswerInput(event.target.value)} placeholder="Вставьте код ocp2p1:…, который прислал владелец" rows={2} spellCheck={false} aria-label="Код ответа владельца" />
-        <button type="button" className="p2p-copy" onClick={() => void finishJoin()} disabled={busy || !answerInput.trim()} data-testid="p2p-complete-join">Подключиться</button>
+        <div className="p2p-step-head"><span className="p2p-step-num">2</span><strong>{tr("Вставьте ответ владельца (answer)","Paste the owner’s answer")}</strong></div>
+        <textarea value={answerInput} onChange={(event) => setAnswerInput(event.target.value)} placeholder={tr("Вставьте код ocp2p1:…, который прислал владелец","Paste the ocp2p1:… code from the owner")} rows={2} spellCheck={false} aria-label={tr("Код ответа владельца","Owner answer code")} />
+        <button type="button" className="p2p-copy" onClick={() => void finishJoin()} disabled={busy || !answerInput.trim()} data-testid="p2p-complete-join">{tr("Подключиться","Connect")}</button>
       </section>
+      </div>}
     </div>
   );
 
@@ -463,66 +680,79 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
       <div className="p2p-role-list">
         {roleDefs.map((role) => (
           <div key={role.id} className={'p2p-role-card p2p-role-card--' + roleTone(role.id)}>
-            <span className={'p2p-role-tag p2p-role-tag--' + roleTone(role.id)}>{role.name}</span>
-            <p>{role.permissions.map((item) => PERMISSION_LABELS[item]).join(', ')}</p>
+            <span className={'p2p-role-tag p2p-role-tag--' + roleTone(role.id)}>{roleName(role.id)}</span>
+            <p>{role.permissions.map((item) => permissionLabel(item)).join(', ')}</p>
           </div>
         ))}
       </div>
       {myPerm('manageRoles') && (
         <form className="p2p-role-form" onSubmit={(event) => { event.preventDefault(); void createRole(); }}>
-          <h4>Новая роль</h4>
-          <input data-testid="p2p-role-name" value={newRoleName} onChange={(event) => setNewRoleName(event.target.value)} placeholder="Название роли" maxLength={32} aria-label="Название новой роли" />
-          <div className="p2p-perm-list">{P2P_PERMISSIONS.map((permission) => <label key={permission} className="p2p-role-option"><input type="checkbox" data-testid={'p2p-perm-' + permission} checked={newRolePerms.includes(permission)} onChange={(event) => setNewRolePerms((current) => event.target.checked ? Array.from(new Set([...current, permission])) : current.filter((item) => item !== permission))} /><span>{PERMISSION_LABELS[permission]}</span></label>)}</div>
-          <button type="submit" className="p2p-primary" data-testid="p2p-role-create" disabled={!newRoleName.trim()}>Создать роль</button>
+          <h4>{tr("Новая роль","New role")}</h4>
+          <input data-testid="p2p-role-name" value={newRoleName} onChange={(event) => setNewRoleName(event.target.value)} placeholder={tr("Название роли","Role name")} maxLength={32} aria-label={tr("Название новой роли","New role name")} />
+          <div className="p2p-perm-list">{P2P_PERMISSIONS.map((permission) => <label key={permission} className="p2p-role-option"><input type="checkbox" data-testid={'p2p-perm-' + permission} checked={newRolePerms.includes(permission)} onChange={(event) => setNewRolePerms((current) => event.target.checked ? Array.from(new Set([...current, permission])) : current.filter((item) => item !== permission))} /><span>{permissionLabel(permission)}</span></label>)}</div>
+          <button type="submit" className="p2p-primary" data-testid="p2p-role-create" disabled={!newRoleName.trim()}>{tr("Создать роль","Create role")}</button>
         </form>
       )}
     </div>
   );
 
   const tabs: { id: RoomTab; label: string; badge?: string }[] = [
-    { id: 'members', label: 'Участники', badge: String(roster.length) },
-    { id: 'connect', label: 'Подключение' },
-    { id: 'roles', label: 'Роли', badge: String(roleDefs.length) },
+    { id: 'members', label: tr("Участники","Members"), badge: String(roster.length) },
+    { id: 'connect', label: tr("Подключение","Connection") },
+    { id: 'roles', label: tr("Роли","Roles"), badge: String(roleDefs.length) },
   ];
 
   return (
-    <div className="p2p-overlay" role="region" aria-label="Сообщество" data-testid="p2p-overlay">
+    <div className="p2p-overlay" role="region" aria-label={tr("Сообщество","Community")} data-testid="p2p-overlay">
       <div className="p2p-panel">
         <header className="p2p-header">
           <div className="p2p-brand">
             <span className="p2p-brand-icon" aria-hidden="true"><Radio size={18} /></span>
             <div className="p2p-brand-text">
               <span className="p2p-eyebrow">OPENCORD / COMMUNITY</span>
-              <h2 className="p2p-title">{mode === 'home' ? 'Сообщества' : 'Сообщество'}</h2>
-              <span className="p2p-sub">Закрытая P2P-комната без сервера OpenCord</span>
+              <h2 className="p2p-title">{mode === 'home' ? tr("Сообщества","Communities") : tr("Сообщество","Community")}</h2>
+              <span className="p2p-sub">{tr("Закрытая P2P-комната без сервера OpenCord","Private P2P room without the OpenCord server")}</span>
             </div>
           </div>
           <div className="p2p-header-actions">
-            {mode !== 'home' && <button type="button" className="p2p-ghost p2p-ghost--accent" onClick={() => resetRoom()}>Покинуть сообщество</button>}
-            <button type="button" className="p2p-ghost" onClick={closeAll}>{mode === 'home' ? 'К переписке' : '← К переписке'}</button>
+            {mode !== 'home' && <button type="button" className="p2p-ghost p2p-ghost--accent" disabled={busy} onClick={resetRoom} data-testid="p2p-room-list">{tr("Сообщества","Communities")}</button>}
+            <button type="button" className="p2p-ghost" onClick={onClose} data-testid="p2p-back-chat">{tr("К переписке","Back to chat")}</button>
           </div>
         </header>
         {identityError && <div className="auth-error" role="alert">{identityError}</div>}
         {mode === 'home' && (
           <div className="p2p-home">
-            <p className="p2p-note">Сообщество работает внутри вашего аккаунта: имя и @username берутся из профиля. Голос, демонстрация экрана, чат, участники, роли и модерация доступны в одном окне.</p>
-            <p className="p2p-account">Вы входите как <strong>{account.displayName}</strong>{account.username ? ' (@' + account.username + ')' : ''}</p>
+            <p className="p2p-note">{tr("Сообщество работает внутри вашего аккаунта: имя и @username берутся из профиля. Голос, демонстрация экрана, чат, участники, роли и модерация доступны в одном окне.","The community uses your account profile and @username. Voice, screen sharing, chat, members, roles and moderation are in one place.")}</p>
+            <p className="p2p-account">{tr("Вы входите как ","You are signed in as ")}<strong>{account.displayName}</strong>{account.username ? ' (@' + account.username + ')' : ''}</p>
+            <p className="p2p-note p2p-availability">{tr("Сообщества работают напрямую между устройствами. Владелец должен быть в сети; одновременно активно одно сообщество. Закрытие комнаты не удаляет её.","Communities are direct between devices. The owner must be online; only one community is active at a time. Closing a room does not delete it.")}</p>
+            <section className="p2p-registry" data-testid="p2p-room-registry">
+              <h3>{tr("Мои сообщества","My communities")}</h3>
+              {!storageReady&&!identityError&&<span className="p2p-step-hint">{tr("Загрузка защищённого хранилища…","Loading secure storage…")}</span>}
+              {storageReady&&!rooms.length&&<p className="p2p-step-hint">{tr("Пока нет сохранённых сообществ.","No saved communities yet.")}</p>}
+              {rooms.map(room=><article key={room.roomId} className="p2p-saved-room" data-testid="p2p-saved-room">
+                <div className="p2p-saved-copy"><strong>{room.title}</strong><span>{room.role==='host'?tr("Владелец","Owner"):tr("Участник","Member")} · {tr("На устройстве","On this device")}</span></div>
+                <div className="p2p-saved-actions"><button type="button" className="p2p-primary" data-testid="p2p-open-saved" disabled={busy} onClick={()=>void reopenSaved(room)}>{room.role==='host'?tr("Открыть","Open"):tr("Подключиться","Reconnect")}</button><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-saved" disabled={busy} onClick={()=>setDeleteId(room.roomId)}>{room.role==='host'?tr("Удалить","Delete"):tr("Покинуть","Leave")}</button></div>
+              </article>)}
+            </section>
+            {incomingInvites.length>0&&<section className="p2p-registry" data-testid="p2p-incoming-invites"><h3>{tr("Приглашения","Invitations")}</h3>
+              {incomingInvites.map(receipt=><article className="p2p-saved-room" key={receipt.messageId} data-testid="p2p-incoming-invite"><div className="p2p-saved-copy"><strong>{friends.find(friend=>friend.id===receipt.control.senderId)?.displayName??tr("Друг","Friend")}</strong><span>{tr("Приглашение в сообщество","Community invitation")}</span></div><button type="button" className="p2p-primary" disabled={busy} data-testid="p2p-accept-invite" onClick={()=>void acceptInvitation(receipt)}>{tr("Принять","Accept")}</button></article>)}
+            </section>}
             <div className="p2p-home-grid">
               <section className="p2p-card">
-                <h3>Создать сообщество</h3>
-                <label className="p2p-field"><span>Название сообщества</span><input value={hostTitle} onChange={(event) => setHostTitle(event.target.value)} maxLength={P2P_LIMITS.maxTitle} /></label>
-                <label className="p2p-field"><span>Участников (2–10)</span>
+                <h3>{tr("Создать сообщество","Create community")}</h3>
+                <label className="p2p-field"><span>{tr("Название сообщества","Community name")}</span><input value={hostTitle} onChange={(event) => setHostTitle(event.target.value)} maxLength={P2P_LIMITS.maxTitle} /></label>
+                <label className="p2p-field"><span>{tr("Участников (2–10)","Participants (2–10)")}</span>
                   <select value={hostMax} onChange={(event) => setHostMax(Number(event.target.value))}>{Array.from({ length: 9 }, (_, i) => i + 2).map((n) => <option key={n} value={n}>{n}</option>)}</select>
                 </label>
-                <button type="button" className="p2p-primary" onClick={() => void createHost()} disabled={busy || !identity} data-testid="p2p-create">Создать сообщество</button>
+                <button type="button" className="p2p-primary" onClick={() => void createHost()} disabled={busy || !identity || !storageReady} data-testid="p2p-create">{tr("Создать сообщество","Create community")}</button>
               </section>
-              <section className="p2p-card">
-                <h3>Войти по приглашению</h3>
-                <label className="p2p-field"><span>Код приглашения</span>
-                  <textarea value={inviteInput} onChange={(event) => setInviteInput(event.target.value)} placeholder="Вставьте код приглашения ocp2p1:…" rows={3} spellCheck={false} aria-label="Код приглашения" />
+              <details className="p2p-card p2p-manual-home" data-testid="p2p-manual-join"><summary>{tr("Расширенное: ручное приглашение","Advanced: manual invitation")}</summary>
+                <h3>{tr("Войти по приглашению","Join by invitation")}</h3>
+                <label className="p2p-field"><span>{tr("Код приглашения","Invitation code")}</span>
+                  <textarea value={inviteInput} onChange={(event) => setInviteInput(event.target.value)} placeholder={tr("Вставьте код приглашения ocp2p1:…","Paste the invitation code ocp2p1:…")} rows={3} spellCheck={false} aria-label={tr("Код приглашения","Invitation code")} />
                 </label>
-                <button type="button" className="p2p-primary" onClick={() => void startGuest()} disabled={busy || !identity || !inviteInput.trim()} data-testid="p2p-join">Войти в сообщество</button>
-              </section>
+                <button type="button" className="p2p-primary" onClick={() => void startGuest()} disabled={busy || !identity || !inviteInput.trim()} data-testid="p2p-join">{tr("Войти в сообщество","Join community")}</button>
+              </details>
             </div>
           </div>
         )}
@@ -533,7 +763,7 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
               {chat}
             </main>
             <aside className="p2p-side">
-              <div className="p2p-tabs" role="tablist" aria-label="Разделы сообщества">
+              <div className="p2p-tabs" role="tablist" aria-label={tr("Разделы сообщества","Community sections")}>
                 {tabs.map((item) => (
                   <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} className={'p2p-tab' + (tab === item.id ? ' is-active' : '')} data-testid={'p2p-tab-' + item.id} onClick={() => setTab(item.id)}>
                     {item.label}{item.badge !== undefined && <span className="p2p-tab-badge">{item.badge}</span>}
@@ -545,11 +775,15 @@ export function P2PView({ account, onClose }: { account: AccountProfile; onClose
                 {tab === 'connect' && (mode === 'host' ? hostConnection : guestConnection)}
                 {tab === 'roles' && rolesPanel}
               </div>
-              {tab === 'members' && <button type="button" className="p2p-invite" onClick={() => setTab('connect')}>+ Пригласить участника</button>}
+              {tab === 'members' && mode==='host' && <button type="button" className="p2p-invite" onClick={() => setTab('connect')}>{tr("+ Пригласить участника","+ Invite member")}</button>}
               {status && <div className="p2p-status" role="status">✓ {status}</div>}
             </aside>
           </div>
         )}
+        {mode!=='home'&&activeRoomId&&<div className="p2p-room-footer"><span>{sessionRef.current?.invite.title}</span><button type="button" className="p2p-ghost p2p-danger" data-testid="p2p-delete-active" disabled={busy} onClick={()=>setDeleteId(activeRoomId)}>{mode==='host'?tr("Удалить сообщество","Delete community"):tr("Покинуть сообщество","Leave community")}</button></div>}
+        {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("Сохранённая история и данные сообщества будут удалены. Если вы владелец, подключённые участники получат уведомление; офлайн-участники не смогут подключиться без владельца.","Saved history and community data will be removed. If you own the room, connected members will be notified; offline members cannot connect without the owner.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
+        {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
+        {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" onClick={()=>{attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
         {error && <div className="auth-error" role="alert">{error}</div>}
       </div>
     </div>

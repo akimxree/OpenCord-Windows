@@ -19,6 +19,7 @@ export interface CallChatPanelProps {
   scrollRef: RefObject<HTMLDivElement | null>;
   composer: ReactNode;
   pinnedMessages?: ReactNode;
+  renderCommunityMessage?:(message:Message)=>ReactNode;
   onClose: () => void;
   onReply: (message: Message) => void;
   onReaction: (message: Message, emoji: string) => void;
@@ -35,7 +36,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
-  attachmentPreviews, scrollRef, composer, pinnedMessages, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const nearBottomRef = useRef(true);
@@ -106,7 +107,7 @@ export function CallChatPanel({
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;
                 })}</div>}
-                {attachments.length === 0 && <div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{e2eeDisplayText(message.text)}</div>}
+                {attachments.length === 0 && (renderCommunityMessage?.(message)??<div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{e2eeDisplayText(message.text)}</div>)}
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
                 <div className="message-hover-actions">
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>

@@ -199,6 +199,152 @@ pub async fn clear_cache(app: &tauri::AppHandle, files: &[&str]) -> Result<(), S
     Ok(())
 }
 
+// Scoped persistent community data deliberately uses a different magic and
+// authenticated slot name. Unlike the old disposable cache loader, it never
+// accepts plaintext or treats a corrupt record as an absent one.
+const SCOPED_MAGIC: &[u8; 4] = b"OCP2";
+const SCOPED_OVERHEAD: usize = 4 + 12 + 16;
+
+fn scoped_slot_valid(file: &str) -> bool {
+    !file.is_empty() && file.len() <= 128 && file.ends_with(".json")
+        && file.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.'))
+}
+
+fn seal_scoped(data: &[u8], slot: &str, key_bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if !scoped_slot_valid(slot) { return Err("Invalid encrypted storage slot.".into()); }
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key_bytes)
+        .map_err(|_| "Invalid local encryption key.")?);
+    let mut nonce = [0u8; 12];
+    SystemRandom::new().fill(&mut nonce).map_err(|_| "Unable to generate encryption nonce.")?;
+    let mut ciphertext = data.to_vec();
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(slot.as_bytes()), &mut ciphertext)
+        .map_err(|_| "Unable to encrypt scoped storage.")?;
+    let mut sealed = Vec::with_capacity(SCOPED_OVERHEAD + data.len());
+    sealed.extend_from_slice(SCOPED_MAGIC);
+    sealed.extend_from_slice(&nonce);
+    sealed.extend_from_slice(&ciphertext);
+    Ok(sealed)
+}
+
+fn open_scoped(data: &[u8], slot: &str, key_bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>, String> {
+    if !scoped_slot_valid(slot) || data.len() < SCOPED_OVERHEAD
+        || data.len() > max_bytes.saturating_add(SCOPED_OVERHEAD)
+        || !data.starts_with(SCOPED_MAGIC) {
+        return Err("Invalid scoped encrypted record.".into());
+    }
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key_bytes)
+        .map_err(|_| "Invalid local encryption key.")?);
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&data[4..16]);
+    let mut ciphertext = data[16..].to_vec();
+    let plain = key.open_in_place(Nonce::assume_unique_for_key(nonce), Aad::from(slot.as_bytes()), &mut ciphertext)
+        .map_err(|_| "Scoped encrypted record failed authentication.")?;
+    Ok(plain.to_vec())
+}
+
+async fn read_scoped_candidate<T: DeserializeOwned>(
+    path: &Path, slot: &str, key_bytes: &[u8], max_bytes: usize,
+) -> Result<Option<T>, String> {
+    let metadata = match tokio::fs::metadata(path).await {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Unable to read scoped encrypted storage.".into()),
+    };
+    if !metadata.is_file() || metadata.len() > max_bytes.saturating_add(SCOPED_OVERHEAD) as u64 {
+        return Err("Scoped encrypted record exceeds its storage limit.".into());
+    }
+    let encrypted = tokio::fs::read(path).await.map_err(|_| "Unable to read scoped encrypted storage.")?;
+    let plain = open_scoped(&encrypted, slot, key_bytes, max_bytes)?;
+    serde_json::from_slice(&plain).map(Some).map_err(|_| "Invalid scoped encrypted JSON.".into())
+}
+
+async fn load_scoped_at<T: DeserializeOwned>(
+    dir: &Path, slot: &str, key_bytes: &[u8], max_bytes: usize,
+) -> Result<Option<T>, String> {
+    if !scoped_slot_valid(slot) { return Err("Invalid encrypted storage slot.".into()); }
+    let path = dir.join(slot);
+    let backup = backup_path(&path);
+    let temp = temp_path(&path);
+    let mut damaged = false;
+    // A valid previous primary or backup wins over a temporary write. A
+    // complete temp is recoverable only if neither prior copy can be opened.
+    for candidate in [&path, &backup, &temp] {
+        match read_scoped_candidate(candidate, slot, key_bytes, max_bytes).await {
+            Ok(Some(value)) => return Ok(Some(value)),
+            Ok(None) => {}
+            Err(_) => damaged = true,
+        }
+    }
+    if damaged { return Err("Scoped encrypted storage is damaged; no data was overwritten.".into()); }
+    Ok(None)
+}
+
+async fn save_scoped_at<T: Serialize>(
+    dir: &Path, slot: &str, key_bytes: &[u8], max_bytes: usize, value: &T,
+) -> Result<(), String> {
+    if !scoped_slot_valid(slot) { return Err("Invalid encrypted storage slot.".into()); }
+    let plain = serde_json::to_vec(value).map_err(|_| "Unable to serialize scoped storage.")?;
+    if plain.len() > max_bytes { return Err("Scoped storage exceeds its size limit.".into()); }
+    let sealed = seal_scoped(&plain, slot, key_bytes)?;
+    tokio::fs::create_dir_all(dir).await.map_err(|_| "Unable to create scoped storage.")?;
+    let path = dir.join(slot);
+    let temp = temp_path(&path);
+    let backup = backup_path(&path);
+
+    // Check existing copies before touching the temp/backup. In particular a
+    // corrupt primary must never overwrite a usable backup, or a crash would
+    // strand the previous committed state.
+    let primary_valid = read_scoped_candidate::<serde_json::Value>(&path, slot, key_bytes, max_bytes).await;
+    let backup_valid = read_scoped_candidate::<serde_json::Value>(&backup, slot, key_bytes, max_bytes).await;
+    let temp_valid = read_scoped_candidate::<serde_json::Value>(&temp, slot, key_bytes, max_bytes).await;
+    if !matches!(primary_valid, Ok(Some(_))) && !matches!(backup_valid, Ok(Some(_))) && !matches!(temp_valid, Ok(Some(_)))
+        && (primary_valid.is_err() || backup_valid.is_err() || temp_valid.is_err()) {
+        return Err("Scoped encrypted storage is damaged; no data was overwritten.".into());
+    }
+    // Preserve a recoverable interrupted first write before replacing temp.
+    if !matches!(primary_valid, Ok(Some(_))) && !matches!(backup_valid, Ok(Some(_))) && matches!(temp_valid, Ok(Some(_))) {
+        match tokio::fs::remove_file(&backup).await { Ok(()) => {}, Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}, Err(_)=>return Err("Unable to recover scoped storage.".into()) }
+        tokio::fs::rename(&temp, &backup).await.map_err(|_| "Unable to recover scoped storage.")?;
+    }
+    tokio::fs::write(&temp, &sealed).await.map_err(|_| "Unable to write scoped storage.")?;
+    let handle = tokio::fs::OpenOptions::new().write(true).open(&temp).await
+        .map_err(|_| "Unable to synchronize scoped storage.")?;
+    handle.sync_all().await.map_err(|_| "Unable to synchronize scoped storage.")?;
+    drop(handle);
+
+    if matches!(primary_valid, Ok(Some(_))) {
+        match tokio::fs::remove_file(&backup).await { Ok(()) => {}, Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}, Err(_)=>return Err("Unable to rotate scoped backup.".into()) }
+        tokio::fs::rename(&path, &backup).await.map_err(|_| "Unable to rotate scoped storage.")?;
+    } else {
+        // The backup, when present, stays intact until a new primary is
+        // installed. Remove only the unreadable/absent primary, never backup.
+        match tokio::fs::remove_file(&path).await { Ok(())=>{}, Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{}, Err(_)=>return Err("Unable to replace scoped storage.".into()) }
+    }
+    if tokio::fs::rename(&temp, &path).await.is_err() {
+        // The old complete backup remains readable. Keep the complete temp
+        // too; interruption recovery can choose a valid authenticated copy.
+        return Err("Unable to commit scoped storage.".into());
+    }
+    let _ = tokio::fs::remove_file(&backup).await;
+    Ok(())
+}
+
+pub async fn load_scoped_json<T: DeserializeOwned>(
+    app: &tauri::AppHandle, slot: &str, max_bytes: usize,
+) -> Result<Option<T>, String> {
+    let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let key = cache_key()?;
+    load_scoped_at(&app.path().app_data_dir().map_err(|_|"Unable to resolve persistent community storage.")?.join("p2p"), slot, &key, max_bytes).await
+}
+
+pub async fn save_scoped_json<T: Serialize>(
+    app: &tauri::AppHandle, slot: &str, max_bytes: usize, value: &T,
+) -> Result<(), String> {
+    let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let key = cache_key()?;
+    save_scoped_at(&app.path().app_data_dir().map_err(|_|"Unable to resolve persistent community storage.")?.join("p2p"), slot, &key, max_bytes, value).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode_cache_key, decode_cached_json};
@@ -224,5 +370,77 @@ mod tests {
         assert!(decode_cache_key("not-base64!").is_none());
         assert!(decode_cache_key(&base64::engine::general_purpose::STANDARD.encode([0u8; 31])).is_none());
         assert_eq!(decode_cache_key(&base64::engine::general_purpose::STANDARD.encode([7u8; 32])), Some(vec![7u8; 32]));
+    }
+}
+
+#[cfg(test)]
+mod scoped_storage_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn encrypted_slot_binding_rejects_plaintext_tampering_and_cross_account_copy() {
+        let key = [7u8; 32];
+        let value = br#"{"secret":"synthetic-room-secret"}"#;
+        let slot = "p2p-rooms-account-a.json";
+        let sealed = seal_scoped(value, slot, &key).unwrap();
+        assert_ne!(sealed, value);
+        assert!(sealed.starts_with(SCOPED_MAGIC));
+        assert_eq!(open_scoped(&sealed, slot, &key, 1024).unwrap(), value);
+        assert!(open_scoped(&sealed, "p2p-rooms-account-b.json", &key, 1024).is_err());
+        assert!(open_scoped(&sealed, slot, &[8;32], 1024).is_err());
+        assert!(open_scoped(value, slot, &key, 1024).is_err());
+        assert!(open_scoped(&sealed, slot, &key, 8).is_err());
+        let mut tampered = sealed;
+        *tampered.last_mut().unwrap() ^= 1;
+        assert!(open_scoped(&tampered, slot, &key, 1024).is_err());
+        assert!(seal_scoped(value, "../outside.json", &key).is_err());
+    }
+
+    #[tokio::test]
+    async fn encrypted_registry_recovers_complete_first_write_and_rejects_bad_temp_only() {
+        let dir = std::env::temp_dir().join(format!("opencord-p2p-first-write-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let slot="p2p-rooms-first-write.json";
+        let key=[31u8;32];
+        let path=dir.join(slot);
+        let temp=temp_path(&path);
+        let previous=json!([{"title":"interrupted first write"}]);
+        let next=json!([{"title":"next"}]);
+        tokio::fs::write(&temp,seal_scoped(&serde_json::to_vec(&previous).unwrap(),slot,&key).unwrap()).await.unwrap();
+        assert_eq!(load_scoped_at(&dir,slot,&key,4096).await.unwrap(),Some(previous));
+        save_scoped_at(&dir,slot,&key,4096,&next).await.unwrap();
+        assert_eq!(load_scoped_at(&dir,slot,&key,4096).await.unwrap(),Some(next.clone()));
+        tokio::fs::remove_file(&path).await.unwrap();
+        tokio::fs::write(&temp,b"bad temp").await.unwrap();
+        assert!(load_scoped_at::<serde_json::Value>(&dir,slot,&key,4096).await.is_err());
+        assert!(save_scoped_at(&dir,slot,&key,4096,&next).await.is_err());
+        assert_eq!(tokio::fs::read(&temp).await.unwrap(),b"bad temp");
+        tokio::fs::remove_file(temp).await.unwrap();
+        tokio::fs::remove_dir(dir).await.unwrap();
+    }
+    #[tokio::test]
+    async fn encrypted_registry_recovers_backup_and_never_treats_damage_as_empty() {
+        let dir = std::env::temp_dir().join(format!("opencord-p2p-storage-test-{}", uuid::Uuid::new_v4()));
+        let slot = "p2p-rooms-synthetic-test.json";
+        let key = [19u8;32];
+        let old = json!([{"title":"old"}]);
+        let fresh = json!([{"title":"fresh"}]);
+        assert_eq!(load_scoped_at::<serde_json::Value>(&dir,slot,&key,4096).await.unwrap(),None);
+        save_scoped_at(&dir,slot,&key,4096,&old).await.unwrap();
+        let path = dir.join(slot);
+        let backup = backup_path(&path);
+        tokio::fs::rename(&path,&backup).await.unwrap();
+        tokio::fs::write(&path,b"not authenticated").await.unwrap();
+        assert_eq!(load_scoped_at(&dir,slot,&key,4096).await.unwrap(), Some(old));
+        save_scoped_at(&dir,slot,&key,4096,&fresh).await.unwrap();
+        assert_eq!(load_scoped_at(&dir,slot,&key,4096).await.unwrap(), Some(fresh.clone()));
+        assert!(save_scoped_at(&dir,slot,&key,1,&fresh).await.is_err());
+        tokio::fs::write(&path,b"damaged").await.unwrap();
+        assert!(load_scoped_at::<serde_json::Value>(&dir,slot,&key,4096).await.is_err());
+        assert!(save_scoped_at(&dir,slot,&key,4096,&fresh).await.is_err());
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"damaged");
+        tokio::fs::remove_file(path).await.unwrap();
+        tokio::fs::remove_dir(dir).await.unwrap();
     }
 }

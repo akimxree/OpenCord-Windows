@@ -12,6 +12,7 @@ mod storage;
 mod e2ee;
 mod updates;
 mod remote_control;
+mod p2p;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
@@ -168,30 +169,6 @@ async fn server_config_set(app: tauri::AppHandle, url: String) -> Result<ServerC
         if let Ok(mut guard) = cache.lock() { *guard = Some(Some(base)); }
     }
     server_config_dto()
-}
-
-// ---- P2P rooms: device Ed25519 key signing without any server -------------
-
-#[tauri::command]
-async fn p2p_public_key(app: tauri::AppHandle) -> Result<String, String> {
-    device_public_key(&app).await
-}
-
-#[tauri::command]
-async fn p2p_sign(app: tauri::AppHandle, payload: String) -> Result<String, String> {
-    use base64::Engine;
-    let pair = device_signing_keypair(&app).await?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(pair.sign(payload.as_bytes()).as_ref()))
-}
-
-#[tauri::command]
-fn p2p_verify(public_key: String, payload: String, signature: String) -> Result<bool, String> {
-    use base64::Engine;
-    use ring::signature::{UnparsedPublicKey, ED25519};
-    let key = match base64::engine::general_purpose::STANDARD.decode(public_key.trim()) { Ok(value) => value, Err(_) => return Ok(false) };
-    let signature = match base64::engine::general_purpose::STANDARD.decode(signature.trim()) { Ok(value) => value, Err(_) => return Ok(false) };
-    if key.len() != 32 || signature.len() != 64 { return Ok(false); }
-    Ok(UnparsedPublicKey::new(&ED25519, &key).verify(payload.as_bytes(), &signature).is_ok())
 }
 
 /// Shared HTTP client with a bounded TCP/TLS connect timeout. Individual
@@ -743,6 +720,8 @@ struct MessageDto {
     reactions: Vec<ReactionDto>,
     #[serde(default)]
     receipts: Vec<ReceiptDto>,
+    #[serde(default,skip_deserializing,skip_serializing_if="Option::is_none")]
+    community_control: Option<p2p::P2PControl>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3037,12 +3016,54 @@ async fn cached_message_text(
 async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto) -> Result<(), String> {
     let scope=current_cache_session(None)?;decrypt_message_content_scoped(app,conversation_id,message,&scope).await
 }
+const P2P_CONTROL_PREFIX: &str = "OCP2P-CTRL1:";
+
+fn p2p_control_caption(control: &p2p::P2PControl) -> String {
+    match control.kind.as_str() {
+        "invite" => "[Community invitation]".into(),
+        "offer" => "[Community connection request]".into(),
+        "answer" => "[Community connection response]".into(),
+        _ => "[Community control message]".into(),
+    }
+}
+
+/// A typed control can only be projected from authenticated E2EE plaintext
+/// or an exact receipt of an earlier successful decryption. Keep the bearer
+/// room secret out of the ordinary chat cache, previews, replies and copy text.
+async fn project_cached_p2p_control(
+    app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto, wire_sha256: &str, scope:&AccountCacheSession
+) {
+    if message.deleted_at.is_some()||message.edited_at.is_some(){ return; }
+    if let Ok(Some(control)) = p2p::find_control_receipt(app, scope, conversation_id, &message.id, &message.sender_id, wire_sha256).await {
+        message.content = p2p_control_caption(&control);
+        message.community_control = Some(control);
+    }
+}
+
+async fn admit_fresh_p2p_control(
+    app:&tauri::AppHandle,conversation_id:&str,message:&mut MessageDto,wire_sha256:&str,scope:&AccountCacheSession
+) {
+    if message.deleted_at.is_some() || !is_usable_plaintext(&message.content) { return; }
+    if !message.content.starts_with(P2P_CONTROL_PREFIX){return;}
+    let parsed=p2p::parse_control(&message.content);message.content="[Community control unavailable]".into();
+    let Some(control)=parsed else{return;};if message.edited_at.is_some(){return;}
+    if control.sender_id != message.sender_id ||
+        !(control.target_id == scope.user_id || control.sender_id == scope.user_id) {message.content="[Community control unavailable]".into();return;}
+    if p2p::admit_control_receipt(app, scope, conversation_id, &message.id, &message.sender_id, &message.created_at, wire_sha256, &control).await.is_ok() {
+        message.content = p2p_control_caption(&control);
+        message.community_control = Some(control);
+    } else {
+        message.content = "[Community control unavailable]".into();
+    }
+}
 async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id: &str, message: &mut MessageDto,scope:&AccountCacheSession) -> Result<(), String> {
     // Decryption mutates the single-use Double Ratchet state, and several
     // commands (history, inbox preview, websocket events) may ask for the
     // same message concurrently. Serialize the whole read-decrypt-remember
     // step so the next caller always finds the cached plaintext.
     let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;verify_cache_session(scope)?;
+    message.community_control=None;
+    if message.edited_at.is_some()||message.deleted_at.is_some(){p2p::remove_control_receipt(app,scope,conversation_id,&message.id).await?;}
     let encrypted = (message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || message.content.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX))
         || message.content.starts_with(e2ee::ENVELOPE_PREFIX);
 
@@ -3052,10 +3073,12 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
         return Ok(());
     }
 
+    let wire_sha256=transfer_sha256_hex(message.content.as_bytes());
     // Replaying an already-consumed Double Ratchet message cannot decrypt it again.
     // Restore the exact cached plaintext for this message revision before touching Ratchet state.
     if let Some(cached) = cached_message_text(app, conversation_id, message).await {
         message.content = cached;
+        project_cached_p2p_control(app,conversation_id,message,&wire_sha256,scope).await;
         // A cache hit skips the ratchet, but the reply preview still needs the
         // same normalization and cannot be returned as ciphertext.
         let _ = decrypt_reply_preview(app, conversation_id, message).await;
@@ -3075,6 +3098,7 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
                 message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
             }
             sanitize_message_for_ui(message);
+            admit_fresh_p2p_control(app,conversation_id,message,&wire_sha256,scope).await;
             remember_decrypted_plaintext(app, conversation_id, message).await;
             flush_e2ee_sessions(app).await?;
             Ok(())
@@ -3760,6 +3784,43 @@ async fn messages_delete(message_id: String) -> Result<MessageDto, String> {
     response.json().await.map_err(|_| "Сервер вернул некорректный ответ после удаления.".into())
 }
 
+#[tauri::command]
+async fn p2p_control_send(app: tauri::AppHandle, account_id: String, control: p2p::P2PControl) -> Result<MessageDto, String> {
+    let origin = api_base()?;
+    let token = read_session_token()?;
+    let scope=current_cache_session(Some(&account_id))?;
+    verify_cache_session(&scope)?;
+    let payload = format!("{P2P_CONTROL_PREFIX}{}", serde_json::to_string(&control).map_err(|_| "Invalid community control.")?);
+    let parsed = p2p::parse_control(&payload).ok_or("Invalid community control.")?;
+    if parsed.sender_id != scope.user_id || parsed.target_id == scope.user_id ||
+        parsed.expires_at <= (time::OffsetDateTime::now_utc().unix_timestamp_nanos()/1_000_000) as i64 {
+        return Err("Invalid or expired community control.".into());
+    }
+    // Resolve the direct conversation from the actual selected recipient,
+    // never from stale frontend chat state or a caller-supplied conversation ID.
+    let response = http_client().get(format!("{origin}/messages/direct"))
+        .query(&[("user_id", parsed.target_id.as_str())]).bearer_auth(&token)
+        .send().await.map_err(|_| "Could not open the invitation recipient's chat.")?;
+    verify_cache_session(&scope)?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let direct: DirectConversationDto = response.json().await.map_err(|_| "Invalid direct chat response.")?;
+    if direct.peer.id != parsed.target_id { return Err("Invitation recipient changed.".into()); }
+    let identity = device_identity(&app).await?;
+    let encrypted = encrypt_outgoing_text(&app, &direct.conversation_id, &origin, &token, &identity, &payload).await?;
+    verify_cache_session(&scope)?;
+    if !has_e2ee_prefix(&encrypted) { return Err("Community controls require encrypted direct messages.".into()); }
+    let client_id = uuid::Uuid::new_v4().to_string();
+    let response = http_client().post(format!("{origin}/messages"))
+        .bearer_auth(&token).header("x-opencord-fanout", "self")
+        .json(&SendMessageBody { conversation_id: &direct.conversation_id, content: &encrypted, reply_to_message_id: None, client_id: Some(&client_id) })
+        .send().await.map_err(|_| "Could not send community control.")?;
+    verify_cache_session(&scope)?;
+    if !response.status().is_success() { return Err(api_error(response.status())); }
+    let mut message: MessageDto = response.json().await.map_err(|_| "Invalid community control response.")?;
+    decrypt_message_content_scoped(&app,&direct.conversation_id,&mut message,&scope).await?;
+    verify_cache_session(&scope)?;
+    Ok(message)
+}
 #[tauri::command]
 async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>,owner_id:Option<String>) -> Result<MessageDto, String> {
     let scope=current_cache_session(owner_id.as_deref())?;
@@ -4693,7 +4754,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_public_key, p2p_sign, p2p_verify])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send,p2p::p2p_public_key,p2p::p2p_sign,p2p::p2p_verify,p2p::p2p_rooms_load,p2p::p2p_rooms_save,p2p::p2p_controls_load])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

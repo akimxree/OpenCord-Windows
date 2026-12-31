@@ -15,6 +15,7 @@ export const P2P_LIMITS = {
   fileChunkBytes: 12 * 1024,
   maxHistory: 200,
   maxRoles: 16,
+  maxSavedMembers: 256,
   inviteTtlMinutes: 60,
 };
 
@@ -56,12 +57,36 @@ export type RosterMember = { pub: string; name: string; username?: string; accou
 export type Roster = { t: 'roster'; roomId: string; epoch: number; members: RosterMember[]; roleDefs?: RoleDef[]; sig: string };
 
 export type ChatEntry = { id: string; from: string; name: string; ts: number; text: string };
+/** Only locally authenticated/encrypted records may enter restore(); never
+ * deserialize a bearer invitation as this type. */
+export type SavedHostState = {
+  roleDefs: RoleDef[];
+  memberRoles: [string, string[]][];
+  memberAccounts: [string, string][];
+  banned: string[];
+  muted: string[];
+  rosterEpoch: number;
+};
+export type SavedCommunity = {
+  v: 1;
+  accountId: string;
+  devicePub: string;
+  roomId: string;
+  title: string;
+  role: 'host' | 'guest';
+  invite: Invite;
+  updatedAt: number;
+  history: ChatEntry[];
+  hostAccountId?: string;
+  hostState?: SavedHostState;
+  guestRosterProof?: string;
+};
 export type IncomingFile = { id: string; name: string; mime: string; size: number; url: string };
 
 export type Envelope = { t: 'env'; id: string; pub: string; sealed: string; sig: string };
 
 type CodeBase = { v: 1; roomId: string; from: string; name: string; nonce: string; sdp: string; username?: string; accountId?: string };
-export type OfferCode = CodeBase & { kind: 'offer'; sig: string };
+export type OfferCode = CodeBase & { kind: 'offer'; sig: string; createdAt?: number; reconnect?: boolean; proof?: string; inviteAuth?: Pick<Invite, "hostName" | "createdAt" | "expiresAt" | "sig"> };
 export type AnswerCode = CodeBase & { kind: 'answer'; to: string; sig: string };
 
 export function cleanName(raw: string, fallback: string): string {
@@ -111,25 +136,111 @@ export function encodeInvite(invite: Invite): string {
   return 'ocp2p1:' + bytesToB64Url(utf8(JSON.stringify(invite)));
 }
 
-export async function decodeInvite(code: string, identity: P2PIdentity): Promise<Invite> {
-  const trimmed = code.trim();
-  if (!trimmed.startsWith('ocp2p1:')) throw new Error('Это не код приглашения в сообщество (ожидается префикс ocp2p1:).');
-  let invite: Invite;
-  try {
-    invite = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed.slice(7)))) as Invite;
-  } catch {
-    throw new Error('Код приглашения повреждён.');
-  }
-  if (!invite || invite.v !== 1 || typeof invite.hostPub !== 'string' || typeof invite.secret !== 'string') throw new Error('Код приглашения повреждён.');
-  if (invite.hostPub === identity.pub) throw new Error('Это ваше собственное приглашение.');
-  if (invite.max < P2P_LIMITS.minParticipants || invite.max > P2P_LIMITS.maxParticipants) throw new Error('Недопустимый лимит участников в приглашении.');
-  if (Date.now() > invite.expiresAt) throw new Error('Срок действия приглашения истёк.');
-  if (b64ToBytes(invite.secret).length !== 32) throw new Error('Некорректный секрет комнаты.');
+function keyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 32 && value.length <= 256 && !/\s/.test(value);
+}
+function boundedString(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= limit;
+}
+function safeEpoch(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
+}
+
+async function verifyInviteRecord(value: unknown, identity: P2PIdentity, allowExpired: boolean): Promise<Invite> {
+  const invite = value as Invite;
+  if (!invite || invite.v !== 1 || typeof invite.roomId !== 'string' || !/^[a-f0-9]{24}$/.test(invite.roomId)
+    || !keyString(invite.hostPub) || !boundedString(invite.title, P2P_LIMITS.maxTitle)
+    || !boundedString(invite.hostName, P2P_LIMITS.maxName) || !boundedString(invite.sig, 256)
+    || !Number.isInteger(invite.max) || invite.max < P2P_LIMITS.minParticipants || invite.max > P2P_LIMITS.maxParticipants
+    || !safeEpoch(invite.createdAt) || !safeEpoch(invite.expiresAt) || invite.expiresAt <= invite.createdAt
+    || invite.expiresAt - invite.createdAt > 24 * 60 * 60_000 || invite.createdAt > Date.now() + 5 * 60_000
+    || typeof invite.secret !== 'string' || invite.secret.length > 64) throw new Error('Некорректное приглашение сообщества.');
+  try { if (b64ToBytes(invite.secret).length !== 32) throw new Error(); } catch { throw new Error('Некорректный секрет сообщества.'); }
+  if (!allowExpired && Date.now() > invite.expiresAt) throw new Error('Срок действия приглашения истёк.');
   const { sig, ...body } = invite;
-  if (!(await identity.verify(invite.hostPub, invitePayload(body), sig))) throw new Error('Подпись приглашения недействительна.');
+  if (!(await identity.verify(invite.hostPub, invitePayload(body), sig))) throw new Error('Некорректная подпись приглашения.');
   return invite;
 }
 
+export async function decodeInvite(code: string, identity: P2PIdentity): Promise<Invite> {
+  const trimmed = code.trim();
+  if (!trimmed.startsWith('ocp2p1:') || trimmed.length > 8192) throw new Error('Код приглашения повреждён.');
+  let value: unknown;
+  try { value = JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed.slice(7)))); }
+  catch { throw new Error('Код приглашения повреждён.'); }
+  const invite = await verifyInviteRecord(value, identity, false);
+  if (invite.hostPub === identity.pub) throw new Error('Cannot join your own invitation.');
+  return invite;
+}
+
+/** Refresh only the owner's verified, same-room invitation. Do not change
+ * room ID, room secret, limits or host key. */
+export async function renewHostInvite(identity: P2PIdentity, invite: Invite, hostName: string): Promise<Invite> {
+  await verifyInviteRecord(invite, identity, true);
+  if (invite.hostPub !== identity.pub) throw new Error('Only the community owner may renew an invitation.');
+  const now = Date.now();
+  const { sig: _sig, ...old } = invite;
+  const body = { ...old, hostName: cleanName(hostName, invite.hostName), createdAt: now, expiresAt: now + P2P_LIMITS.inviteTtlMinutes * 60_000 };
+  return { ...body, sig: await identity.sign(invitePayload(body)) };
+}
+
+function validRoles(value: unknown): value is RoleDef[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= P2P_LIMITS.maxRoles
+    && value.every(role => role && boundedString(role.id, 32) && boundedString(role.name, 32)
+      && Array.isArray(role.permissions) && role.permissions.length <= P2P_PERMISSIONS.length
+      && role.permissions.every((p: unknown) => (P2P_PERMISSIONS as readonly unknown[]).includes(p)))
+    && new Set(value.map(role => role.id)).size === value.length
+    && value.some(role => role.id === 'owner') && value.some(role => role.id === 'member');
+}
+function validHistory(value: unknown): value is ChatEntry[] {
+  return Array.isArray(value) && value.length <= P2P_LIMITS.maxHistory
+    && value.every(item => item && boundedString(item.id, 128) && keyString(item.from)
+      && boundedString(item.name, P2P_LIMITS.maxName) && safeEpoch(item.ts) && boundedString(item.text, P2P_LIMITS.maxText))
+    && new Set(value.map(item => item.id)).size === value.length;
+}
+
+/** Restores only an authenticated local store record. Guest expiry is relaxed
+ * only when a host-signed roster proves that this device was admitted. A raw
+ * expired invite still fails decodeInvite and cannot create this record. */
+export async function validateSavedCommunity(value: unknown, identity: P2PIdentity, accountId: string): Promise<SavedCommunity> {
+  const record = value as SavedCommunity;
+  if (!record || record.v !== 1 || !boundedString(accountId, 128) || record.accountId !== accountId
+    || record.devicePub !== identity.pub || (record.role !== 'host' && record.role !== 'guest')
+    || !safeEpoch(record.updatedAt) || !validHistory(record.history)) throw new Error('Invalid saved community or account.');
+  const invite = await verifyInviteRecord(record.invite, identity, true);
+  if (record.roomId !== invite.roomId || record.title !== invite.title) throw new Error('Saved community identity mismatch.');
+  if (record.role === 'host') {
+    if (invite.hostPub !== identity.pub || record.hostAccountId !== accountId || record.guestRosterProof !== undefined) throw new Error('Saved community owner mismatch.');
+    const state = record.hostState;
+    if (!state || !validRoles(state.roleDefs) || !safeEpoch(state.rosterEpoch)
+      || !Array.isArray(state.memberRoles) || state.memberRoles.length > P2P_LIMITS.maxSavedMembers
+      || !Array.isArray(state.memberAccounts) || state.memberAccounts.length > P2P_LIMITS.maxSavedMembers
+      || !Array.isArray(state.banned) || state.banned.length > P2P_LIMITS.maxSavedMembers
+      || !Array.isArray(state.muted) || state.muted.length > P2P_LIMITS.maxSavedMembers
+      || !state.banned.every(keyString) || !state.muted.every(keyString)
+      || state.banned.includes(identity.pub) || state.muted.includes(identity.pub)) throw new Error('Invalid saved community state.');
+    const roles = new Set(state.roleDefs.map(role => role.id));
+    if (!state.memberRoles.every(entry => Array.isArray(entry) && entry.length === 2 && keyString(entry[0])
+      && Array.isArray(entry[1]) && entry[1].length > 0 && entry[1].length <= roles.size && entry[1].every(role => roles.has(role))
+      && (entry[0] === identity.pub ? entry[1].length === 1 && entry[1][0] === 'owner' : !entry[1].includes('owner')))
+      || new Set(state.memberRoles.map(entry => entry[0])).size !== state.memberRoles.length
+      || !state.memberRoles.some(([pub]) => pub === identity.pub)
+      || new Set([...state.memberRoles.map(([pub]) => pub), ...state.banned]).size > P2P_LIMITS.maxSavedMembers
+      || state.muted.some(pub => !state.memberRoles.some(([member]) => member === pub))
+      || !state.memberAccounts.every(entry => Array.isArray(entry) && entry.length === 2 && keyString(entry[0]) && boundedString(entry[1], 128)
+        && state.memberRoles.some(([member]) => member === entry[0]) && !state.banned.includes(entry[0]))
+      || new Set(state.memberAccounts.map(([pub]) => pub)).size !== state.memberAccounts.length
+      || !state.memberAccounts.some(([pub,id]) => pub === identity.pub && id === accountId)) throw new Error('Invalid saved member roles.');
+  } else {
+    if (invite.hostPub === identity.pub || record.hostState !== undefined || !boundedString(record.guestRosterProof, 131072)) throw new Error('Invalid saved guest community.');
+    const roster = await verifyRoster(identity, invite, record.guestRosterProof!);
+    const host = roster?.members.find(member => member.pub === invite.hostPub);
+    const guest = roster?.members.find(member => member.pub === identity.pub);
+    if (!roster || !host || !guest || guest.accountId !== accountId || (record.hostAccountId !== undefined && host.accountId !== record.hostAccountId))
+      throw new Error('Saved community membership is not verified.');
+  }
+  return record;
+}
 export async function roomKeyFromInvite(invite: Invite): Promise<CryptoKey> {
   const digest = await crypto.subtle.digest('SHA-256', utf8('opencord-p2p-room-v1|' + invite.secret) as BufferSource);
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
@@ -161,9 +272,14 @@ async function verifyCode<T extends { sig: string }>(identity: P2PIdentity, code
   return identity.verify(pub, JSON.stringify(body), sig);
 }
 
-export async function createOfferCode(identity: P2PIdentity, invite: Invite, name: string, sdp: string, account?: { username?: string; id?: string }): Promise<string> {
-  const body = { v: 1 as const, kind: 'offer' as const, roomId: invite.roomId, from: identity.pub, name: cleanName(name, 'Гость'), nonce: randomId(), sdp, username: account?.username, accountId: account?.id };
-  const signed = await signCode(identity, body);
+async function offerProof(invite: Invite, body: object): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', b64ToBytes(invite.secret) as BufferSource, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return bytesToB64(new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(JSON.stringify(body)) as BufferSource)));
+}
+
+export async function createOfferCode(identity: P2PIdentity, invite: Invite, name: string, sdp: string, account?: { username?: string; id?: string }, reconnect = false): Promise<string> {
+  const body = { v: 1 as const, kind: 'offer' as const, roomId: invite.roomId, from: identity.pub, name: cleanName(name, 'Гость'), nonce: randomId(), sdp, username: account?.username, accountId: account?.id, createdAt: Date.now(), reconnect, inviteAuth: { hostName: invite.hostName, createdAt: invite.createdAt, expiresAt: invite.expiresAt, sig: invite.sig } };
+  const signed = await signCode(identity, { ...body, proof: await offerProof(invite, body) });
   return 'ocp2p1:' + bytesToB64Url(utf8(JSON.stringify(signed)));
 }
 
@@ -175,7 +291,7 @@ export async function createAnswerCode(identity: P2PIdentity, invite: Invite, na
 
 function decodeCode(code: string): unknown {
   const trimmed = code.trim();
-  if (!trimmed.startsWith('ocp2p1:')) throw new Error('Это не код подключения (ожидается префикс ocp2p1:).');
+  if (!trimmed.startsWith('ocp2p1:') || trimmed.length > 200000) throw new Error('Это не код подключения (ожидается префикс ocp2p1:).');
   try {
     return JSON.parse(new TextDecoder().decode(b64UrlToBytes(trimmed.slice(7))));
   } catch {
@@ -185,17 +301,29 @@ function decodeCode(code: string): unknown {
 
 export async function verifyOfferCode(identity: P2PIdentity, invite: Invite, code: string): Promise<OfferCode> {
   const parsed = decodeCode(code) as OfferCode;
-  if (!parsed || parsed.v !== 1 || parsed.kind !== 'offer' || typeof parsed.sdp !== 'string' || typeof parsed.from !== 'string') throw new Error('Код не является offer-кодом участника.');
+  if (!parsed || parsed.v !== 1 || parsed.kind !== 'offer' || !boundedString(parsed.sdp, 131072) || !keyString(parsed.from) || !boundedString(parsed.name, P2P_LIMITS.maxName) || !boundedString(parsed.nonce, 128)) throw new Error('Код не является offer-кодом участника.');
   if (parsed.roomId !== invite.roomId) throw new Error('Код относится к другой комнате.');
   if (parsed.from === identity.pub) throw new Error('Нельзя подключить собственный код.');
   if (Date.now() > invite.expiresAt) throw new Error('Срок действия приглашения истёк.');
   if (!(await verifyCode(identity, parsed, parsed.from))) throw new Error('Подпись offer-кода недействительна.');
+  if (parsed.createdAt !== undefined || parsed.proof !== undefined || parsed.reconnect !== undefined) {
+    if (!safeEpoch(parsed.createdAt) || parsed.createdAt > Date.now() + 5 * 60_000 || Date.now() - parsed.createdAt > P2P_LIMITS.inviteTtlMinutes * 60_000
+      || typeof parsed.reconnect !== 'boolean' || typeof parsed.proof !== 'string') throw new Error('Invalid or expired community connection code.');
+    const { sig: _sig, proof, ...proofBody } = parsed;
+    if (proof !== await offerProof(invite, proofBody)) throw new Error('Invalid community connection secret proof.');
+    // Bind new offers to the original owner's signed invitation validity,
+    // not the owner's newly renewed TTL. Only a known admitted device may
+    // reconnect using an older signed invitation; session enforces that.
+    if (!parsed.inviteAuth) throw new Error('Missing community invitation authorization.');
+    const auth = parsed.inviteAuth;
+    await verifyInviteRecord({ ...invite, hostName: auth.hostName, createdAt: auth.createdAt, expiresAt: auth.expiresAt, sig: auth.sig }, identity, parsed.reconnect);
+  }
   return parsed;
 }
 
 export async function verifyAnswerCode(identity: P2PIdentity, invite: Invite, code: string): Promise<AnswerCode> {
   const parsed = decodeCode(code) as AnswerCode;
-  if (!parsed || parsed.v !== 1 || parsed.kind !== 'answer' || typeof parsed.sdp !== 'string' || typeof parsed.from !== 'string') throw new Error('Код не является answer-кодом.');
+  if (!parsed || parsed.v !== 1 || parsed.kind !== 'answer' || !boundedString(parsed.sdp, 131072) || !keyString(parsed.from) || !boundedString(parsed.name, P2P_LIMITS.maxName) || !boundedString(parsed.nonce, 128)) throw new Error('Код не является answer-кодом.');
   if (parsed.roomId !== invite.roomId) throw new Error('Код относится к другой комнате.');
   if (parsed.from !== invite.hostPub) throw new Error('Ответ подписан не хозяином комнаты.');
   if (parsed.to !== identity.pub) throw new Error('Этот ответ предназначен другому участнику.');
@@ -231,12 +359,14 @@ export async function signRoster(identity: P2PIdentity, roomId: string, epoch: n
 
 export async function verifyRoster(identity: P2PIdentity, invite: Invite, raw: string): Promise<Roster | null> {
   try {
+    if (typeof raw !== "string" || raw.length > 131072) return null;
     const roster = JSON.parse(raw) as Roster;
-    if (!roster || roster.t !== 'roster' || roster.roomId !== invite.roomId || !Array.isArray(roster.members)) return null;
+    if (!roster || roster.t !== 'roster' || roster.roomId !== invite.roomId || !safeEpoch(roster.epoch) || !Array.isArray(roster.members)) return null;
     if (roster.members.length > invite.max) return null;
     for (const member of roster.members) {
-      if (!member || typeof member.pub !== 'string' || typeof member.name !== 'string' || !Array.isArray(member.roles)) return null;
+      if (!member || !keyString(member.pub) || !boundedString(member.name, P2P_LIMITS.maxName) || !Array.isArray(member.roles) || member.roles.length > P2P_LIMITS.maxRoles || !member.roles.every(role => boundedString(role, 32))) return null;
     }
+    if (new Set(roster.members.map(member => member.pub)).size !== roster.members.length || !roster.members.some(member => member.pub === invite.hostPub && member.roles.includes("owner"))) return null;
     const { sig, ...body } = roster;
     if (!(await identity.verify(invite.hostPub, JSON.stringify(body), sig))) return null;
     return { ...roster, roleDefs: cleanRoleDefs(roster.roleDefs) };
