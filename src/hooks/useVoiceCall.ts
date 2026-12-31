@@ -93,6 +93,26 @@ function screenShareTier(level: number, sourceWidth: number, sourceHeight: numbe
   return { ...tier, scaleResolutionDownBy, width, height, label: `${resolution} · ${tier.fps} FPS` };
 }
 
+// WebRTC transactionId is valid only for the most recent getParameters().
+// Preserve the current negotiated/read-only encoding shape when restoring.
+async function restoreVideoSenderParameters(sender: RTCRtpSender, saved: RTCRtpSendParameters) {
+  const fresh = sender.getParameters();
+  for (let i = 0; i < fresh.encodings.length; i++) {
+    const current = fresh.encodings[i];
+    const previous = saved.encodings[i];
+    if (!previous) continue;
+    for (const key of ['maxBitrate', 'maxFramerate', 'scaleResolutionDownBy'] as const) {
+      if (previous[key] === undefined) delete current[key];
+      else current[key] = previous[key];
+    }
+  }
+  type Extended = RTCRtpSendParameters & { degradationPreference?: 'maintain-framerate' | 'maintain-resolution' | 'balanced' };
+  const preference = (saved as Extended).degradationPreference;
+  if (preference === undefined) delete (fresh as Extended).degradationPreference;
+  else (fresh as Extended).degradationPreference = preference;
+  await sender.setParameters(fresh);
+}
+
 // On the answering side, transceivers created before the remote offer are not
 // always the ones Chrome associates with the negotiated m-lines. Rebind the
 // reserved video/system-audio senders after applying remote SDP, otherwise a
@@ -733,7 +753,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       if (peerConnectionRef.current !== activeConnection) return;
       const previous = screenSenderParametersRef.current;
       if (previous) {
-        try { await videoSender.setParameters(previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
+        try { await restoreVideoSenderParameters(videoSender, previous); } catch (error) { console.warn('OpenCord could not restore video sender parameters.', error); }
       }
     }
     if (screenAudioSenderRef.current) await screenAudioSenderRef.current.replaceTrack(null).catch(() => undefined);
@@ -1011,7 +1031,7 @@ export function useVoiceCall({ peerId, conversationId }: Options) {
       }
       const previous = screenSenderParametersRef.current;
       if (previous) {
-        try { await videoSender.setParameters(previous); } catch (restoreError) { console.warn('OpenCord could not roll back screen-share sender parameters.', restoreError); }
+        try { await restoreVideoSenderParameters(videoSender, previous); } catch (restoreError) { console.warn('OpenCord could not roll back screen-share sender parameters.', restoreError); }
       }
       if (screenAudioSenderRef.current) await screenAudioSenderRef.current.replaceTrack(null).catch(() => undefined);
       screenAudioGainRef.current = null;
