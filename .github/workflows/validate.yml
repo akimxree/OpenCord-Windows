@@ -4,6 +4,7 @@ on:
     branches: [test, stable, 'stem/opencord-0.5.0-*']
   pull_request:
     branches: [test, stable]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -64,3 +65,40 @@ jobs:
         working-directory: src-tauri
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
+
+  release-candidate:
+    # Build only after every validation job passed. Never publish releases or tags.
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/stem/opencord-0.5.0-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'))
+    needs: [frontend, rust-server, rust-client]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify source versions
+        shell: pwsh
+        run: ./scripts/collect_windows_candidate.ps1 -SourceOnly
+      - run: npm ci
+      - name: Build unsigned Windows installers
+        run: npm run tauri build
+      - name: Verify and collect installer bytes
+        shell: pwsh
+        run: |
+          git diff --exit-code -- package.json package-lock.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
+          if ($LASTEXITCODE -ne 0) { throw 'Build modified source version or lockfile metadata' }
+          ./scripts/collect_windows_candidate.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'opencord-windows-candidate')
+      - name: Upload unsigned candidate (no update manifest)
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenCord-Windows-0.5.0-x64-unsigned-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.5.0_x64-setup.exe
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.5.0_x64_en-US.msi
+            ${{ runner.temp }}/opencord-windows-candidate/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
