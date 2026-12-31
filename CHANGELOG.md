@@ -6,6 +6,7 @@
 - Refresh sign-in, messaging, friends, communities, profile, attachments, call workspace, and audio/video settings.
 - Preserve the existing messaging, call and community behavior; verify keyboard, responsive layouts, reduced motion and media lifecycle.
 - Update repository cover images, actual interface screenshots, GitHub Pages and bilingual README documentation.
+- Invisible automatically hides account last-seen time and clears stale client presence metadata without altering the existing privacy preference or Do not disturb.
 
 ## [0.5.4] - 2026-12-31
 

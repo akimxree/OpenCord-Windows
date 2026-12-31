@@ -72,6 +72,8 @@ Read [installation and verification](docs/INSTALL.md).
 
 ### Privacy and limits
 
+- Invisible mode presents the account as offline and automatically hides last-seen timestamps, independent of the profile setting. Leaving Invisible restores the original preference; Do not disturb remains visible. This does not erase previously disclosed information or hide communication/device metadata.
+
 - Direct-message content uses X3DH key agreement (X25519), HKDF-SHA256, ChaCha20-Poly1305 and Double Ratchet. Decrypted history is cached in an encrypted local vault. The server stores ciphertext, not decrypted direct-message text or attachment contents.
 - Accounts, public profile fields, relationship/routing metadata, timestamps, sizes, attachment names, reactions, delivery metadata and call signalling metadata remain server-visible. WebRTC media is protected by transport security; endpoint/device trust still matters.
 - Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; transient files are not retained as history. Only one room actively connects at a time.
@@ -197,6 +199,8 @@ OpenCord — мессенджер с открытым исходным кодо�
 Установщики не имеют подписи Authenticode; Windows SmartScreen может показать предупреждение. Сверяйте SHA-256 с официальным релизом. Подпись Ed25519 манифеста обновления не заменяет Authenticode.
 
 ### Приватность и ограничения
+
+Режим «Невидимка» показывает аккаунт как офлайн и автоматически скрывает время последней активности независимо от настройки профиля. При выходе прежняя настройка сохраняется, «Не беспокоить» остаётся видимым. Это не удаляет уже раскрытую информацию и не скрывает метаданные общения или устройств.
 
 Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; временные файлы в историю не входят.
 

@@ -89,6 +89,8 @@ The backend and an operator with database access can observe:
 
 The server cannot read direct-message plaintext or decrypted attachment bytes when the client and protocol behave as designed.
 
+Invisible presence hides the account last-seen timestamp from ordinary public profile and presence responses/events, even if the user otherwise allows last-seen visibility. The previous visibility preference is retained and applies when leaving Invisible. Hidden connections do not advance the public account last-seen value. This does not erase previously disclosed data or prevent activity inference through sent messages, call signalling, device distribution metadata or a trusted server operator. Do not disturb is a separate visible presence mode.
+
 ## Calls and remote control
 
 - WebRTC handles media encryption with DTLS-SRTP. Signalling metadata passes through the OpenCord backend.
