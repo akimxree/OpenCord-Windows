@@ -122,60 +122,23 @@
   color: #7d8490;
   line-height: 0;
 }
-.oc-status > span {
-  position: relative;
-  display: block;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: currentColor;
-  box-shadow: 0 0 0 2px var(--oc-status-ring);
+.oc-status > .oc-status-glyph {
+  display:block;
+  width:12px;
+  height:12px;
+  flex:none;
+  color:inherit;
+  filter:none;
 }
-.oc-status--online { color: #3ddc84; }
-.oc-status--online > span::after {
-  position: absolute;
-  top: 2px;
-  left: 3px;
-  width: 4px;
-  height: 2px;
-  border-bottom: 1.5px solid #082116;
-  border-left: 1.5px solid #082116;
-  content: "";
-  transform: rotate(-45deg);
-}
-.oc-status--do-not-disturb { color: #f65a66; }
-.oc-status--do-not-disturb > span::after {
-  position: absolute;
-  top: 4px;
-  left: 2px;
-  width: 6px;
-  height: 2px;
-  border-radius: 2px;
-  background: #2a080d;
-  content: "";
-}
-.oc-status--playing { color: #20b8ee; }
-.oc-status--playing > span::after {
-  position: absolute;
-  top: 2px;
-  left: 4px;
-  width: 0;
-  height: 0;
-  border-top: 3px solid transparent;
-  border-bottom: 3px solid transparent;
-  border-left: 5px solid #05212c;
-  content: "";
-}
-.oc-status--offline { color: #747b87; }
-.oc-status--offline > span { border: 2px solid currentColor; background: transparent; }
-.oc-status--offline > span::after {
-  position: absolute;
-  inset: 2px;
-  border-radius: 50%;
-  background: currentColor;
-  content: "";
-}
-
+.oc-status--online { color:#3ddc84; }
+.oc-status--do-not-disturb { color:#f65a66; }
+.oc-status--playing { color:#20b8ee; }
+.oc-status--offline,.oc-status--invisible { color:#959ba8; }
+/* On a photo, preserve contrast for the outlined symbol. Inline status labels
+   remain transparent; self-presence controls use a larger line icon. */
+.oc-avatar__status.oc-status { background:var(--oc-status-ring) !important; }
+.rail-status > .oc-status { width:18px; height:18px; }
+.rail-status > .oc-status > .oc-status-glyph { width:16px; height:16px; }
 .oc-panel {
   min-width: 0;
   border: 1px solid var(--color-border);
