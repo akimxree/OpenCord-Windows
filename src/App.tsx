@@ -298,7 +298,7 @@ export default function App() {
     detailsWasModalRef.current = detailsModal;
     setInfoOpen(!detailsModal);
   }, [detailsModal]);
-  const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId });
+  const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId, accountId:authUser?.id });
   const [notice, setNotice] = useState('');
   useEffect(()=>{ const busy=voiceCall.busyInvite; if(busy) addActivity({id:'call-'+busy.callId,kind:'call',conversationId:busy.conversationId,senderName:t('notifications.calls'),preview:t('call.busyIncoming'),createdAt:new Date().toISOString(),read:false}); },[voiceCall.busyInvite]);
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
@@ -1314,6 +1314,7 @@ export default function App() {
     } finally { setAuthBusy(false); }
   };
   const signOut = async () => {
+    void voiceCall.end();
     setAuthBusy(true);
     setAuthError('');
     try {

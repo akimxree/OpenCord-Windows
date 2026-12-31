@@ -42,8 +42,9 @@ function mockTauri({ self, peer }) {
       window.__mockCalls.push({ cmd, args });
       switch (cmd) {
         case 'auth_restore': return self;
-        case 'messages_direct': return args.userId===third.id?{conversationId:'c-extra',peer:third,messages:[]}:{ conversationId: 'c-call', peer, messages: [] };
-        case 'messages_history': return [];
+        case 'auth_login': return window.__loginAs||self;
+        case 'messages_direct': if(window.__expireSession)throw 'Сессия истекла'; return args.userId===third.id?{conversationId:'c-extra',peer:third,messages:[]}:{ conversationId: 'c-call', peer, messages: [] };
+        case 'messages_history': if(window.__expireSession)throw 'Сессия истекла'; return [];
         case 'conversations_list': return [{ conversationId: 'c-call', peer, lastMessage: null, updatedAt: new Date().toISOString() },{conversationId:'c-extra',peer:third,lastMessage:null,updatedAt:new Date().toISOString()}];
         case 'friends_overview': return { friends: [peer], incoming: [], outgoing: [], blocked: [] };
         case 'presence_list': return [{ userId: peer.id, status: 'online' }];
@@ -57,6 +58,7 @@ function mockTauri({ self, peer }) {
         case 'remote_input_begin': { const safe=!!args.fullMonitorVerified && window.__singleMonitor!==false; return {...args.permissions,mouse:safe&&args.permissions.mouse,keyboard:safe&&args.permissions.keyboard}; }
         case 'remote_input_execute': return args.fullMonitorVerified === true;
         case 'call_signal':
+          if(args.signalType==='end'&&window.__holdEnd){await new Promise(resolve=>window.__releaseEnd=resolve);window.__holdEnd=false;}
           if (args.signalType === 'remote_input' && window.__remoteRateLimit > 0) {
             window.__remoteRateLimit -= 1;
             window.__remoteRateLimitHits = (window.__remoteRateLimitHits || 0) + 1;
@@ -87,13 +89,19 @@ function stubDisplayMedia() {
   // Synthetic camera frames make browser-only media tests deterministic on
   // headless Windows runners. The mic remains Chromium's fake media device.
   const realGetUserMedia=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
-  navigator.mediaDevices.getUserMedia=async constraints=>{
+  const mediaImpl=async constraints=>{
     if(!constraints.video)return realGetUserMedia(constraints);
     const audio=constraints.audio?await realGetUserMedia({audio:constraints.audio,video:false}):new MediaStream();
     const canvas=document.createElement('canvas');canvas.width=640;canvas.height=480;const ctx=canvas.getContext('2d');let n=0;
     const paint=()=>{ctx.fillStyle=n++%2?'#314155':'#4a6b80';ctx.fillRect(0,0,640,480);};paint();const timer=setInterval(paint,40);
     const track=canvas.captureStream(24).getVideoTracks()[0];const stop=track.stop.bind(track);track.stop=()=>{clearInterval(timer);stop();};
     return new MediaStream([...audio.getAudioTracks(),track]);
+  };
+  window.__allCapturedTracks=[];
+  navigator.mediaDevices.getUserMedia=async constraints=>{
+    const stream=await mediaImpl(constraints);window.__allCapturedTracks.push(...stream.getTracks());
+    if(window.__holdNextMedia){window.__holdNextMedia=false;window.__heldTracks=stream.getTracks();await new Promise(resolve=>window.__releaseMedia=resolve);}
+    return stream;
   };
   window.__displayCalls = [];
   window.__displayActivations = [];
@@ -168,6 +176,8 @@ function stubDisplayMedia() {
     const stream = canvas.captureStream(20);
     window.__displayStream = stream;
     const track=stream.getVideoTracks()[0]; const settings=track.getSettings.bind(track); track.getSettings=()=>({...settings(),displaySurface:window.__captureSurface||'monitor'});
+    window.__allCapturedTracks.push(...stream.getTracks());
+    if(window.__holdNextDisplay){window.__holdNextDisplay=false;window.__heldDisplay=stream;await new Promise(resolve=>window.__releaseDisplay=resolve);}
     return stream;
   };
 }
@@ -520,6 +530,58 @@ try {
   }, null, { timeout: 10000 });
   check('camera test shows live preview frames', true);
   await a.locator('.av-settings__test').filter({ hasText: 'Остановить тест' }).click();
+  await a.locator('.oc-dialog--av .oc-dialog__close').click();
+  const startButton=page=>page.getByRole('button',{name:'Начать звонок',exact:true});
+  const hangup=page=>page.locator('.call-control--hangup');
+  const idle=page=>page.locator('.video-call-panel').waitFor({state:'detached',timeout:10000});
+  // Hangup while browser microphone permission and the end HTTP response
+  // are both outstanding must immediately remove the call and stop any late track.
+  const inviteCount=relayed.filter(p=>p.signalType==='invite').length;
+  await a.evaluate(()=>{window.__holdNextMedia=true;window.__holdEnd=true;window.__releaseMedia=null;window.__releaseEnd=null;});
+  await startButton(a).click();await a.waitForFunction(()=>!!window.__releaseMedia);
+  await hangup(a).click();await idle(a);await a.waitForFunction(()=>!!window.__releaseEnd);
+  check('hang up removes pending call before delayed end acknowledgement',await a.locator('.video-call-panel').count()===0);
+  await a.evaluate(()=>{window.__releaseMedia();window.__releaseEnd();});
+  await a.waitForFunction(()=>window.__heldTracks.every(t=>t.readyState==='ended'));
+  check('late outgoing microphone is stopped and does not send an invite',relayed.filter(p=>p.signalType==='invite').length===inviteCount&&await a.locator('.video-call-panel').count()===0);
+
+  await startButton(b).click();await a.locator('.call-control--incoming-accept').waitFor();
+  await a.evaluate(()=>{window.__holdNextMedia=true;window.__releaseMedia=null;});
+  const acceptCount=relayed.filter(p=>p.signalType==='accept').length;
+  await a.locator('.call-control--incoming-accept').click();await a.waitForFunction(()=>!!window.__releaseMedia);
+  await hangup(b).click();await idle(a);await idle(b);
+  await a.evaluate(()=>window.__releaseMedia());await a.waitForFunction(()=>window.__heldTracks.every(t=>t.readyState==='ended'));
+  check('peer hangs up during acceptance; late microphone is stopped without stale accept',relayed.filter(p=>p.signalType==='accept').length===acceptCount&&await a.locator('.video-call-panel').count()===0);
+
+  const normalCall=async()=>{await startButton(a).click();await b.locator('.call-control--incoming-accept').waitFor();await b.locator('.call-control--incoming-accept').click();await waitConnected(a,'a retry');await waitConnected(b,'b retry');};
+  await normalCall();
+  await a.evaluate(()=>{window.__holdNextDisplay=true;window.__releaseDisplay=null;});
+  await a.locator('.call-control[title="Демонстрация экрана"]').click();await a.waitForFunction(()=>!!window.__releaseDisplay);
+  const shareCount=relayed.filter(p=>p.signalType==='screen_state'&&p.payload.sharing).length;
+  await hangup(a).click();await idle(a);await idle(b);await a.evaluate(()=>window.__releaseDisplay());await a.waitForFunction(()=>window.__heldDisplay.getTracks().every(t=>t.readyState==='ended'));
+  check('late screen picker result is stopped and never publishes sharing state',relayed.filter(p=>p.signalType==='screen_state'&&p.payload.sharing).length===shareCount);
+
+  await normalCall();
+  await a.locator('.call-control[title="Включить камеру"]').click();await a.locator('.call-control[title="Выключить камеру"]').waitFor();
+  await a.locator('.call-control[title="Демонстрация экрана"]').click();await a.locator('.call-control[title="Остановить демонстрацию"]').waitFor();
+  await a.evaluate(()=>{window.__activeTracksAtExpiry=window.__allCapturedTracks.filter(t=>t.readyState==='live');window.__expireSession=true;});
+  check('active share, camera, microphone all present before expiry',await a.evaluate(()=>window.__activeTracksAtExpiry.filter(t=>t.kind==='video').length>=2&&window.__activeTracksAtExpiry.some(t=>t.kind==='audio')));
+  await a.locator('.conversation-card').filter({hasText:'Extra'}).click();
+  await a.locator('.auth-card input[autocomplete="username"]').waitFor({timeout:15000});
+  await a.waitForFunction(()=>window.__activeTracksAtExpiry.every(t=>t.readyState==='ended')&&window.__peerConnections.every(pc=>pc.connectionState==='closed'));
+  check('session expiry stops live microphone, camera, screen and closes peer connection',await a.locator('.video-call-panel').count()===0&&await a.evaluate(()=>window.__mockCalls.some(c=>c.cmd==='remote_input_call_ended')));
+  if(await hangup(b).isVisible())await hangup(b).click();await idle(b);
+  async function loginAs(user){await a.evaluate(value=>{window.__expireSession=false;window.__loginAs=value;},user);await a.locator('.auth-card input[autocomplete="username"]').fill(user.username);await a.locator('.auth-card input[autocomplete="current-password"]').fill('fixture-password');await a.locator('.auth-card button[type="submit"]').click();await a.locator('.conversation-card').first().waitFor();}
+  await loginAs(anna);
+  await a.evaluate(()=>{window.__holdNextMedia=true;window.__releaseMedia=null;});
+  const invitesBeforeSwitch=relayed.filter(p=>p.signalType==='invite').length;
+  await startButton(a).click();await a.waitForFunction(()=>!!window.__releaseMedia);
+  await a.evaluate(()=>window.__expireSession=true);await a.locator('.conversation-card').filter({hasText:'Extra'}).click();
+  await a.locator('.auth-card input[autocomplete="username"]').waitFor();
+  await loginAs({id:'u-new',username:'new-fixture',displayName:'New fixture',status:'online'});
+  await a.evaluate(()=>window.__releaseMedia());await a.waitForFunction(()=>window.__heldTracks.every(t=>t.readyState==='ended'));
+  check('old pending microphone resolves after another account logs in but is stopped and never signals',relayed.filter(p=>p.signalType==='invite').length===invitesBeforeSwitch&&await a.locator('.video-call-panel').count()===0);
+
   check('no browser errors during the call flow', errors.length === 0, JSON.stringify(errors));
   console.log('Call/share checks passed: ' + passed);
 } finally {
