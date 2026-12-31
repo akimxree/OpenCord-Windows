@@ -7,7 +7,7 @@ import type { P2PIdentity } from './crypto';
 export type MediaPeer = { pub: string; state: RTCPeerConnectionState; streams: MediaStream[] };
 export type MediaMember={pub:string;inVoice:boolean;sharing:boolean;muted?:boolean;canSpeak:boolean;canScreen:boolean};
 const P2P_SCREEN_MAX_BITRATE = 2_500_000;
-export type MediaSnapshot = { inVoice:boolean; sharing:boolean; micMuted:boolean; voicePending:boolean; screenPending:boolean; peers:MediaPeer[] };
+export type MediaSnapshot = { inVoice:boolean; sharing:boolean; micMuted:boolean; voicePending:boolean; screenPending:boolean; micSwitchPending:boolean; peers:MediaPeer[] };
 
 type Peer = {
   pub: string;
@@ -28,6 +28,8 @@ export type MediaDeps = {
   onChange: (snapshot: MediaSnapshot) => void;
   onError: (text: string) => void;
   onScreenEnded?:()=>void;
+  onMicEnded?:()=>void;
+  isSessionConnected?:()=>boolean;
 };
 
 export class P2PMedia {
@@ -36,10 +38,14 @@ export class P2PMedia {
   private readonly onChange: (snapshot: MediaSnapshot) => void;
   private readonly onError: (text: string) => void;
   private readonly onScreenEnded?:()=>void;
+  private readonly onMicEnded?:()=>void;
+  private readonly isSessionConnected:()=>boolean;
   private readonly peers = new Map<string, Peer>();
   private readonly earlyCandidates=new Map<string,RTCIceCandidateInit[]>();
   private readonly members = new Map<string,MediaMember>();
   private micStream: MediaStream | null = null;
+  private pendingMicStream:MediaStream|null=null;
+  private micSwitchPending=false;
   private screenStream: MediaStream | null = null;
   private micMuted = false;
   private closed = false;
@@ -49,7 +55,7 @@ export class P2PMedia {
     this.identity = deps.identity;
     this.send = deps.send;
     this.onChange = deps.onChange;
-    this.onError = deps.onError;this.onScreenEnded=deps.onScreenEnded;
+    this.onError = deps.onError;this.onScreenEnded=deps.onScreenEnded;this.onMicEnded=deps.onMicEnded;this.isSessionConnected=deps.isSessionConnected??(()=>true);
   }
 
   snapshot(): MediaSnapshot {
@@ -65,7 +71,7 @@ export class P2PMedia {
       });
       peers.push({ pub: peer.pub, state: peer.pc.connectionState, streams });
     }
-    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted,voicePending:this.voicePending,screenPending:this.screenPending, peers };
+    return { inVoice: !!this.micStream, sharing: !!this.screenStream, micMuted: this.micMuted,voicePending:this.voicePending,screenPending:this.screenPending,micSwitchPending:this.micSwitchPending, peers };
   }
 
   private emit(): void { if (!this.closed) this.onChange(this.snapshot()); }
@@ -74,6 +80,9 @@ export class P2PMedia {
   isSharing(): boolean { return !!this.screenStream; }
   isVoicePending():boolean{return this.voicePending;}
   isScreenPending():boolean{return this.screenPending;}
+  isMicSwitchPending():boolean{return this.micSwitchPending;}
+  hasLiveMicrophone():boolean{return !!this.micStream?.getAudioTracks().some(track=>track.readyState==='live');}
+  getActiveMicDeviceId():string{return this.micStream?.getAudioTracks()[0]?.getSettings().deviceId??'';}
   getScreenStream(): MediaStream | null { return this.screenStream; }
 
   private canCapture(kind:'voice'|'screen'):boolean {
@@ -119,7 +128,7 @@ export class P2PMedia {
         if(this.canInitiateMedia(pub,member)){
           const peer=this.ensurePeer(pub);
           if(this.micStream)for(const track of this.micStream.getAudioTracks()){
-            const sender=peer.pc.getSenders().find(item=>item.track===track);
+            const sender=peer.pc.getSenders().find(item=>item.track===track||!!item.track&&!!this.pendingMicStream?.getAudioTracks().includes(item.track));
             if(member.inVoice&&!sender)peer.pc.addTrack(track,this.micStream);
             else if(!member.inVoice&&sender)try{peer.pc.removeTrack(sender);}catch{/* closing */}
           }
@@ -235,23 +244,32 @@ export class P2PMedia {
     }
   }
 
-  async joinVoice(): Promise<void> {
+  private micConstraints(deviceId:string):MediaStreamConstraints{
+    return {audio:{...(deviceId?{deviceId:{exact:deviceId}}:{}),echoCancellation:{ideal:true},noiseSuppression:{ideal:true},autoGainControl:{ideal:true}},video:false};
+  }
+  private watchMic(track:MediaStreamTrack):void{
+    track.addEventListener('ended',()=>{if(!this.closed&&this.micStream?.getAudioTracks().includes(track))this.onMicEnded?.();},{once:true});
+  }
+  async joinVoice(deviceId=''): Promise<void> {
     if (this.closed) throw new Error('Комната закрыта.');
     if (this.micStream||this.voicePending) return;
-    if(!this.canCapture('voice'))throw new Error('Community role does not permit voice.');
+    if(!this.canCapture('voice')||!this.isSessionConnected())throw new Error('Community voice is unavailable.');
     const devices = navigator.mediaDevices;
     if (!devices || typeof devices.getUserMedia !== 'function') throw new Error('Микрофон недоступен на этом устройстве.');
     const attempt=++this.voiceAttempt;this.voicePending=true;this.emit();
     let stream: MediaStream;
     try {
-      stream = await devices.getUserMedia({ audio: { echoCancellation: { ideal: true }, noiseSuppression: { ideal: true }, autoGainControl: { ideal: true } }, video: false });
-    } catch {
+      stream = await devices.getUserMedia(this.micConstraints(deviceId));
+    } catch(error) {
       if(this.closed||attempt!==this.voiceAttempt)return;
-      this.voicePending=false;this.emit();throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
+      this.voicePending=false;this.emit();
+      if(deviceId&&error instanceof DOMException&&(error.name==='NotFoundError'||error.name==='OverconstrainedError'))throw error;
+      throw new Error('Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства.');
     }
     if(attempt===this.voiceAttempt){this.voicePending=false;this.emit();}
-    if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice')) { for (const track of stream.getTracks()) track.stop(); return; }
-    this.micStream = stream;
+    if (this.closed || attempt!==this.voiceAttempt || !this.canCapture('voice') || !this.isSessionConnected()) { for (const track of stream.getTracks()) track.stop(); return; }
+    const audio=stream.getAudioTracks()[0];if(!audio||audio.readyState!=='live'){stream.getTracks().forEach(track=>track.stop());throw new Error('Microphone returned no live audio track.');}
+    this.micStream = stream;this.watchMic(audio);
     this.micMuted = false;
     for (const [pub, member] of this.members) {
       if (pub === this.identity.pub || member.muted) continue;
@@ -265,6 +283,45 @@ export class P2PMedia {
     this.emit();
   }
 
+  // Replace only community microphone senders. Existing stream and old mic
+  // stay alive until every current sender has accepted the new live track.
+  async switchMicrophone(deviceId:string):Promise<boolean>{
+    const current=this.micStream;const old=current?.getAudioTracks()[0];
+    if(this.closed||!current||!old||this.micSwitchPending||!this.canCapture('voice')||!this.isSessionConnected())return false;
+    const attempt=this.voiceAttempt;const live=()=>!this.closed&&attempt===this.voiceAttempt&&this.micStream===current&&this.canCapture('voice')&&this.isSessionConnected();
+    this.micSwitchPending=true;this.emit();let fresh:MediaStream|null=null;let next:MediaStreamTrack|undefined;
+    const switched:{peer:Peer;sender:RTCRtpSender}[]=[];
+    try{
+      fresh=await navigator.mediaDevices.getUserMedia(this.micConstraints(deviceId));
+      if(!live())return false;
+      next=fresh.getAudioTracks()[0];if(!next||next.readyState!=='live')throw new Error('Microphone returned no live audio track.');
+      this.pendingMicStream=fresh;next.enabled=!this.micMuted;
+      // A peer may join while replaceTrack awaits. Continue until no current
+      // sender uses the previous track; a closed peer never blocks switching.
+      while(live()){
+        const pair:{peer:Peer;sender:RTCRtpSender}|undefined=[...this.peers.values()].flatMap((peer):{peer:Peer;sender:RTCRtpSender}[]=>peer.pc.getSenders().filter(sender=>sender.track===old).map(sender=>({peer,sender})))[0];
+        if(!pair)break;
+        try{await pair.sender.replaceTrack(next);}catch(error){if(this.peers.get(pair.peer.pub)!==pair.peer)continue;throw error;}
+        switched.push(pair);
+        if(!live())return false;
+        if(this.peers.get(pair.peer.pub)===pair.peer&&pair.sender.track===old)throw new Error('Microphone sender did not accept replacement.');
+      }
+      if(!live())return false;
+      next.enabled=!this.micMuted;current.removeTrack(old);current.addTrack(next);this.watchMic(next);
+      old.stop();fresh.getTracks().filter(track=>track!==next).forEach(track=>track.stop());
+      this.pendingMicStream=null;fresh=null;
+      this.syncMembers([...this.members.values()]);return true;
+    }catch(error){
+      // Roll back successful live replacements on a partial failure. The
+      // previous microphone and its mute state are retained if available.
+      if(live())throw error;return false;
+    }finally{
+      if(fresh&&this.micStream===current&&attempt===this.voiceAttempt&&!this.closed){for(const {peer,sender} of switched){if(this.micStream!==current||attempt!==this.voiceAttempt)break;if(this.peers.get(peer.pub)===peer&&sender.track===next)try{await sender.replaceTrack(old.readyState==='live'?old:null);}catch{/* peer closed */}}}
+      fresh?.getTracks().forEach(track=>track.stop());
+      if(attempt===this.voiceAttempt){this.pendingMicStream=null;this.micSwitchPending=false;this.emit();}
+    }
+  }
+
   private removeLocalTrack(stream: MediaStream): void {
     for (const peer of this.peers.values()) {
       for (const sender of peer.pc.getSenders()) {
@@ -274,7 +331,8 @@ export class P2PMedia {
   }
 
   leaveVoice(): void {
-    this.voiceAttempt++;this.voicePending=false;
+    this.voiceAttempt++;this.voicePending=false;this.micSwitchPending=false;
+    if(this.pendingMicStream){this.removeLocalTrack(this.pendingMicStream);this.pendingMicStream.getTracks().forEach(track=>track.stop());this.pendingMicStream=null;}
     const stream = this.micStream;
     if (!stream) {this.emit();return;}
     this.micStream = null;
@@ -287,6 +345,7 @@ export class P2PMedia {
   setMicMuted(muted: boolean): void {
     this.micMuted = muted;
     if (this.micStream) for (const track of this.micStream.getAudioTracks()) track.enabled = !muted;
+    if(this.pendingMicStream)for(const track of this.pendingMicStream.getAudioTracks())track.enabled=!muted;
     this.emit();
   }
 
@@ -369,7 +428,8 @@ export class P2PMedia {
   }
 
   dispose(): void {
-    this.closed = true;this.voiceAttempt++;this.screenAttempt++;this.voicePending=false;this.screenPending=false;
+    this.closed = true;this.voiceAttempt++;this.screenAttempt++;this.voicePending=false;this.screenPending=false;this.micSwitchPending=false;
+    this.pendingMicStream?.getTracks().forEach(track=>track.stop());this.pendingMicStream=null;
     const mic = this.micStream; const screen = this.screenStream;
     this.micStream = null; this.screenStream = null;
     if (mic) for (const track of mic.getTracks()) track.stop();

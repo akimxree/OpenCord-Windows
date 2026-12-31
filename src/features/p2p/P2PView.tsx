@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Radio } from 'lucide-react';
+import { Radio, Volume2 } from 'lucide-react';
+import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudioOutput';
 import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
@@ -53,16 +54,32 @@ function RemoteVideo({ stream }: { stream: MediaStream }) {
   return <video ref={ref} className="p2p-remote-video" data-testid="p2p-remote-video" autoPlay playsInline muted />;
 }
 
-function RemoteAudio({ stream, muted }: { stream: MediaStream; muted: boolean }) {
+function RemoteAudio({ stream, muted, outputId, onOutputError }: { stream: MediaStream; muted: boolean; outputId:string; onOutputError:(id:string)=>void }) {
   const ref = useRef<HTMLAudioElement | null>(null);
-  useEffect(() => {
-    const element = ref.current;
-    if (element) { element.srcObject = stream; void element.play().catch(() => undefined); }
-    return () => { if (ref.current) ref.current.srcObject = null; };
-  }, [stream]);
-  useEffect(() => { if (ref.current) ref.current.muted = muted; }, [muted]);
-  if (!stream.getAudioTracks().some((track) => track.readyState === 'live')) return null;
-  return <audio ref={ref} autoPlay data-testid="p2p-remote-audio" />;
+  const wantedMute=useRef(muted);wantedMute.current=muted;
+  const ready=useRef(false);const pending=useRef<Promise<void>>(Promise.resolve());
+  useEffect(()=>{const element=ref.current;return()=>{if(element){ready.current=false;element.muted=true;element.pause();element.srcObject=null;}};},[]);
+  useEffect(()=>{
+    const element=ref.current as SinkAudioElement|null;if(!element)return;
+    let current=true;ready.current=false;element.muted=true;
+    if(element.srcObject!==stream)element.srcObject=stream;
+    // Serialize sink requests on this element. A slow old request cannot
+    // overwrite a newer selection, and no audio plays on the wrong device.
+    pending.current=pending.current.catch(()=>{}).then(async()=>{
+      if(!current||ref.current!==element)return;
+      try{
+        if(typeof element.setSinkId==='function'){
+          if((element.sinkId??'')!==outputId)await element.setSinkId(outputId);
+        }else if(outputId)throw new Error('Output selection unavailable');
+      }catch{if(current&&ref.current===element)onOutputError(outputId);return;}
+      if(!current||ref.current!==element)return;
+      ready.current=true;element.muted=wantedMute.current;void element.play().catch(()=>undefined);
+    });
+    return()=>{current=false;ready.current=false;element.muted=true;};
+  },[stream,outputId,onOutputError]);
+  useEffect(()=>{if(ref.current)ref.current.muted=muted||!ready.current;},[muted]);
+  if(!stream.getAudioTracks().some(track=>track.readyState==='live'))return null;
+  return <audio ref={ref} data-testid="p2p-remote-audio" />;
 }
 
 type CommunityFriend = { id: string; username: string; displayName: string };
@@ -93,6 +110,10 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [media, setMedia] = useState<MediaSnapshot | null>(null);
+  const [micInput,setMicInput]=useState('');const micInputRef=useRef('');
+  const [micWarning,setMicWarning]=useState<''|'failed'|'fallback'|'ended'>('');
+  const micRecovery=useRef<P2PMedia|null>(null);const lastMissingMic=useRef('');
+  const rememberMic=(id:string)=>{micInputRef.current=id;setMicInput(id);};
   const [newRoleName, setNewRoleName] = useState('');
   const [newRolePerms, setNewRolePerms] = useState<P2PPermission[]>(['chat', 'speak']);
   const [tab, setTab] = useState<RoomTab>('members');
@@ -228,7 +249,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   function install(session:P2PSession,key:P2PIdentity,scope:number,epoch:number):boolean {
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId){session.close();return false;}
     sessionRef.current=session;setActiveRoomId(session.invite.roomId);setMode(session.role);setConnected(session.isConnected());
-    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);},onScreenEnded:()=>{if(epoch===sessionEpoch.current&&sessionRef.current===session&&mediaRef.current===manager)void session.setVoiceState(manager.isInVoice(),false).catch(()=>{});}});
+    const manager=new P2PMedia({identity:key,send:inner=>{void session.sendSignal(inner);},onChange:snapshot=>{if(epoch===sessionEpoch.current)setMedia(snapshot);},onError:text=>{if(epoch===sessionEpoch.current)setError(text);},onScreenEnded:()=>{if(epoch===sessionEpoch.current&&sessionRef.current===session&&mediaRef.current===manager)void session.setVoiceState(manager.isInVoice(),false).catch(()=>{});},onMicEnded:()=>{if(epoch===sessionEpoch.current&&sessionRef.current===session&&mediaRef.current===manager)void recoverMic(manager,session);},isSessionConnected:()=>epoch===sessionEpoch.current&&sessionRef.current===session&&session.isConnected()});
     mediaRef.current=manager;manager.syncMembers([{pub:key.pub,inVoice:false,sharing:false,muted:false,canSpeak:session.role==='host',canScreen:session.role==='host'}]);setMedia(manager.snapshot());return true;
   }
   async function operation(run:(scope:number)=>Promise<void>):Promise<void>{
@@ -491,13 +512,44 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
       processed.current.add(receipt.messageId);
     });
   },[controls,storageReady,identity,busy,activeRoomId,retryVersion]);
+  async function recoverMic(manager:P2PMedia,session:P2PSession):Promise<void>{
+    const same=()=>mediaRef.current===manager&&sessionRef.current===session;
+    if(!same()||!manager.isInVoice()||manager.isMicSwitchPending()||micRecovery.current===manager)return;
+    micRecovery.current=manager;
+    try{
+      if(session.isConnected()&&await manager.switchMicrophone('')){
+        if(same()){rememberMic('');setMicWarning('fallback');}return;
+      }
+      if(!same()||!manager.isInVoice())return;
+      if(!manager.hasLiveMicrophone()){manager.leaveVoice();void session.setVoiceState(false,manager.isSharing()).catch(()=>{});rememberMic('');setMicWarning('ended');}
+    }catch{
+      if(!same())return;
+      if(!manager.hasLiveMicrophone()){manager.leaveVoice();void session.setVoiceState(false,manager.isSharing()).catch(()=>{});rememberMic('');setMicWarning('ended');}
+      else setMicWarning('failed');
+    }finally{if(micRecovery.current===manager)micRecovery.current=null;}
+  }
+  const changeMicInput=async(id:string)=>{
+    const manager=mediaRef.current,session=sessionRef.current;
+    if(id===micInputRef.current||!session?.isConnected()||!manager||!canSpeak||manager.isVoicePending()||manager.isMicSwitchPending())return;
+    if(!manager.isInVoice()){rememberMic(id);setMicWarning('');return;}
+    try{
+      if(await manager.switchMicrophone(id)&&mediaRef.current===manager&&sessionRef.current===session){rememberMic(id);setMicWarning('');}
+    }catch{
+      if(mediaRef.current!==manager||sessionRef.current!==session)return;
+      setMicWarning('failed');if(!manager.hasLiveMicrophone())void recoverMic(manager,session);
+    }
+  };
   const toggleVoice = async () => {
     const manager = mediaRef.current; const session = sessionRef.current;
     if (!manager || !session) return;
     setError('');
     try {
       if (manager.isInVoice()) { manager.leaveVoice(); await session.setVoiceState(false, manager.isSharing()); setStatus(tr("Вы вышли из голосового канала.","You left the voice channel.")); }
-      else { if(myMuted||!myPerm('speak'))return;await manager.joinVoice();if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isInVoice())return;await session.setVoiceState(true, manager.isSharing());setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
+      else { if(myMuted||!myPerm('speak'))return;setMicWarning('');const preferred=micInputRef.current;
+        try{await manager.joinVoice(preferred);}catch(error){
+          if(preferred&&error instanceof DOMException&&(error.name==='NotFoundError'||error.name==='OverconstrainedError')&&mediaRef.current===manager&&sessionRef.current===session&&session.isConnected()){await manager.joinVoice();if(mediaRef.current===manager&&sessionRef.current===session&&manager.isInVoice()){rememberMic('');setMicWarning('fallback');}}else throw error;
+        }
+        if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isInVoice())return;await session.setVoiceState(true, manager.isSharing());setStatus(tr("Голосовой канал подключён.","Voice channel connected.")); }
     } catch (err) { fail(err); }
   };
 
@@ -560,6 +612,20 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   }, [canSpeak,canScreen]);
 
   const inVoice = !!media?.inVoice;
+  const audioOutput=useCommunityAudioOutput(inVoice);
+  useEffect(()=>{
+    if(!audioOutput.loaded)return;
+    const manager=mediaRef.current,session=sessionRef.current;
+    const selected=micInputRef.current;
+    // With System default selected, the actual active ID can still disappear.
+    const actual=manager?.isInVoice()&&audioOutput.inputs.length?manager.getActiveMicDeviceId():'';
+    const id=selected||(actual!=='default'?actual:'');if(!id||audioOutput.inputs.some(device=>device.id===id)){lastMissingMic.current='';return;}
+    if(lastMissingMic.current===id)return;
+    if(manager?.isMicSwitchPending()||manager?.isVoicePending())return;
+    lastMissingMic.current=id;
+    if(manager?.isInVoice()&&session?.isConnected())void recoverMic(manager,session);
+    else{rememberMic('');setMicWarning('fallback');}
+  },[audioOutput.loaded,audioOutput.inputs,micInput,media?.micSwitchPending,media?.voicePending,connected]);
   const sharing = !!media?.sharing;
   const localScreen = sharing ? mediaRef.current?.getScreenStream() ?? null : null;
   const hasRemoteScreen=!!media?.peers.some(peer=>peer.streams.some(stream=>stream.getVideoTracks().some(track=>track.readyState==='live')));
@@ -620,7 +686,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         return (
           <div key={peer.pub + ':' + index} className={'p2p-stream-card' + (hasVideo ? ' has-video' : ' has-audio-only')} data-testid="p2p-stream-card">
             {hasVideo && <RemoteVideo stream={stream} />}
-            {hasAudio && <RemoteAudio stream={stream} muted={isMemberMuted(peer.pub)} />}
+            {hasAudio && <RemoteAudio stream={stream} muted={isMemberMuted(peer.pub)} outputId={audioOutput.selected} onOutputError={audioOutput.failed} />}
             <span className="p2p-stream-name">{hasVideo ? name + tr(" — экран"," — screen") : name}</span>
           </div>
         );
@@ -648,6 +714,10 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
           </div>
         )}
       </div>
+      <div className="p2p-audio-output-row"><label className="p2p-audio-output-label" htmlFor="p2p-audio-input">{tr("Микрофон","Microphone")}</label><select className="oc-select" id="p2p-audio-input" data-testid="p2p-audio-input" value={micInput} disabled={!audioOutput.enumerationSupported||!connected||!canSpeak||!!media?.voicePending||!!media?.micSwitchPending} onChange={event=>void changeMicInput(event.target.value)}><option value="">{tr("По умолчанию в системе","System default")}</option>{micInput&&!audioOutput.inputs.some(device=>device.id===micInput)&&<option value={micInput} disabled>{tr("Недоступное устройство","Unavailable device")}</option>}{audioOutput.inputs.map((device,index)=><option key={device.id} value={device.id}>{device.label||tr("Микрофон ","Microphone ")+(index+1)}</option>)}</select></div>
+      {(micWarning||media?.micSwitchPending)&&<p className="p2p-step-hint p2p-audio-output-warning" role="status" data-testid="p2p-audio-input-warning">{media?.micSwitchPending?tr("Переключаем микрофон…","Switching microphone…"):micWarning==='fallback'?tr("Устройство недоступно. Выбран системный микрофон.","Device unavailable. Using the system microphone."):micWarning==='ended'?tr("Не удалось восстановить микрофон. Голос отключён.","Could not restore the microphone. Voice disconnected."):tr("Не удалось сменить микрофон. Предыдущее устройство сохранено.","Could not switch microphone. Previous device retained.")}</p>}
+      <div className="p2p-audio-output-row"><label className="p2p-audio-output-label" htmlFor="p2p-audio-output"><Volume2 size={15}/>{tr("Вывод звука","Audio output")}</label><select className="oc-select" id="p2p-audio-output" data-testid="p2p-audio-output" value={audioOutput.selected} disabled={!audioOutput.supported} onChange={event=>audioOutput.choose(event.target.value)}><option value="">{tr("По умолчанию в системе","System default")}</option>{audioOutput.outputs.map((device,index)=><option key={device.id} value={device.id}>{device.label||tr("Аудиоустройство ","Audio device ")+(index+1)}</option>)}</select></div>
+      {(!audioOutput.supported||audioOutput.warning)&&<p className="p2p-step-hint p2p-audio-output-warning" role="status" data-testid="p2p-audio-output-warning">{!audioOutput.supported?tr("Выбор устройства вывода недоступен. Используется системное устройство.","Output selection is unavailable. The system device is used."):audioOutput.warning==='removed'?tr("Устройство отключено. Выбрано системное устройство.","Device disconnected. Using the system output."):audioOutput.warning==='failed'?tr("Не удалось выбрать устройство. Используется системное устройство.","Could not select the device. Using the system output."):audioOutput.warning==='defaultFailed'?tr("Не удалось переключиться на системный вывод. Проверьте устройство вывода.","Could not switch to system output. Check your audio device."):tr("Не удалось получить список устройств. Используется системное устройство.","Could not list devices. Using the system output.")}</p>}
       {!inVoice&&(sharing||hasRemoteScreen)&&remoteStreams}
       {inVoice && (
         <>

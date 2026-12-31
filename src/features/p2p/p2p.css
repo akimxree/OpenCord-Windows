@@ -236,3 +236,9 @@
 .oc-runtime--android .p2p-room-footer{padding-block:3px}
 .oc-runtime--android .p2p-room-footer .p2p-ghost{max-width:65%;min-height:44px}
 html.oc-compact-viewport .oc-runtime--android .p2p-room-footer{display:none}
+.p2p-audio-output-row{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.p2p-audio-output-label{display:inline-flex;align-items:center;gap:6px;color:#a6a9b5;font-size:12px;white-space:nowrap}
+.p2p-panel .p2p-audio-output-row select{flex:1 1 150px;width:auto;min-width:0;max-width:100%;height:34px;padding:0 10px;border:1px solid #32343d;border-radius:9px;background:#1a1b22;color:#e8e9f0}
+.p2p-panel .p2p-audio-output-row select:focus-visible{outline:2px solid #ff7a36;outline-offset:2px}
+.p2p-panel .p2p-audio-output-row select:disabled{opacity:.55;cursor:not-allowed}
+.p2p-audio-output-warning{line-height:1.35}
