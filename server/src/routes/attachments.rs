@@ -431,6 +431,143 @@ pub async fn list(
     Ok(axum::Json(attachments))
 }
 
+/// Page through the attachments of one authorized direct conversation. The
+/// message projection carries the already-authorized E2EE envelope so the
+/// native client can recover attachment metadata using its existing keys.
+/// Never return storage keys or read file contents in a gallery request.
+#[derive(Deserialize)]
+pub struct GalleryQuery {
+    #[serde(default)]
+    limit: Option<u32>,
+    cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GalleryCursor {
+    conversation_id: Uuid,
+    created_at: DateTime<Utc>,
+    attachment_id: Uuid,
+}
+
+fn encode_gallery_cursor(cursor: &GalleryCursor) -> Result<String, AppError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    let json = serde_json::to_vec(cursor).map_err(|_| AppError::Internal)?;
+    Ok(URL_SAFE_NO_PAD.encode(json))
+}
+
+fn decode_gallery_cursor(raw: &str, conversation_id: Uuid) -> Result<GalleryCursor, AppError> {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    if raw.is_empty() || raw.len() > 512 {
+        return Err(AppError::BadRequest);
+    }
+    let bytes = URL_SAFE_NO_PAD.decode(raw).map_err(|_| AppError::BadRequest)?;
+    let value: GalleryCursor = serde_json::from_slice(&bytes).map_err(|_| AppError::BadRequest)?;
+    if value.conversation_id != conversation_id {
+        return Err(AppError::BadRequest);
+    }
+    Ok(value)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryItem {
+    attachment: AttachmentDto,
+    message: MessageDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GalleryPage {
+    items: Vec<GalleryItem>,
+    next_cursor: Option<String>,
+}
+
+pub async fn conversation_gallery(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(conversation_id): Path<Uuid>,
+    Query(query): Query<GalleryQuery>,
+) -> Result<Response, AppError> {
+    use axum::response::IntoResponse;
+    let user_id = authenticated_user(&state, &headers).await?;
+    let limit = query.limit.unwrap_or(30);
+    if !(1..=50).contains(&limit) { return Err(AppError::BadRequest); }
+    let member: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$2 WHERE c.id=$1 AND c.type='direct')"
+    ).bind(conversation_id).bind(user_id).fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
+    if !member { return Err(AppError::NotFound); }
+    let cursor = query.cursor.as_deref().map(|value| decode_gallery_cursor(value, conversation_id)).transpose()?;
+    let before_time = cursor.as_ref().map(|v| v.created_at);
+    let before_id = cursor.as_ref().map(|v| v.attachment_id);
+    // Membership and the personal clear boundary are checked in the same query
+    // as all results. The cursor is just a reference point, never authorization.
+    let rows = sqlx::query(
+        "SELECT a.id AS attachment_id, a.message_id, a.original_filename, a.mime_type, a.size_bytes, a.created_at AS attachment_created_at, \
+                m.sender_id, m.content, m.created_at AS message_created_at, m.edited_at, m.deleted_at, m.reply_to_message_id \
+         FROM attachments a JOIN messages m ON m.id=a.message_id \
+         JOIN conversations c ON c.id=m.conversation_id AND c.type='direct' \
+         JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.user_id=$2 \
+         WHERE c.id=$1 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) \
+           AND ($3::timestamptz IS NULL OR (a.created_at,a.id)<($3,$4::uuid)) \
+         ORDER BY a.created_at DESC,a.id DESC LIMIT $5"
+    ).bind(conversation_id).bind(user_id).bind(before_time).bind(before_id).bind(i64::from(limit)+1)
+      .fetch_all(&state.db).await.map_err(|e| { tracing::error!(%e, "conversation gallery query failed"); AppError::Internal })?;
+    let has_more = rows.len() > limit as usize;
+    let mut items = Vec::with_capacity(rows.len().min(limit as usize));
+    for row in rows.into_iter().take(limit as usize) {
+        let message_id: Uuid = row.try_get("message_id").map_err(|_| AppError::Internal)?;
+        items.push(GalleryItem {
+            attachment: AttachmentDto {
+                id: row.try_get("attachment_id").map_err(|_| AppError::Internal)?,
+                message_id,
+                original_filename: row.try_get("original_filename").map_err(|_| AppError::Internal)?,
+                mime_type: row.try_get("mime_type").map_err(|_| AppError::Internal)?,
+                size_bytes: row.try_get("size_bytes").map_err(|_| AppError::Internal)?,
+                created_at: row.try_get("attachment_created_at").map_err(|_| AppError::Internal)?,
+            },
+            message: MessageDto {
+                id: message_id,
+                sender_id: row.try_get("sender_id").map_err(|_| AppError::Internal)?,
+                content: row.try_get("content").map_err(|_| AppError::Internal)?,
+                created_at: row.try_get("message_created_at").map_err(|_| AppError::Internal)?,
+                edited_at: row.try_get("edited_at").map_err(|_| AppError::Internal)?,
+                deleted_at: row.try_get("deleted_at").map_err(|_| AppError::Internal)?,
+                reply_to_message_id: row.try_get("reply_to_message_id").map_err(|_| AppError::Internal)?,
+                reply_to_author: None,
+                reply_to_content: None,
+                reactions: Vec::new(),
+                receipts: Vec::new(),
+            },
+        });
+    }
+    let next_cursor = if has_more {
+        let last = &items.last().ok_or(AppError::Internal)?.attachment;
+        Some(encode_gallery_cursor(&GalleryCursor { conversation_id, created_at: last.created_at, attachment_id: last.id })?)
+    } else { None };
+    Ok(([(CACHE_CONTROL, "private, no-store")], axum::Json(GalleryPage { items, next_cursor })).into_response())
+}
+
+#[cfg(test)]
+mod gallery_cursor_tests {
+    use super::*;
+    #[test]
+    fn cursor_round_trip_is_exact_and_conversation_scoped() {
+        let cursor = GalleryCursor { conversation_id: Uuid::new_v4(), created_at: Utc::now(), attachment_id: Uuid::new_v4() };
+        let encoded = encode_gallery_cursor(&cursor).unwrap();
+        let decoded = decode_gallery_cursor(&encoded, cursor.conversation_id).unwrap();
+        assert_eq!(decoded.created_at,cursor.created_at);
+        assert_eq!(decoded.attachment_id,cursor.attachment_id);
+        assert!(decode_gallery_cursor(&encoded, Uuid::new_v4()).is_err());
+    }
+    #[test]
+    fn invalid_or_oversized_cursors_rejected() {
+        let id = Uuid::new_v4();
+        for bad in ["", "%%%!", "e30"] { assert!(decode_gallery_cursor(bad,id).is_err()); }
+        assert!(decode_gallery_cursor(&"a".repeat(513),id).is_err());
+    }
+}
+
 pub async fn download(
     State(state): State<AppState>,
     headers: HeaderMap,
