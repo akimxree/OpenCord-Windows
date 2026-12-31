@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 mod win_input {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
         MOUSEINPUT, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
         VIRTUAL_KEY,
@@ -39,6 +39,23 @@ mod win_input {
         INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk as VIRTUAL_KEY, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
     }
 
+    pub fn unicode_key_input(letter: u16, up: bool) -> INPUT {
+        INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: 0, wScan: letter, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 } } }
+    }
+
+    #[cfg(not(test))]
+    pub fn send_unicode_letter(letter: u16) -> Result<(), String> {
+        let pair=[unicode_key_input(letter,false),unicode_key_input(letter,true)];
+        // Both press and release in one batch; if Windows accepts only the
+        // press, attempt release immediately so no key remains held.
+        let count=unsafe {SendInput(2,pair.as_ptr(),std::mem::size_of::<INPUT>() as i32)};
+        if count==2 {return Ok(());}
+        if count==1 {let _=send(&pair[1]);}
+        Err("Windows SendInput rejected the Unicode letter.".into())
+    }
+    #[cfg(test)]
+    pub fn send_unicode_letter(_letter:u16)->Result<(),String>{Err("Native input disabled in tests.".into())}
+
     #[cfg(not(test))]
     fn send(input: &INPUT) -> Result<(), String> {
         // SAFETY: SendInput reads one INPUT value of the correct size from a
@@ -63,6 +80,12 @@ mod win_input {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn unicode_letter_encodes_layout_independent_press_and_release() {
+            let down=unicode_key_input('ё' as u16,false);let up=unicode_key_input('ё' as u16,true);
+            unsafe {assert_eq!(down.Anonymous.ki.wVk,0);assert_eq!(down.Anonymous.ki.wScan,0x451);assert_eq!(down.Anonymous.ki.dwFlags,KEYEVENTF_UNICODE);assert_eq!(up.Anonymous.ki.dwFlags,KEYEVENTF_UNICODE|KEYEVENTF_KEYUP);}
+            assert!(send_unicode_letter('ё' as u16).is_err()); // Never uses OS input in tests.
+        }
         #[test]
         fn input_structs_encode_flags_and_coordinates() {
             let mv = mouse_move_input(65535, 32768);
@@ -134,16 +157,19 @@ pub enum RemoteInputAction {
     MouseButton { left: bool, down: bool, x: u16, y: u16 },
     MouseWheel { delta: i32 },
     Key { vk: u16, up: bool },
+    UnicodeKey { text: char },
 }
 
 impl RemoteInputAction {
     pub fn area(&self) -> RemoteArea {
         match self {
-            RemoteInputAction::Key { .. } => RemoteArea::Keyboard,
+            RemoteInputAction::Key { .. } | RemoteInputAction::UnicodeKey { .. } => RemoteArea::Keyboard,
             _ => RemoteArea::Mouse,
         }
     }
 }
+
+fn is_supported_letter(text:char)->bool {matches!(text,'A'..='Z'|'a'..='z'|'А'..='Я'|'а'..='я'|'Ё'|'ё')}
 
 #[cfg(windows)]
 pub fn execute_input_action(action: &RemoteInputAction) -> Result<(), String> {
@@ -152,6 +178,10 @@ pub fn execute_input_action(action: &RemoteInputAction) -> Result<(), String> {
         RemoteInputAction::MouseButton { left, down, x, y } => win_input::send_mouse_button(*left, *down, *x, *y),
         RemoteInputAction::MouseWheel { delta } => win_input::send_mouse_wheel(*delta),
         RemoteInputAction::Key { vk, up } => win_input::send_key(*vk, *up),
+        RemoteInputAction::UnicodeKey { text } => {
+            if !is_supported_letter(*text) {return Err("Unsupported Unicode keyboard letter.".into());}
+            win_input::send_unicode_letter(*text as u16)
+        },
     }
 }
 
@@ -298,6 +328,17 @@ impl RemoteControlSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unicode_letters_require_one_scalar_keyboard_consent_and_same_sequence(){
+        for c in ['a','Z','я','Я','ё','Ё'] {assert!(is_supported_letter(c));}
+        for c in ['\0','\n','9','💡','é','ا',' '] {assert!(!is_supported_letter(c));}
+        let action:RemoteInputAction=serde_json::from_str(r#"{"kind":"unicodeKey","text":"Я"}"#).unwrap();
+        assert_eq!(action.area(),RemoteArea::Keyboard);
+        assert!(serde_json::from_str::<RemoteInputAction>(r#"{"kind":"unicodeKey","text":"Яa"}"#).is_err());
+        assert!(serde_json::from_str::<RemoteInputAction>(r#"{"kind":"unicodeKey","text":""}"#).is_err());
+        let mut mouse=RemoteControlSession::request("call","peer",RemotePermissions::all()).unwrap();mouse.grant(RemotePermissions{view:true,mouse:true,keyboard:false,files:false}).unwrap();assert!(mouse.authorize_input(0,action.area()).is_err());
+        let mut keyboard=RemoteControlSession::request("call","peer",RemotePermissions::all()).unwrap();keyboard.generation=Some(7);keyboard.grant(RemotePermissions{view:true,mouse:false,keyboard:true,files:false}).unwrap();assert!(keyboard.verify_generation(Some(6)).is_err());assert!(keyboard.authorize_input(0,action.area()).is_ok());assert!(keyboard.authorize_input(0,action.area()).is_err());keyboard.stop().unwrap();assert!(keyboard.authorize_input(1,action.area()).is_err());
+    }
     #[test]
     fn generation_is_required_after_explicit_regrant(){
         let mut session=RemoteControlSession::request("call","peer",RemotePermissions::all()).unwrap();session.generation=Some(12);session.grant(RemotePermissions::all()).unwrap();assert!(session.verify_generation(Some(11)).is_err());assert!(session.verify_generation(None).is_err());assert!(session.verify_generation(Some(12)).is_ok());session.stop().unwrap();assert!(session.authorize_input(0,RemoteArea::Mouse).is_err());

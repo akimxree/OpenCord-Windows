@@ -1456,7 +1456,7 @@ export default function App() {
       // The local native grant has completed. Arm the owner before sending
       // consent: a fast controller can receive the relay before HTTP returns.
       remoteIncomingRef.current=null;remotePhaseRef.current='active-owner';setRemotePhase('active-owner');setRemoteGranted(remoteSelection);setRemoteIncoming(null);
-      if(!await sendRemoteSignal('remote_consent',{accepted:true,permissions:remoteSelection})){if(epoch===remoteInputEpochRef.current)void remoteStopRef.current();return;}
+      if(!await sendRemoteSignal('remote_consent',{accepted:true,permissions:remoteSelection,unicodeKeyboard:remoteSelection.keyboard})){if(epoch===remoteInputEpochRef.current)void remoteStopRef.current();return;}
       if(epoch!==remoteInputEpochRef.current||!remoteSessionGate.current.has(callId))return;
       announce(t('call.remoteActiveHint'));
       logRemoteEvent('consent_granted', remoteSelection);

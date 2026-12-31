@@ -56,10 +56,10 @@ function mockTauri({ self, peer }) {
         case 'remote_sign_signal': return 'test-signature';
         case 'remote_verify_peer_signal': if(window.__holdVerification&&args.payload.includes('|remote_input|')){window.__holdVerification=false;await new Promise(r=>setTimeout(r,350));}return args.signature==='test-signature';
         case 'remote_input_begin': {const safe=!!args.fullMonitorVerified&&window.__singleMonitor!==false;window.__nativeRemote={generation:args.generation,active:false,pending:true,next:0};return {...args.permissions,mouse:safe&&args.permissions.mouse,keyboard:safe&&args.permissions.keyboard};}
-        case 'remote_input_grant': if(!window.__nativeRemote?.pending||window.__nativeRemote.generation!==args.generation)throw 'stale local grant';window.__nativeRemote.pending=false;window.__nativeRemote.active=true;return null;
+        case 'remote_input_grant': if(!window.__nativeRemote?.pending||window.__nativeRemote.generation!==args.generation)throw 'stale local grant';window.__nativeRemote.pending=false;window.__nativeRemote.active=true;window.__nativeRemote.permissions=args.permissions;return null;
         case 'remote_input_deny':case 'remote_input_stop':if(window.__nativeRemote?.generation===args.generation){window.__nativeRemote.active=false;window.__nativeRemote.pending=false;}return null;
         case 'remote_input_call_ended':window.__nativeRemote=null;return null;
-        case 'remote_input_execute': if(!window.__nativeRemote?.active||window.__nativeRemote.generation!==args.generation||window.__nativeRemote.next!==args.seq)throw 'stale execution';window.__nativeRemote.next++;return args.fullMonitorVerified===true;
+        case 'remote_input_execute': if(!window.__nativeRemote?.active||window.__nativeRemote.generation!==args.generation||window.__nativeRemote.next!==args.seq)throw 'stale execution';window.__nativeRemote.next++;if(args.action.kind==='unicodeKey'&&(!window.__nativeRemote.permissions?.keyboard||!(/^[A-Za-zА-Яа-яЁё]$/.test(args.action.text))))throw 'invalid letter';return args.fullMonitorVerified===true;
         case 'call_signal':
           if (args.signalType === 'remote_input' && window.__remoteRateLimit > 0) {
             window.__remoteRateLimit -= 1;
@@ -173,7 +173,9 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   }
+  let legacyPeer=false;
   await a.exposeFunction('__sendCallSignal', async (message) => {
+    if(legacyPeer&&message.signalType==='remote_consent'){const body=JSON.parse(message.payload.body);delete body.unicodeKeyboard;message={...message,payload:{...message.payload,body:JSON.stringify(body)}};}
     relayed.push(message);
     if (message.targetUserId === boris.id) await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
     if(message.signalType==='remote_consent'&&JSON.parse(message.payload.body).accepted)await new Promise(r=>setTimeout(r,700));
@@ -242,12 +244,33 @@ try {
   await a.evaluate(()=>window.__holdVerification=true);await b.locator('.mobile-trackpad-buttons button').first().tap();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('slow first signature cannot reorder later pointer release',await a.evaluate(()=>window.__nativeRemote.next===2));
   const oldInput=packets('remote_input').at(-1);check('Android mouse click reaches mocked Windows owner only after consent',await ownerCount()===2);
   const pad=b.locator('.mobile-trackpad');await pad.scrollIntoViewIfNeeded();const box=await pad.boundingBox();const cdp=await contextB.newCDPSession(b);const x=box.x+box.width*.3,y=box.y+box.height*.5;await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x+35,y:y+5}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await a.waitForFunction(()=>window.__mockCalls.some(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='mouseMove'));check('mobile touch trackpad drag maps to a mocked Windows pointer movement',true);await cdp.detach();await b.waitForTimeout(500);
-  const keyboardToggle=b.locator('.mobile-remote-controls button').filter({hasText:/keyboard/i});await keyboardToggle.tap();assert.equal(await keyboardToggle.getAttribute('aria-expanded'),'true');await b.locator('.mobile-remote-keyboard button').first().tap().catch(async error=>{console.error('Android keyboard state',await b.locator('body').innerText());throw error;});await a.waitForFunction(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length>=2);check('Android keyboard touch sends one press and release',await a.evaluate(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length===2));
+  const keyboardToggle=b.locator('.mobile-remote-controls button').filter({hasText:/keyboard/i});await keyboardToggle.tap();assert.equal(await keyboardToggle.getAttribute('aria-expanded'),'true');
+  const keyboard=b.locator('.mobile-remote-keyboard');
+  assert.equal(JSON.parse(oldConsent.payload.body).unicodeKeyboard,true);
+  await keyboard.getByRole('button',{name:'RU',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'я',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'Uppercase letter',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'Ё',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'EN',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'q',exact:true}).tap();
+  await keyboard.getByRole('button',{name:'Enter',exact:true}).tap();
+  await a.waitForFunction(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='unicodeKey').length===3&&window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length===2);
+  const letters=await a.evaluate(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='unicodeKey').map(call=>call.args.action.text));
+  check('RU lowercase/uppercase and EN letters arrive as exactly one layout-independent input each',JSON.stringify(letters)===JSON.stringify(['я','Ё','q']));
+  check('special key stays paired virtual press/release',await a.evaluate(()=>{const calls=window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key');return calls.length===2&&calls[0].args.action.vk===13&&!calls[0].args.action.up&&calls[1].args.action.up;}));
+  const oldUnicode=packets('remote_input').find(p=>JSON.parse(p.payload.body).action.kind==='unicodeKey');
+  check('keyboard does not overflow Android viewport',await b.evaluate(()=>{const r=document.querySelector('.mobile-remote-keyboard').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1;}));
+
   await a.locator('.call-remote-strip .remote-control-btn--danger').click();await b.locator('.mobile-remote-controls').waitFor({state:'detached'});
-  const oldStop=packets('remote_stop').at(-1);const afterStop=await ownerCount();await replay(a,oldInput);await replay(b,oldConsent);await b.waitForTimeout(300);check('revoked input and stale consent ignored',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').count()===0);
+  const oldStop=packets('remote_stop').at(-1);const afterStop=await ownerCount();await replay(a,oldInput);await replay(a,oldUnicode);await replay(b,oldConsent);await b.waitForTimeout(300);check('revoked input and stale consent ignored',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').count()===0);
   await request();await a.locator('.remote-consent').waitFor();await replay(b,oldConsent);await b.waitForTimeout(200);check('old consent cannot authorize the next request',await b.locator('.mobile-remote-controls').count()===0);
-  await allow();await b.locator('.mobile-remote-controls').waitFor();await replay(a,oldInput);await replay(b,oldStop);await b.waitForTimeout(300);check('old signed input and stop cannot act on newer grant',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').isVisible());
+  legacyPeer=true;await allow();await b.locator('.mobile-remote-controls').waitFor();await replay(a,oldInput);await replay(a,oldUnicode);await replay(b,oldStop);await b.waitForTimeout(300);check('old signed input and stop cannot act on newer grant',await ownerCount()===afterStop&&await b.locator('.mobile-remote-controls').isVisible());
   await b.locator('.mobile-trackpad-buttons button').first().tap();await a.waitForFunction(()=>window.__nativeRemote?.next>=2);check('new explicitly granted session remains functional',true);
+  await keyboardToggle.tap();
+  check('legacy owner disables RU and explains host update',await keyboard.getByRole('button',{name:'RU',exact:true}).isDisabled()&&await keyboard.getByText('Update OpenCord on the controlled PC',{exact:false}).isVisible());
+  await keyboard.getByRole('button',{name:'Q',exact:true}).tap();
+  await a.waitForFunction(()=>window.__mockCalls.filter(call=>call.cmd==='remote_input_execute'&&call.args.action.kind==='key').length===4);
+  check('legacy EN still sends virtual keys, no unsupported Unicode signal',packets('remote_input').filter(p=>JSON.parse(p.payload.body).action.kind==='unicodeKey').length===3);
   await a.locator('.call-control--hangup').click();await b.locator('.mobile-remote-controls').waitFor({state:'detached'});check('call end removes Android control immediately',true);
   console.log('Cross-platform remote assistance checks passed:',passed);
 }finally{await browser.close();}
