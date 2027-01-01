@@ -3086,6 +3086,7 @@ async fn encrypt_outgoing_text(app: &tauri::AppHandle, conversation_id: &str, ap
     // ratchet advance (and sent-message key) was lost. Two concurrent sends
     // must also not reuse the same single-use message key.
     let _session_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let scope=current_cache_session(None)?;if !scope.matches(api_base,token){return Err("Current account changed.".into());}
     // A device may register seconds before a message is sent. Do not encrypt
     // with a 30-second-old roster that does not contain that device yet.
     let roster = fetch_conversation_roster_fresh(api_base, token, identity, conversation_id).await?;
@@ -3322,7 +3323,7 @@ async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
-            let stored=message.forwarded.as_ref().and_then(|metadata|encode_forwarded(&message.content,metadata.sender_display_name.clone()).ok()).unwrap_or_else(||message.content.clone());
+            let stored=message.forwarded.as_ref().and_then(|metadata|encode_forwarded_display(&message.content,metadata.sender_display_name.clone()).ok()).unwrap_or_else(||message.content.clone());
             let mut changed=remember_plaintext_in_items(items, conversation_id, &message.id, &stored, message.edited_at.as_deref());
             if let Some(record)=items.iter_mut().find(|record| record.message_id==message.id && record.conversation_id==conversation_id) { if record.created_at.as_deref()!=Some(message.created_at.as_str()) { record.created_at=Some(message.created_at.clone()); changed=true; } }
             if changed { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
@@ -3389,17 +3390,18 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
 }
 const P2P_CONTROL_PREFIX: &str = "OCP2P-CTRL1:";
 const FORWARD_PREFIX: &str = "OCFWD1:";
+const FORWARD_ATTACHMENT_PREFIX:&str="OCFWDATT1:";
 #[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct ForwardedMetadata { sender_display_name:Option<String> }
 #[derive(Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct ForwardEnvelope { v:u8,text:String,sender_display_name:Option<String> }
-fn contains_forward_marker(text:&str)->bool {text.to_ascii_uppercase().contains(FORWARD_PREFIX)}
+fn contains_forward_marker(text:&str)->bool {{let upper=text.to_ascii_uppercase();upper.contains(FORWARD_PREFIX)||upper.contains(FORWARD_ATTACHMENT_PREFIX)}}
 fn forwardable_text(text:&str)->bool {
     let t=text.trim();let upper=t.to_ascii_uppercase();
     !t.is_empty() && text.chars().count()<=4000 && is_usable_plaintext(t)
-        && !["OCFWD1:","OCE2E1:","OCMDE1:","OCMDE2:","OCATT1:","OCP2P-CTRL1:","OCP2P1:"].iter().any(|prefix|upper.contains(prefix))
+        && !["OCFWD1:","OCFWDATT1:","OCE2E1:","OCMDE1:","OCMDE2:","OCATT1:","OCP2P-CTRL1:","OCP2P1:"].iter().any(|prefix|upper.contains(prefix))
         && !t.starts_with("📎 ") && !t.starts_with("[Community ") && t!="Сообщение 0.6.1" && t!="Message 0.6.1"
 }
 fn valid_forward_sender(sender:&Option<String>)->bool { sender.as_ref().is_none_or(|name| !name.trim().is_empty() && name.chars().count()<=128 && !name.chars().any(char::is_control)) }
@@ -3409,15 +3411,17 @@ fn encode_forwarded(text:&str,sender:Option<String>)->Result<String,String> {
     if wire.chars().count()>10_000{return Err("Forwarded text is too long.".into());}Ok(wire)
 }
 fn decode_forwarded(wire:&str)->Option<ForwardEnvelope> {
-    let raw=wire.strip_prefix(FORWARD_PREFIX)?;
+    let attachment=wire.starts_with(FORWARD_ATTACHMENT_PREFIX);let raw=if attachment{wire.strip_prefix(FORWARD_ATTACHMENT_PREFIX)?}else{wire.strip_prefix(FORWARD_PREFIX)?};
     if raw.len()>80_000{return None;}
     let values:serde_json::Value=serde_json::from_str(raw).ok()?;
     if values.as_object()?.len()!=3||!values.as_object()?.contains_key("senderDisplayName"){return None;}
     let envelope:ForwardEnvelope=serde_json::from_str(raw).ok()?;
-    if envelope.v!=1||!forwardable_text(&envelope.text)||!valid_forward_sender(&envelope.sender_display_name){return None;}Some(envelope)
+    if envelope.v!=1||!(if attachment{valid_attachment_caption(&envelope.text)}else{forwardable_text(&envelope.text)})||!valid_forward_sender(&envelope.sender_display_name){return None;}Some(envelope)
 }
+fn valid_attachment_caption(text:&str)->bool{text.strip_prefix("📎 ").is_some_and(|name|!name.trim().is_empty()&&name.chars().count()<=255&&!name.chars().any(char::is_control)&&!contains_forward_marker(name))}
+fn encode_forwarded_display(text:&str,sender:Option<String>)->Result<String,String>{if !valid_attachment_caption(text){return encode_forwarded(text,sender);}if !valid_forward_sender(&sender){return Err("Invalid forwarded attribution.".into());}Ok(format!("{FORWARD_ATTACHMENT_PREFIX}{}",serde_json::to_string(&ForwardEnvelope{v:1,text:text.to_owned(),sender_display_name:sender}).map_err(|_|"Invalid forwarded attachment caption.")?))}
 fn project_forwarded(message:&mut MessageDto) {
-    if message.content.starts_with(FORWARD_PREFIX) {
+    if message.content.starts_with(FORWARD_PREFIX)||message.content.starts_with(FORWARD_ATTACHMENT_PREFIX) {
         if message.deleted_at.is_none(){if let Some(value)=decode_forwarded(&message.content){message.content=value.text;message.forwarded=Some(ForwardedMetadata{sender_display_name:value.sender_display_name});return;}}
         message.content=E2EE_DECRYPT_PLACEHOLDER.to_owned();message.forwarded=None;
     }
@@ -4508,7 +4512,7 @@ struct E2eeAttachmentKey { attachment_id: String, key: String, #[serde(default)]
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct AttachmentMarker { text: String, key: String, attachment_id: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String }
+struct AttachmentMarker { text: String, key: String, attachment_id: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String, #[serde(default)] forwarded:Option<ForwardedMetadata> }
 
 async fn load_attachment_keys(app: &tauri::AppHandle) -> Result<Vec<E2eeAttachmentKey>, String> {
     Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app, "e2ee-attachment-keys.json").await?.unwrap_or_default())
@@ -4555,6 +4559,7 @@ async fn finalize_decrypted_text(app: &tauri::AppHandle, text: String) -> String
     let Ok(marker) = serde_json::from_str::<AttachmentMarker>(json) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
     let Ok(key) = decode_key_32(&marker.key) else { return E2EE_DECRYPT_PLACEHOLDER.to_string(); };
     if store_attachment_key(app, &marker.attachment_id, &key, &marker.filename, &marker.mime_type).await.is_err() { return E2EE_DECRYPT_PLACEHOLDER.to_string(); }
+    if let Some(metadata)=marker.forwarded {if marker.text==format!("📎 {}",marker.filename)&&valid_attachment_caption(&marker.text){return encode_forwarded_display(&marker.text,metadata.sender_display_name).unwrap_or_else(|_|E2EE_DECRYPT_PLACEHOLDER.to_owned());}return E2EE_DECRYPT_PLACEHOLDER.to_owned();}
     marker.text
 }
 
@@ -5422,7 +5427,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_forward, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, protected_capture::protected_capture_set, p2p::recorded::p2p_media_begin,p2p::recorded::p2p_media_append,p2p::recorded::p2p_media_finish,p2p::recorded::p2p_media_abort,p2p::recorded::p2p_media_list,p2p::recorded::p2p_media_claim,p2p::recorded::p2p_media_read,p2p::recorded::p2p_media_cancel_stream, protected_ipc::protected_capabilities, protected_ipc::protected_text_send, protected_ipc::protected_media_send_bytes, protected_ipc::protected_text_open, protected_ipc::protected_message_metadata, protected_ipc::protected_media_claim, protected_ipc::protected_message_state])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_forward, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, protected_capture::protected_capture_set, p2p::recorded::p2p_media_begin,p2p::recorded::p2p_media_append,p2p::recorded::p2p_media_finish,p2p::recorded::p2p_media_abort,p2p::recorded::p2p_media_list,p2p::recorded::p2p_media_claim,p2p::recorded::p2p_media_read,p2p::recorded::p2p_media_cancel_stream, protected_ipc::protected_capabilities, protected_ipc::protected_text_send, protected_ipc::protected_media_send_bytes, protected_ipc::protected_text_open, protected_ipc::protected_message_metadata, protected_ipc::protected_media_claim, protected_ipc::protected_message_state, attachment_forward::attachments_forward, attachment_forward::attachments_forward_pending, attachment_forward::attachments_forward_resume, attachment_forward::attachments_forward_discard])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -6011,3 +6016,5 @@ mod forwarded_message_tests {
         assert_eq!(forward_reply_text(wire),"text");
     }
 }
+
+mod attachment_forward;

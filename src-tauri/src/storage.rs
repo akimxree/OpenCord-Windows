@@ -29,7 +29,7 @@ pub(crate) fn protected_state_exists(root:&Path)->Result<bool,String>{
             if candidate.try_exists().map_err(|_|PRESERVE_ERROR.to_string())?{return Ok(true);}
         }
     }
-    for folder in ["p2p","schedule","p2p-scheduled"]{
+    for folder in ["p2p","schedule","p2p-scheduled","forward"]{
         match std::fs::read_dir(root.join(folder)){
             Ok(mut entries)=>{if entries.next().transpose().map_err(|_|PRESERVE_ERROR.to_string())?.is_some(){return Ok(true);}},
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
@@ -947,3 +947,20 @@ mod e2ee_preservation_tests {
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+// The attachment forward slot stores only an already-encrypted file and an authenticated,
+// encrypted manifest. A complete manifest is the commit point before network transmission.
+// A crash before it commits cannot cause delivery; an ambiguous upload keeps both records.
+fn forward_dir(app:&tauri::AppHandle)->Result<PathBuf,String>{Ok(app.path().app_data_dir().map_err(|_|"Unable to resolve forward storage.")?.join("forward"))}
+pub fn forward_slot_lock(app:&tauri::AppHandle,slot:&str)->Result<std::fs::File,String>{let _=cache_dir(app)?;let _=cache_key()?;lock_schedule_at(&forward_dir(app)?,slot).map_err(|_|"Pending forward storage is busy; retry shortly.".into())}
+pub async fn forward_slot_load<T:DeserializeOwned>(app:&tauri::AppHandle,slot:&str)->Result<Option<T>,String>{let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;let _=cache_dir(app)?;let key=cache_key()?;load_scoped_at(&forward_dir(app)?,slot,&key,512*1024).await}
+pub fn forward_blob_path(app:&tauri::AppHandle,slot:&str)->Result<PathBuf,String>{if !scoped_slot_valid(slot){return Err("Invalid forward storage slot.".into());}Ok(forward_dir(app)?.join(format!("{slot}.cipher")))}
+pub async fn forward_slot_prepare<T:Serialize>(app:&tauri::AppHandle,slot:&str,value:&T,encrypted:&[u8])->Result<(),String>{
+ let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;let _=cache_dir(app)?;let key=cache_key()?;let dir=forward_dir(app)?;
+ if encrypted.is_empty()||encrypted.len()>100*1024*1024{return Err("Forwarded file exceeds storage limit.".into());}if load_scoped_at::<serde_json::Value>(&dir,slot,&key,512*1024).await?.is_some(){return Err("A pending forward already exists.".into());}
+ tokio::fs::create_dir_all(&dir).await.map_err(|_|"Unable to create forward storage.")?;let path=forward_blob_path(app,slot)?;let staging=temp_path(&path);tokio::fs::write(&staging,encrypted).await.map_err(|_|"Unable to prepare encrypted forwarded file.")?;
+ let handle=tokio::fs::OpenOptions::new().write(true).open(&staging).await.map_err(|_|"Unable to synchronize forwarded file.")?;handle.sync_all().await.map_err(|_|"Unable to synchronize forwarded file.")?;drop(handle);
+ match tokio::fs::remove_file(&path).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Unable to replace incomplete forward.".into())};tokio::fs::rename(&staging,&path).await.map_err(|_|"Unable to commit encrypted forwarded file.")?;
+ save_scoped_at(&dir,slot,&key,512*1024,value).await
+}
+pub async fn forward_slot_clear(app:&tauri::AppHandle,slot:&str)->Result<(),String>{let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;let path=forward_dir(app)?.join(slot);let blob=forward_blob_path(app,slot)?;for candidate in [&path,&backup_path(&path),&temp_path(&path),&blob,&temp_path(&blob)]{match tokio::fs::remove_file(candidate).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Unable to clean completed forward storage.".into())}}Ok(())}

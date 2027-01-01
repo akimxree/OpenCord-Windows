@@ -35,6 +35,7 @@ export interface CallChatPanelProps {
   selectedIds?:string[]|null;
   onSelect?:(message:Message)=>void;
   canCopy?: (message: Message) => boolean;
+  canSelect?: (message: Message) => boolean;
   onCopy?: (message: Message) => void;
   onReaction: (message: Message, emoji: string) => void;
   onDownloadAttachment: (attachment: Attachment) => void;
@@ -50,7 +51,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, onOpenProfile, currentUserId, attachmentsByMessage,
-  attachmentPreviews, bindPlayback, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onMessageContextMenu, selectedIds, onSelect, canCopy, onCopy, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, bindPlayback, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onMessageContextMenu, selectedIds, onSelect, canCopy, canSelect, onCopy, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const panelEntranceRef=useRef<HTMLElement>(null);
@@ -103,10 +104,11 @@ export function CallChatPanel({
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={'message-'+message.id} onContextMenu={event=>onMessageContextMenu?.(event,message)} className={`stream-message${selectedIds?.includes(message.id)?' is-multi-selected':''}${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
-              {selectedIds!==null&&selectedIds!==undefined&&canCopy?.(message)&&onSelect&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>onSelect(message)}/>} {!message.mine && (onOpenProfile ? <button type="button" className="stream-avatar stream-avatar-trigger" aria-label={t('profile.viewPeer') + ': ' + contactName} title={t('profile.viewPeer')} aria-haspopup="dialog" onClick={onOpenProfile}><Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" /></button> : <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />)}
+              {selectedIds!==null&&selectedIds!==undefined&&(canSelect??canCopy)?.(message)&&onSelect&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>onSelect(message)}/>} {!message.mine && (onOpenProfile ? <button type="button" className="stream-avatar stream-avatar-trigger" aria-label={t('profile.viewPeer') + ': ' + contactName} title={t('profile.viewPeer')} aria-haspopup="dialog" onClick={onOpenProfile}><Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" /></button> : <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />)}
               <div className={'stream-message-body' + (arrivalIds?.has(message.id) ? ' oc-message-arrival' : '')}>
                 {!message.messageLifecycle&&message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
+                {attachments.length > 0 && <ForwardedLabel metadata={message.forwarded}/>}
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
                   const isVideo = attachment.mimeType.startsWith('video/');
