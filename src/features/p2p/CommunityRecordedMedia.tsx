@@ -11,7 +11,7 @@ export type CommunityRecordedEntry = {
   id:string;roomId:string;from:string;senderAccountId:string;name:string;
   kind:'audio'|'video'|'photo';mime:string;size:number;durationMs:number;viewOnce:boolean;
   ts:number;expiresAt:number;hostProof:string;sha256:string;
-  consumedForMe?:boolean;
+  consumedForMe?:boolean;forwarded?:{senderDisplayName:string|null};
 };
 export type CommunityRecordingTransport = {
   sendRecordedMedia:(blob:Blob,kind:'audio'|'video',durationMs:number,viewOnce:boolean)=>Promise<void>;
