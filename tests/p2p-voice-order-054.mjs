@@ -11,22 +11,40 @@ try{
  await page.goto(new URL('/p2p-voice-order-qa',url).href);
  await page.evaluate(async()=>{
   const {P2PMedia}=await import('/src/features/p2p/media.ts');window.qa={P2PMedia,run:null};
-  // Every description is delayed; real ICE candidates may arrive before
-  // any remote media PC exists. Production signed envelopes may also reorder.
+  // Hold the initial real offer until its first real ICE candidate has been
+  // processed by the other peer before that peer has a media PC. A fixed
+  // wall-clock delay cannot guarantee that ordering on a loaded CI runner.
   window.qa.start=async(reverse)=>{
    const q=window.qa,aPub=reverse?'z-host':'a-host',bPub=reverse?'a-guest':'z-guest';
    const identity=pub=>({pub,backend:'webcrypto',sign:async()=>'',verify:async()=>true});
    const member=pub=>({pub,inVoice:true,sharing:false,canSpeak:true,canScreen:true,muted:false});
-   const data={offers:[],answers:[],early:0,errors:[],timers:[],a:null,b:null,audio:[]};
+   const data={offers:[],answers:[],early:0,errors:[],heldOffer:null,offerReleased:false,joined:false,earlyWitness:null,a:null,b:null,audio:[]};
    const playback=()=>{const el=document.createElement('audio');el.autoplay=true;document.body.append(el);data.audio.push(el);return snap=>{const stream=snap.peers.flatMap(p=>p.streams).find(s=>s.getAudioTracks().some(t=>t.readyState==='live'));if(stream&&el.srcObject!==stream){el.srcObject=stream;el.play().catch(()=>{});}};};
+   const deliver=(receiver,inner)=>receiver.handleSignal(inner).catch(e=>data.errors.push(String(e)));
+   const releaseOffer=()=>{
+    if(data.offerReleased||!data.joined||!data.heldOffer||data.early===0)return;
+    // The witness is recorded only after the actual remote handleSignal has
+    // buffered a real candidate, with no peer PC and no delivered offer.
+    data.offerReleased=true;const {receiver,inner}=data.heldOffer;data.heldOffer=null;
+    void deliver(receiver,inner);
+   };
    const wire=(from,to,inner)=>{
+    const receiver=to();
     if(inner.kind==='description'){
-      if(inner.description.type==='offer')data.offers.push(from);
-      else if(inner.description.type==='answer')data.answers.push(from);
-      data.timers.push(setTimeout(()=>void to().handleSignal(inner),900));
+      if(inner.description.type==='offer'){
+       data.offers.push(from);
+       if(!data.offerReleased&&!data.heldOffer){data.heldOffer={receiver,inner};releaseOffer();}
+       else if(data.offerReleased)void deliver(receiver,inner);
+      }else if(inner.description.type==='answer'){data.answers.push(from);void deliver(receiver,inner);}
     }else if(inner.kind==='candidate'){
-      const receiver=to();
-      void receiver.handleSignal(inner).then(()=>{if((receiver.earlyCandidates.get(from)||[]).length)data.early++;});
+      const beforeOffer=from===data.lower&&!data.offerReleased&&!receiver.peers.has(from);
+      void deliver(receiver,inner).then(()=>{
+       const buffered=(receiver.earlyCandidates.get(from)||[]).some(candidate=>candidate.candidate===inner.candidate.candidate&&candidate.sdpMid===inner.candidate.sdpMid&&candidate.sdpMLineIndex===inner.candidate.sdpMLineIndex);
+       if(beforeOffer&&!data.offerReleased&&!receiver.peers.has(from)&&buffered){
+        data.early++;data.earlyWitness={from,noRemotePeer:true,offerNotDelivered:true,queued:true};
+       }
+       releaseOffer();
+      });
     }
    };
    data.a=new P2PMedia({identity:identity(aPub),send:i=>wire(aPub,()=>data.b,i),onChange:playback(),onError:e=>data.errors.push(e)});
@@ -34,12 +52,13 @@ try{
    data.aPub=aPub;data.bPub=bPub;data.lower=aPub<bPub?aPub:bPub;q.run=data;
    data.a.syncMembers([member(aPub),member(bPub)]);data.b.syncMembers([member(aPub),member(bPub)]);
    await Promise.all([data.a.joinVoice(),data.b.joinVoice()]);
+   data.joined=true;releaseOffer();
   };
   window.qa.stats=async()=>{
    const q=window.qa.run;const read=async m=>{let samples=0,bytes=0,energy=0,state='none';for(const peer of m.peers.values()){state=peer.pc.connectionState;(await peer.pc.getStats()).forEach(s=>{if(s.type==='inbound-rtp'&&(s.kind==='audio'||s.mediaType==='audio')){samples+=s.totalSamplesReceived||0;bytes+=s.bytesReceived||0;energy+=s.totalAudioEnergy||0;}});}return {samples,bytes,energy,state};};
-   return {a:await read(q.a),b:await read(q.b),early:q.early,offers:[...q.offers],answers:[...q.answers],lower:q.lower,errors:[...q.errors]};
+   return {a:await read(q.a),b:await read(q.b),early:q.early,earlyWitness:q.earlyWitness,offerReleased:q.offerReleased,heldOffer:!!q.heldOffer,offers:[...q.offers],answers:[...q.answers],lower:q.lower,errors:[...q.errors]};
   };
-  window.qa.stop=()=>{const q=window.qa.run;for(const timer of q.timers)clearTimeout(timer);const tracks=[...q.a.micStream.getTracks(),...q.b.micStream.getTracks()];q.a.dispose();q.b.dispose();q.audio.forEach(a=>a.remove());return tracks.every(t=>t.readyState==='ended');};
+  window.qa.stop=()=>{const q=window.qa.run;const tracks=[...q.a.micStream.getTracks(),...q.b.micStream.getTracks()];q.a.dispose();q.b.dispose();q.audio.forEach(a=>a.remove());return tracks.every(t=>t.readyState==='ended');};
  });
  for(let trial=1;trial<=3;trial++){
   await page.evaluate(reverse=>window.qa.start(reverse),trial%2===0);
@@ -47,7 +66,7 @@ try{
   const first=await page.evaluate(()=>window.qa.stats());await page.waitForTimeout(500);const second=await page.evaluate(()=>window.qa.stats());
   console.log('VOICE ORDER DIAGNOSTIC',trial,JSON.stringify({first,second}));
   check('trial '+trial+' deterministic single initial voice offer, no glare',second.offers.length===1&&second.offers[0]===second.lower&&second.answers.length===1);
-  check('trial '+trial+' candidate before remote peer buffered and actual RTP audio both ways',second.early>0&&second.a.bytes>first.a.bytes&&second.b.bytes>first.b.bytes&&second.a.samples>first.a.samples&&second.b.samples>first.b.samples&&second.a.energy>0&&second.b.energy>0&&second.errors.length===0);
+  check('trial '+trial+' candidate before remote peer buffered and actual RTP audio both ways',second.early>0&&second.earlyWitness?.from===second.lower&&second.earlyWitness.noRemotePeer&&second.earlyWitness.offerNotDelivered&&second.earlyWitness.queued&&second.offerReleased&&second.a.bytes>first.a.bytes&&second.b.bytes>first.b.bytes&&second.a.samples>first.a.samples&&second.b.samples>first.b.samples&&second.a.energy>0&&second.b.energy>0&&second.errors.length===0);
   check('trial '+trial+' dispose ends both actual mic tracks',await page.evaluate(()=>window.qa.stop()));
  }
  // Candidate storage is deliberately bounded and only current signed roster
