@@ -60,7 +60,7 @@ pub fn responder_shared_secret(
     derive(&ikm)
 }
 
-fn derive(ikm: &[u8]) -> Result<[u8; 32], String> {
+pub(crate) fn derive(ikm: &[u8]) -> Result<[u8; 32], String> {
     let salt = Salt::new(HKDF_SHA256, &[0u8; 32]);
     let prk = salt.extract(ikm);
     let okm = prk.expand(&[X3DH_INFO], X3dhKeyType).map_err(|_| "HKDF expand failed".to_string())?;

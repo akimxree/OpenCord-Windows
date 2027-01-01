@@ -10,6 +10,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 mod storage;
 mod e2ee;
+#[allow(dead_code)] // Pure protected core; IPC wiring is a separate stage.
+mod protected_lifecycle;
 mod updates;
 mod remote_control;
 mod p2p;
