@@ -4,7 +4,7 @@
 // signaling channel for voice and screen sharing. No OpenCord HTTP or
 // WebSocket API is used.
 import { invoke } from '@tauri-apps/api/core';
-import { RecordedMediaTransport } from './recordedMediaTransport';
+import { RecordedMediaTransport, type RecordedMediaRemovalReason } from './recordedMediaTransport';
 import type { RecordedMediaEntry, RecordedMediaKind } from './protocol';
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
 import {
@@ -34,7 +34,7 @@ export type SessionEvents = {
   onTtlAccept?: (request:TtlRequest,senderName:string)=>Promise<TtlAcceptance>;
   onTtlLoad?: (roomId:string)=>Promise<TtlEntry[]>;
   onRecordedMedia?: (entry:RecordedMediaEntry)=>void;
-  onRecordedMediaExpired?: (ids:string[])=>void;
+  onRecordedMediaExpired?: (ids:string[],reason?:RecordedMediaRemovalReason)=>void;
   onRecordedNative?: (command:string,args:Record<string,unknown>)=>Promise<unknown>;
 };
 
@@ -112,7 +112,7 @@ export class P2PSession {
     this.events = events;
     if(account.id){
       const peer=(l:PeerLink|null)=>l?.channelOpen&&l.dc&&l.dc.readyState==='open'?{pub:l.pub,account:l.verifiedAccountId??(role==='guest'?this.expectedHostAccountId??'':''),channel:l.dc}:null;
-      this.recorded=new RecordedMediaTransport({identity,roomId:invite.roomId,key:roomKey,account:account.id,host:invite.hostPub,isHost:role==='host',name:myName,live:()=>this.scheduledLive(),hostPeer:()=>this.hostAccountVerified?peer(this.hostLink):null,peers:()=>[...this.peers.values()].map(peer).filter((p):p is NonNullable<typeof p>=>!!p),authorize:(p,send)=>{const l=this.peers.get(p.pub);return !!l&&l.dc===p.channel&&l.channelOpen&&l.verifiedAccountId===p.account&&this.memberAccounts.get(p.pub)===p.account&&!this.banned.has(p.pub)&&this.memberRoles.has(p.pub)&&(!send||this.canPublish(p.pub,'chat'));},persist:()=>this.persist(),memberName:p=>this.peers.get(p.pub)?.name??'Member',onEntry:e=>this.events.onRecordedMedia?.(e),onExpired:ids=>this.events.onRecordedMediaExpired?.(ids),native:events.onRecordedNative});
+      this.recorded=new RecordedMediaTransport({identity,roomId:invite.roomId,key:roomKey,account:account.id,host:invite.hostPub,isHost:role==='host',name:myName,live:()=>this.scheduledLive(),hostPeer:()=>this.hostAccountVerified?peer(this.hostLink):null,peers:()=>[...this.peers.values()].map(peer).filter((p):p is NonNullable<typeof p>=>!!p),authorize:(p,send)=>{const l=this.peers.get(p.pub);return !!l&&l.dc===p.channel&&l.channelOpen&&l.verifiedAccountId===p.account&&this.memberAccounts.get(p.pub)===p.account&&!this.banned.has(p.pub)&&this.memberRoles.has(p.pub)&&(!send||this.canPublish(p.pub,'chat'));},persist:()=>this.persist(),memberName:p=>this.peers.get(p.pub)?.name??'Member',onEntry:e=>this.events.onRecordedMedia?.(e),onExpired:(ids,reason)=>this.events.onRecordedMediaExpired?.(ids,reason),native:events.onRecordedNative});
     }
     if (role === 'host') {
       this.memberRoles.set(identity.pub, ['owner']);
@@ -217,6 +217,7 @@ export class P2PSession {
     const active=this.peers.get(link.pub)===link;
     if(active){this.peers.delete(link.pub);this.voiceState.delete(link.pub);}
     if(this.pending.get(link.pub)===link)this.pending.delete(link.pub);
+    if(link.dc&&link.verifiedAccountId)this.recorded?.peerDisconnected({pub:link.pub,account:link.verifiedAccountId,channel:link.dc});
     link.channelOpen=false;
     try{link.dc?.close();link.pc.close();}catch{/* already closed */}
     if(active)void this.publishRoster();
@@ -228,7 +229,7 @@ export class P2PSession {
       if(this.closed||this.kicked||!this.isCurrentLink(link))return;
       if(link.pc.connectionState==='failed'||link.pc.connectionState==='closed'){
         if(this.role==='host')this.retireHostLink(link);
-        else{link.channelOpen=false;this.failScheduledPending();this.clearTtlPending();this.events.onStatus('Соединение с владельцем потеряно.');}
+        else{link.channelOpen=false;this.failScheduledPending();this.clearTtlPending();this.recorded?.cancelOpen();this.events.onStatus('Соединение с владельцем потеряно.');}
         this.events.onError('WebRTC-соединение не установлено. Проверьте сеть и повторите подключение.');
       }
     };
@@ -315,7 +316,7 @@ export class P2PSession {
         if(wasActive)this.events.onStatus('Участник '+link.name+' отключился.');
         else this.events.onError('Канал подключения закрыт. Участник может повторить подключение.');
       } else if (!this.kicked) {
-        this.failScheduledPending();this.clearTtlPending();
+        this.failScheduledPending();this.clearTtlPending();this.recorded?.cancelOpen();
         this.events.onStatus('Соединение с владельцем сообщества закрыто.');
         this.events.onError('Соединение закрыто. Повторите подключение.');
       }
@@ -590,6 +591,8 @@ export class P2PSession {
           || (this.expectedHostAccountId !== undefined && owner.accountId !== this.expectedHostAccountId)) return;
         this.rosterEpoch = roster.epoch;
         this.roleDefs = roster.roleDefs ?? DEFAULT_ROLES;
+        const myPriorRoles=this.memberRoles.get(this.identity.pub)?.slice().sort().join(',');const myNewRoles=(self.roles??['member']).slice().sort().join(',');
+        if(myPriorRoles!==undefined&&myPriorRoles!==myNewRoles)this.recorded?.cancelOpen();
         this.memberRoles.clear();
         this.mutedSet.clear();
         for (const member of roster.members) {
@@ -1030,13 +1033,14 @@ export class P2PSession {
   }
   supportsRecordedMedia():boolean{return !!this.recorded&&this.scheduledLive()&&(this.role==='host'||this.hostAccountVerified&&!!this.hostLink?.channelOpen);}
   async sendRecordedMedia(blob:Blob,kind:RecordedMediaKind,durationMs:number,viewOnce:boolean):Promise<void>{if(!this.recorded||!this.supportsRecordedMedia()||!this.canPublish(this.identity.pub,'chat'))throw Error('Recorded media unavailable.');await this.recorded.send(blob,kind,durationMs,viewOnce);}
+  cancelRecordedMediaOpen(mediaId?:string):void{this.recorded?.cancelOpen(mediaId);}
   async openRecordedMedia(mediaId:string):Promise<Blob>{if(!this.recorded||!this.supportsRecordedMedia())throw Error('Recorded media unavailable.');return this.recorded.open(mediaId);}
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.recorded?.close();
     if(this.ttlTimer!==null){clearTimeout(this.ttlTimer);this.ttlTimer=null;}
-    this.failScheduledPending();this.clearTtlPending();
+    this.failScheduledPending();this.clearTtlPending();this.recorded?.cancelOpen();
     for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }
     for (const pending of this.pending.values()) { try { pending.pc.close(); } catch { /* already closed */ } }
     if (this.hostLink) { try { this.hostLink.dc?.close(); this.hostLink.pc.close(); } catch { /* already closed */ } }

@@ -20,15 +20,15 @@ async function client(id){
   const q={protocol,P2PSession,identity,account:{id,username:id,displayName:id},records:[],messages:[],rosters:[],session:null,
    ledger:new Map(),gate:null,arrived:0,fail:false,sent:null};
   const purge=()=>{for(const r of q.ledger.values())if(r.expiresAt<=Date.now())r.entry=null;};
-  q.media=[];q.rows=new Map();q.streams=new Map();q.reads=[];q.commands=[];
-  q.events={onRecordedMedia:e=>q.media.push(e),onRecordedMediaExpired:ids=>q.media=q.media.filter(e=>!ids.includes(e.id)),onRecordedNative:async(cmd,a)=>{
+  q.media=[];q.removals=[];q.claimGate=null;q.readGate=null;q.rows=new Map();q.streams=new Map();q.reads=[];q.commands=[];
+  q.events={onRecordedMedia:e=>q.media.push(e),onRecordedMediaExpired:(ids,reason)=>{q.removals.push({ids,reason});q.media=q.media.filter(e=>!ids.includes(e.id));},onRecordedNative:async(cmd,a)=>{
     q.commands.push(cmd);const rows=q.rows,streams=q.streams;const record=q.records.at(-1);
     if(cmd==='p2p_media_list')return [...rows.values()].filter(r=>r.entry).map(r=>({entry:r.entry,recipients:r.recipients,claimedAccounts:r.claims}));
     if(cmd==='p2p_media_begin'){const r=a.request; if(!protocol.validRecordedRequest(r)||!(await identity.verify(r.senderPub,protocol.recordedRequestPayload(r),r.signature)))throw Error('signature');const uploadId=crypto.randomUUID();rows.set(r.clientId,{r,name:a.senderName,uploadId,parts:[],claims:[]});return{uploadId,offer:null,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
     if(cmd==='p2p_media_append'){const r=rows.get(a.mediaId);if(!r||r.uploadId!==a.uploadId||a.senderPub!==r.r.senderPub||a.index!==r.parts.length)throw Error('bad append');r.parts.push(b64ToBytes(a.data));return;}
     if(cmd==='p2p_media_finish'){const r=rows.get(a.mediaId);if(!r||r.uploadId!==a.uploadId)throw Error('bad finish');const b=new Blob(r.parts);const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('');if(b.size!==r.r.size||digest!==r.r.sha256)throw Error('digest');const ts=Date.now(),e={id:r.r.clientId,roomId:r.r.roomId,from:r.r.senderPub,senderAccountId:r.r.senderAccountId,name:r.name,kind:r.r.kind,mime:r.r.mime,size:r.r.size,durationMs:r.r.durationMs,viewOnce:r.r.viewOnce,ts,expiresAt:r.r.viewOnce?ts+86400000:253402300799999,hostProof:'',sha256:r.r.sha256};e.hostProof=await identity.sign(protocol.recordedOfferPayload(e));r.entry=e;r.recipients=record.hostState.memberAccounts.map(([pubKey,accountId])=>({pubKey,accountId}));return {entry:e,recipients:r.recipients,claimedAccounts:r.claims};}
-    if(cmd==='p2p_media_claim'){const c=a.claim,r=rows.get(c.mediaId);if(!r?.entry||!r.recipients.some(p=>p.pubKey===c.recipientPub&&p.accountId===c.recipientAccountId)||r.claims.includes(c.recipientAccountId)||!await identity.verify(c.recipientPub,protocol.recordedClaimPayload(c),c.signature))throw Error('bad claim');if(r.entry.viewOnce)r.claims.push(c.recipientAccountId);const streamId=crypto.randomUUID();streams.set(streamId,{r,account:c.recipientAccountId,index:0});return {streamId,entry:r.entry,consumed:r.entry.viewOnce,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
-    if(cmd==='p2p_media_read'){const st=streams.get(a.streamId);if(!st||st.index!==a.index||st.r.entry.viewOnce&&!st.r.claims.includes(st.account))throw Error('not claimed');q.reads.push({account:st.account,index:a.index,claimed:st.r.claims.includes(st.account)});return bytesToB64(st.r.parts[st.index++]);}
+    if(cmd==='p2p_media_claim'){const c=a.claim,r=rows.get(c.mediaId);if(!r?.entry||!r.recipients.some(p=>p.pubKey===c.recipientPub&&p.accountId===c.recipientAccountId)||r.claims.includes(c.recipientAccountId)||!await identity.verify(c.recipientPub,protocol.recordedClaimPayload(c),c.signature))throw Error('bad claim');if(r.entry.viewOnce)r.claims.push(c.recipientAccountId);const streamId=crypto.randomUUID();streams.set(streamId,{r,account:c.recipientAccountId,index:0});if(q.claimGate)await q.claimGate.promise;return {streamId,entry:r.entry,consumed:r.entry.viewOnce,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
+    if(cmd==='p2p_media_read'){const st=streams.get(a.streamId);if(!st||st.index!==a.index||st.r.entry.viewOnce&&!st.r.claims.includes(st.account))throw Error('not claimed');q.reads.push({account:st.account,index:a.index,claimed:st.r.claims.includes(st.account)});if(q.readGate)await q.readGate.promise;return bytesToB64(st.r.parts[st.index++]);}
     if(cmd==='p2p_media_cancel_stream'){streams.delete(a.streamId);return;}
     if(cmd==='p2p_media_abort'){rows.delete(a.mediaId);return;}
     throw Error('unsupported');},onStatus:()=>{},onMessage:e=>{if(!q.messages.some(m=>m.id===e.id))q.messages.push(structuredClone(e));},onExpired:ids=>q.messages=q.messages.filter(m=>!ids.includes(m.id)),
@@ -90,6 +90,31 @@ try{
  pass(await ev(host,async()=>{const q=window.qa,c=document.createElement('canvas');c.width=4097;c.height=1;const b=await new Promise(r=>c.toBlob(r,'image/png'));try{await q.session.sendRecordedMedia(b,'photo',0,true);return false;}catch{return true;}}),'photo decoded dimensions rejected before upload');
  pass(await ev(host,async()=>{const q=window.qa,c=document.createElement('canvas');c.width=2;c.height=2;const b=await new Promise(r=>c.toBlob(r,'image/png'));try{await q.session.sendRecordedMedia(b,'photo',0,false);return false;}catch{return true;}}),'ordinary photo cannot enter protected transport');
  pass(await ev(host,async()=>{const q=window.qa;try{await q.session.sendRecordedMedia(new Blob(['<svg/>'],{type:'image/svg+xml'}),'photo',0,true);return false;}catch{return true;}}),'non-allowlisted photo denied');
+
+ // Cancel after durable one-view claim but before any byte; simulated hide
+ // event exercises native UI's cancellation entry point without physical data.
+ await ev(host,async()=>{const q=window.qa,b=new Uint8Array(256*1024);b.set([0x1a,0x45,0xdf,0xa3]);await q.session.sendRecordedMedia(new Blob([b],{type:'audio/webm'}),'audio',1000,true);});
+ await observer.page.waitForFunction(()=>window.qa.media.some(e=>e.kind==='audio'&&e.durationMs===1000),null,{timeout:15000});const cancelled=await ev(observer,()=>window.qa.media.find(e=>e.kind==='audio'&&e.durationMs===1000).id);
+ const countBefore=await ev(host,()=>window.qa.reads.length);
+ await ev(host,()=>{const q=window.qa;let resolve;q.claimGate={promise:new Promise(r=>resolve=r),resolve};});
+ await ev(observer,id=>{const q=window.qa;q.cancelledResult='pending';q.session.openRecordedMedia(id).then(()=>q.cancelledResult='opened',()=>q.cancelledResult='rejected');},cancelled);
+ await host.page.waitForFunction(id=>window.qa.rows.get(id)?.claims.includes('observer'),cancelled,{timeout:10000});
+ await ev(observer,()=>{Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));});
+ await ev(host,()=>{window.qa.claimGate.resolve();window.qa.claimGate=null;});
+ await observer.page.waitForFunction(()=>window.qa.cancelledResult!=='pending',null,{timeout:10000});
+ pass(await ev(observer,()=>window.qa.cancelledResult)==='rejected'&&await ev(host,()=>window.qa.reads.length)===countBefore,'hide after durable claim prevents first byte and returns no Blob');
+ pass(await ev(observer,id=>window.qa.removals.some(r=>r.reason==='consumed'&&r.ids.includes(id)),cancelled),'confirmed inventory consumption distinguished from actual expiry');
+ await ev(observer,()=>{delete document.visibilityState;});
+ pass(await ev(observer,async id=>{try{await window.qa.session.openRecordedMedia(id);return false;}catch{return true;}},cancelled),'cancelled one-view cannot be restored');
+ // Ordinary recording cancel mid-read can be opened again explicitly.
+ await ev(host,()=>{const q=window.qa;let resolve;q.readGate={promise:new Promise(r=>resolve=r),resolve};});const readBefore=await ev(host,()=>window.qa.reads.length);
+ await ev(observer,id=>{const q=window.qa;q.cancelledResult='pending';q.session.openRecordedMedia(id).then(()=>q.cancelledResult='opened',()=>q.cancelledResult='rejected');},normal);
+ await host.page.waitForFunction(n=>window.qa.reads.length>n,readBefore,{timeout:10000});
+ await ev(observer,id=>window.qa.session.cancelRecordedMediaOpen(id),normal);
+ await ev(host,()=>{window.qa.readGate.resolve();window.qa.readGate=null;});
+ await observer.page.waitForFunction(()=>window.qa.cancelledResult!=='pending',null,{timeout:10000});
+ pass(await ev(observer,()=>window.qa.cancelledResult)==='rejected'&&await ev(host,()=>window.qa.reads.length)===readBefore+1,'cancel mid-read stops subsequent blocks');
+ await new Promise(r=>setTimeout(r,200));pass(await ev(observer,async id=>(await window.qa.session.openRecordedMedia(id)).type==='video/mp4',normal),'ordinary media can explicitly reopen after cancel');
  await ev(guest,()=>window.qa.session.close());await ev(host,()=>window.qa.session.close());await ev(observer,()=>window.qa.session.close());
  console.log('P2P recorded: '+count+' checks passed');
 }finally{await browser.close();}
