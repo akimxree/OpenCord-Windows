@@ -1,3 +1,5 @@
+import { DeferredRecordedVideo } from '../chat/DeferredRecordedVideo';
+import { isDeferredRecordedVideo } from '../chat/recordedVideo';
 import type { PlaybackBinding } from '../chat/sequentialPlayback';
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import { useSurfaceEntrance } from '../../hooks/useSurfaceEntrance';
@@ -107,12 +109,12 @@ export function CallChatPanel({
                   const isAudio = attachment.mimeType.startsWith('audio/');
                   const AttachmentIcon = isImage ? FileImage : isVideo ? Film : File;
                   const preview = attachmentPreviews[attachment.id];
-                  return <div className={`attachment-card${preview ? ' attachment-card--preview' : ''}`} key={attachment.id}>
+                  return <div className={`attachment-card${preview || isDeferredRecordedVideo(attachment) ? ' attachment-card--preview' : ''}`} key={attachment.id}>
                     {preview && isImage
                       ? <button type="button" className="attachment-image-preview" onClick={() => onPreviewAttachment(preview, attachment.originalFilename)} title={t('chat.openImage')}><img src={preview} alt={attachment.originalFilename} loading="lazy" /></button>
                       : preview && isVideo
                         ? <MediaPlayer className="attachment-video-preview" src={preview} kind="video" label={attachment.originalFilename} playback={bindPlayback?.(attachment)}/>
-                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback?.(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
+                        : preview && isAudio ? <MediaPlayer className="attachment-audio-preview" src={preview} kind="audio" label={attachment.originalFilename} playback={bindPlayback?.(attachment)}/> : isDeferredRecordedVideo(attachment) ? <DeferredRecordedVideo attachment={attachment} accountId={currentUserId} playback={bindPlayback?.(attachment)}/> : <span className="attachment-icon"><AttachmentIcon size={18} /></span>}
                     <span className="attachment-info"><strong title={attachment.originalFilename}>{attachment.originalFilename}</strong><small>{formatBytes(attachment.sizeBytes)}</small></span>
                     <button type="button" className="attachment-download" title={t('chat.downloadFile')} aria-label={t('chat.downloadNamed', { name: attachment.originalFilename })} onClick={() => onDownloadAttachment(attachment)}><Download size={15} /></button>
                   </div>;

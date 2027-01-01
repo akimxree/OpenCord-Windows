@@ -208,3 +208,9 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
   .oc-runtime--desktop .p2p-room {flex:0 0 auto;min-height:auto;grid-template-rows:auto auto;}
   .oc-runtime--desktop .p2p-chat {max-height:420px;}
 }
+
+/* Large recorded video is fetched only by explicit play or active sequence. */
+.recorded-video-deferred {display:grid;place-items:start;gap:6px;min-width:0;max-width:100%;}
+.recorded-video-deferred .oc-btn {display:flex;align-items:center;gap:6px;white-space:normal;min-width:0;max-width:100%;}
+.recorded-video-deferred small {color:var(--oc-danger);font-size:12px;}
+.media-recorder > p {text-align:center;justify-content:center;}

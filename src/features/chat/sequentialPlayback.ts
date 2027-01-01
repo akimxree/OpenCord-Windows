@@ -33,26 +33,62 @@ class SequenceController {
   private tracks: Track[] = [];
   private preferences = defaults();
   private nodes = new Map<string, HTMLMediaElement>();
+  private lazy = new Map<string,{load:(isCurrent:()=>boolean)=>Promise<void>;release:()=>void}>();
+  private pending: { binding:PlaybackBinding; automatic:boolean } | null = null;
   private active: { scope: string; id: string; node: HTMLMediaElement } | null = null;
   private key(binding: PlaybackBinding) { return JSON.stringify([binding.scope, binding.id]); }
   configure(scope: string | null, tracks: Track[], preferences: PlaybackPreferences) {
     if (this.scope !== scope || (this.active && !tracks.some(track => track.id === this.active!.id))) this.stop();
     this.scope = scope; this.tracks = tracks; this.preferences = preferences;
+    if (this.pending?.automatic&&!this.canAdvance(this.pending.binding)) this.pending=null;
   }
   register(binding: PlaybackBinding, node: HTMLMediaElement) {
     const key = this.key(binding); this.nodes.set(key, node);
+    const pending=this.pending;
+    if(pending&&this.key(pending.binding)===key)queueMicrotask(()=>{
+      // A development StrictMode layout-effect setup/cleanup/setup may occur
+      // before paint. Start only after the actual registered node is stable.
+      if(this.pending!==pending||this.nodes.get(key)!==node||this.scope!==binding.scope)return;
+      this.pending=null;if(!pending.automatic||this.canAdvance(binding))this.startNode(binding,node);
+    });
+    const source=node.getAttribute('src');
     return () => {
-      if (this.active?.node === node) this.stop();
       if (this.nodes.get(key) === node) this.nodes.delete(key);
+      // StrictMode re-registers the same connected node during its effect
+      // replay. Do not pause that node; a real unmount or new source still
+      // cancels before the next task and cannot trigger another playback.
+      queueMicrotask(()=>{
+        if(this.active?.node===node && (this.nodes.get(key)!==node||!node.isConnected||source!==node.getAttribute('src')))this.stop();
+      });
     };
   }
+  registerLazy(binding:PlaybackBinding, load:(isCurrent:()=>boolean)=>Promise<void>,release:()=>void) {
+    const key=this.key(binding), entry={load,release};this.lazy.set(key,entry);
+    return ()=>{if(this.lazy.get(key)===entry)this.lazy.delete(key);if(this.pending&&this.key(this.pending.binding)===key)this.pending=null;};
+  }
+  private releaseOthers(binding:PlaybackBinding) {for(const [key,entry] of this.lazy)if(key!==this.key(binding))entry.release();}
+  private canAdvance(binding:PlaybackBinding) {const kind=this.tracks.find(track=>track.id===binding.id)?.kind;return this.scope===binding.scope&&!!kind&&this.preferences[kind];}
+  request(binding:PlaybackBinding, automatic=false) {
+    if(this.scope!==binding.scope || document.visibilityState === 'hidden' || (automatic&&!this.canAdvance(binding)))return;
+    this.stop();this.releaseOthers(binding);
+    const node=this.nodes.get(this.key(binding));if(node){this.startNode(binding,node);return;}
+    const entry=this.lazy.get(this.key(binding));if(!entry)return;
+    const pending={binding,automatic};this.pending=pending;const valid=()=>this.pending===pending&&this.scope===binding.scope&&document.visibilityState!=='hidden'&&(!automatic||this.canAdvance(binding));
+    void entry.load(valid).catch(()=>{if(this.pending===pending)this.pending=null;});
+  }
+  private startNode(binding:PlaybackBinding,node:HTMLMediaElement) {
+    if(node.error||!this.begin(binding,node))return;
+    if(node.ended||node.currentTime>0)try{node.currentTime=0;}catch{this.interrupted(node);return;}
+    void node.play().catch(()=>this.interrupted(node));
+  }
   stop() {
-    const prior = this.active; this.active = null;
+    const prior = this.active; this.active = null; this.pending=null;
     if (prior) prior.node.pause();
   }
   begin(binding: PlaybackBinding, node: HTMLMediaElement): boolean {
     if (this.scope !== binding.scope || this.nodes.get(this.key(binding)) !== node || !node.isConnected || document.visibilityState === 'hidden') return false;
     if (this.active?.node !== node) this.stop();
+    this.releaseOthers(binding);
     this.active = { scope: binding.scope, id: binding.id, node };
     return true;
   }
@@ -69,13 +105,8 @@ class SequenceController {
     const next = this.tracks.slice(index + 1).find(track => track.kind === kind);
     if (!next) return;
     const nextBinding = { controller: this, scope: binding.scope, id: next.id };
-    const target = this.nodes.get(this.key(nextBinding));
-    // Never auto-fetch, skip an unavailable next clip or open an unrelated UI.
-    if (!target || !target.isConnected || target.error || !this.begin(nextBinding, target)) return;
-    if (target.ended || target.currentTime > 0) {
-      try { target.currentTime = 0; } catch { this.interrupted(target); return; }
-    }
-    void target.play().catch(() => this.interrupted(target));
+    // Load only the next authorized recorded video, if its dedicated lazy card exists.
+    this.request(nextBinding,true);
   }
 }
 export function useSequentialPlayback(scope: string | null, tracks: Track[], preferences: PlaybackPreferences) {

@@ -4322,26 +4322,150 @@ async fn attachments_upload_clipboard(
     finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await
 }
 
+fn recorded_upload_format(mime_type:&str)->Result<(&'static str,usize),String>{
+    match mime_type { "audio/webm"=>Ok(("voice",8*1024*1024)),"video/webm"=>Ok(("video-message",50*1024*1024)),_=>Err("Unsupported recording format.".into()) }
+}
+async fn upload_recorded_bytes(app:tauri::AppHandle,conversation_id:String,mime_type:String,bytes:&[u8],scope:AccountCacheSession)->Result<AttachmentUploadResult,String>{
+    let (prefix,_)=recorded_upload_format(&mime_type)?;
+    if !valid_resource_id(&conversation_id){return Err("Invalid conversation id.".into());}
+    let filename=format!("{prefix}-{}.webm",uuid::Uuid::new_v4());
+    validate_recorded_media_size(&filename,&mime_type,bytes.len() as u64)?;
+    if !recorded_media_magic(bytes,&mime_type){return Err("Invalid WebM recording.".into());}
+    verify_cache_session(&scope)?;
+    let (encrypted,key)=encrypt_attachment_bytes(bytes)?;
+    verify_cache_session(&scope)?;
+    let uploaded=upload_attachment_data(app.clone(),conversation_id.clone(),"encrypted-file".into(),"application/octet-stream".into(),encrypted,true).await?;
+    verify_cache_session(&scope)?;
+    let attachment_id=uploaded.attachment.id.clone();
+    let mut result=finalize_encrypted_attachment(&app,&conversation_id,&filename,&mime_type,&attachment_id,&key,uploaded).await?;
+    verify_cache_session(&scope)?;
+    result.attachment.original_filename=filename;
+    result.attachment.mime_type=mime_type;
+    Ok(result)
+}
 #[tauri::command]
-async fn attachments_upload_recorded(app: tauri::AppHandle, conversation_id: String, mime_type: String, data_base64: String) -> Result<AttachmentUploadResult, String> {
+async fn attachments_upload_recorded(app:tauri::AppHandle,conversation_id:String,mime_type:String,data_base64:String,owner_id:Option<String>)->Result<AttachmentUploadResult,String>{
     use base64::Engine;
-    const LIMIT: usize = 19 * 1024 * 1024;
-    let prefix = match mime_type.as_str() {
-        "audio/webm" => "voice",
-        "video/webm" => "video-message",
-        _ => return Err("Unsupported recording format.".to_string()),
-    };
-    if !valid_resource_id(&conversation_id) { return Err("Invalid conversation id.".into()); }
-    if data_base64.len() > LIMIT.div_ceil(3) * 4 { return Err("Recording exceeds the 19 MiB limit.".into()); }
-    let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64.as_bytes()).map_err(|_| "Invalid recording.".to_string())?;
-    if bytes.len() < 4 || bytes.len() > LIMIT || !bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]) { return Err("Invalid WebM recording.".into()); }
-    let filename = format!("{prefix}-{}.webm", uuid::Uuid::new_v4());
-    let (encrypted,key) = encrypt_attachment_bytes(&bytes)?;
-    let uploaded = upload_attachment_data(app.clone(),conversation_id.clone(),"encrypted-file".into(),"application/octet-stream".into(),encrypted,true).await?;
-    let attachment_id = uploaded.attachment.id.clone();
-    finalize_encrypted_attachment(&app,&conversation_id,&filename,&mime_type,&attachment_id,&key,uploaded).await
+    let scope=current_cache_session(owner_id.as_deref())?;
+    let (_,limit)=recorded_upload_format(&mime_type)?;
+    // Legacy/small recording upload only. Large videos use binary IPC.
+    let cap=limit.min(19*1024*1024);
+    if data_base64.len()>cap.div_ceil(3)*4{return Err("Recording exceeds its size limit.".into());}
+    let bytes=base64::engine::general_purpose::STANDARD.decode(data_base64.as_bytes()).map_err(|_|"Invalid recording.".to_string())?;
+    if bytes.len()>cap{return Err("Recording exceeds its size limit.".into());}
+    drop(data_base64);
+    upload_recorded_bytes(app,conversation_id,mime_type,&bytes,scope).await
+}
+#[tauri::command]
+async fn attachments_upload_recorded_binary(app:tauri::AppHandle,request:tauri::ipc::Request<'_>)->Result<AttachmentUploadResult,String>{
+    static SLOT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+    let _slot=SLOT.try_acquire().map_err(|_|"Another recording is uploading.".to_string())?;
+    let headers=request.headers();
+    let get=|name:&str|headers.get(name).and_then(|v|v.to_str().ok()).map(str::to_owned).ok_or_else(||"Invalid recording parameters.".to_string());
+    let conversation_id=get("x-opencord-conversation")?;let mime_type=get("x-opencord-recording-mime")?;let account_id=get("x-opencord-account")?;
+    let scope=current_cache_session(Some(&account_id))?;
+    let tauri::ipc::InvokeBody::Raw(bytes)=request.body() else{return Err("Invalid binary recording.".into());};
+    upload_recorded_bytes(app,conversation_id,mime_type,bytes,scope).await
 }
 
+const RECORDED_VIDEO_MAX_PLAIN: u64 = 50 * 1024 * 1024;
+const RECORDED_VIDEO_MAX_WIRE: u64 = 52 * 1024 * 1024;
+fn recorded_video_metadata(filename: &str, mime: &str) -> bool {
+    let Some((stem, extension)) = filename.rsplit_once('.') else { return false; };
+    let Some(id) = stem.strip_prefix("video-message-") else { return false; };
+    if uuid::Uuid::parse_str(id).ok().is_none_or(|value|value.hyphenated().to_string()!=id) { return false; }
+    matches!((mime,extension), ("video/webm","webm") | ("video/mp4","mp4"))
+}
+fn recorded_voice_metadata(filename:&str,mime:&str)->bool {
+    let Some((stem,extension))=filename.rsplit_once('.') else {return false;};
+    let Some(id)=stem.strip_prefix("voice-") else {return false;};
+    if uuid::Uuid::parse_str(id).ok().is_none_or(|value|value.hyphenated().to_string()!=id){return false;}
+    matches!((mime,extension),("audio/webm","webm")|("audio/mp4","m4a"))
+}
+fn validate_recorded_media_size(filename:&str,mime:&str,size:u64)->Result<(),String>{
+    let limit=if recorded_video_metadata(filename,mime){RECORDED_VIDEO_MAX_PLAIN}else if recorded_voice_metadata(filename,mime){8*1024*1024}else{return Err("Invalid recorded media metadata.".into());};
+    if size==0||size>limit{return Err("Recorded media exceeds its size limit.".into());}Ok(())
+}
+fn recorded_media_magic(bytes:&[u8],mime:&str)->bool {
+    match mime {"audio/webm"=>recorded_video_magic(bytes,"video/webm"),"audio/mp4"=>recorded_video_magic(bytes,"video/mp4"),_=>recorded_video_magic(bytes,mime)}
+}
+fn recorded_video_magic(bytes: &[u8], mime: &str) -> bool {
+    match mime {
+        "video/webm" => bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]),
+        "video/mp4" => bytes.len()>=12 && &bytes[4..8]==b"ftyp",
+        _ => false,
+    }
+}
+#[tauri::command]
+async fn attachments_preview_recorded(app: tauri::AppHandle, message_id: String, attachment_id: String, account_id: String) -> Result<tauri::ipc::Response,String> {
+    static PREVIEW_SLOT:tokio::sync::Semaphore=tokio::sync::Semaphore::const_new(1);
+    let _slot=PREVIEW_SLOT.try_acquire().map_err(|_|"Another recorded video is loading. Try again.".to_string())?;
+    uuid::Uuid::parse_str(&message_id).map_err(|_|"Invalid message ID".to_string())?;
+    uuid::Uuid::parse_str(&attachment_id).map_err(|_|"Invalid attachment ID".to_string())?;
+    let scope=current_cache_session(Some(&account_id))?;
+    let origin=api_base()?; let token=read_session_token()?;
+    verify_cache_session(&scope)?;
+    // Re-check the exact visible attachment against the authenticated server list.
+    let listed=http_client().get(format!("{origin}/attachments")).query(&[("message_id",&message_id)]).bearer_auth(&token).send().await.map_err(|_|"Could not load recorded video.".to_string())?;
+    verify_cache_session(&scope)?;
+    if !listed.status().is_success(){return Err(api_error(listed.status()));}
+    let entries:Vec<AttachmentDto>=listed.json().await.map_err(|_|"Invalid attachment response.".to_string())?;
+    verify_cache_session(&scope)?;
+    let row=entries.iter().find(|row|row.id==attachment_id&&row.message_id==message_id).ok_or_else(||"Recorded video is unavailable.".to_string())?;
+    let wire_size=u64::try_from(row.size_bytes).map_err(|_|"Invalid recorded video size.".to_string())?;
+    if row.original_filename!="encrypted-file" || row.mime_type!="application/octet-stream" || wire_size<=32 || wire_size>RECORDED_VIDEO_MAX_WIRE {return Err("Recorded video is unavailable or too large.".into());}
+    // The true original filename/MIME is authenticated E2EE metadata, not
+    // renderer-supplied values or the server's opaque encrypted-file name.
+    let keys=load_attachment_keys(&app).await?;
+    verify_cache_session(&scope)?;
+    let meta=keys.iter().find(|key|key.attachment_id==attachment_id).ok_or_else(||ATTACHMENT_KEY_MISSING_ERROR.to_string())?;
+    if !recorded_video_metadata(&meta.filename,&meta.mime_type){return Err("Attachment is not a recorded video.".into());}
+    let key=decode_key_32(&meta.key)?; let mime=meta.mime_type.clone(); drop(keys);
+    let mut response=http_client().get(format!("{origin}/attachments/{attachment_id}")).bearer_auth(&token).send().await.map_err(|_|"Could not load recorded video.".to_string())?;
+    verify_cache_session(&scope)?;
+    if !response.status().is_success(){return Err(api_error(response.status()));}
+    if response.content_length()!=Some(wire_size) || response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok())!=Some("application/octet-stream") {return Err("Invalid recorded video response.".into());}
+    let mut encrypted=Vec::with_capacity(wire_size as usize);
+    while let Some(chunk)=response.chunk().await.map_err(|_|"Could not load recorded video.".to_string())? {
+        verify_cache_session(&scope)?;
+        if encrypted.len().saturating_add(chunk.len())>wire_size as usize{return Err("Recorded video exceeds declared size.".into());}
+        encrypted.extend_from_slice(&chunk);
+    }
+    if encrypted.len()!=wire_size as usize{return Err("Recorded video has incomplete content.".into());}
+    let plain=decrypt_attachment_bytes(&key,&encrypted)?; drop(encrypted);
+    if plain.len() as u64>RECORDED_VIDEO_MAX_PLAIN || !recorded_video_magic(&plain,&mime){return Err("Invalid recorded video format or size.".into());}
+    verify_cache_session(&scope)?;
+    // Binary Tauri IPC avoids the 4/3 expansion and duplicate base64 strings.
+    Ok(tauri::ipc::Response::new(plain))
+}
+
+#[cfg(test)]
+mod recorded_video_preview_tests {
+    use super::*;
+    #[test]
+    fn dedicated_preview_checks_exact_metadata_and_magic() {
+        assert!(recorded_video_metadata("video-message-00000000-0000-4000-8000-000000000001.webm","video/webm"));
+        assert!(recorded_video_metadata("video-message-00000000-0000-4000-8000-000000000001.mp4","video/mp4"));
+        assert!(!recorded_video_metadata("video-message-00000000-0000-4000-8000-000000000001.mp4","video/webm"));
+        assert!(!recorded_video_metadata("movie.mp4","video/mp4"));
+        assert!(!recorded_video_metadata("video-message-fake.mp4","video/mp4"));
+        assert!(!recorded_video_metadata("voice-00000000-0000-4000-8000-000000000001.webm","video/webm"));
+        assert!(recorded_video_magic(&[0x1a,0x45,0xdf,0xa3],"video/webm"));
+        assert!(recorded_video_magic(&[0,0,0,16,b'f',b't',b'y',b'p',0,0,0,0],"video/mp4"));
+        assert!(!recorded_video_magic(b"not a container","video/mp4"));
+        assert_eq!(RECORDED_VIDEO_MAX_PLAIN,50*1024*1024);
+        assert_eq!(RECORDED_VIDEO_MAX_WIRE,52*1024*1024);
+        let video="video-message-00000000-0000-4000-8000-000000000001.webm";
+        let voice="voice-00000000-0000-4000-8000-000000000001.m4a";
+        assert!(validate_recorded_media_size(video,"video/webm",50*1024*1024).is_ok());
+        assert!(validate_recorded_media_size(video,"video/webm",50*1024*1024+1).is_err());
+        assert!(validate_recorded_media_size(voice,"audio/mp4",8*1024*1024).is_ok());
+        assert!(validate_recorded_media_size(voice,"audio/mp4",8*1024*1024+1).is_err());
+        assert!(validate_recorded_media_size(voice,"audio/mp4",0).is_err());
+        assert!(validate_recorded_media_size("ordinary.mp4","video/mp4",1024).is_err());
+        assert!(recorded_media_magic(&[0x1a,0x45,0xdf,0xa3],"audio/webm"));
+    }
+}
 #[tauri::command]
 async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_type: String, owner_id:Option<String>) -> Result<String, String> {
     let scope=current_cache_session(owner_id.as_deref())?;
@@ -4773,7 +4897,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_preview, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send,p2p::p2p_public_key,p2p::p2p_sign,p2p::p2p_verify,p2p::p2p_rooms_load,p2p::p2p_rooms_save,p2p::p2p_controls_load])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send,p2p::p2p_public_key,p2p::p2p_sign,p2p::p2p_verify,p2p::p2p_rooms_load,p2p::p2p_rooms_save,p2p::p2p_controls_load])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

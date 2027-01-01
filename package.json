@@ -48,7 +48,7 @@
     "test:ui:054": "node tests/ui-v054-identity.mjs",
     "test:ui:communities": "node tests/p2p-persistence.mjs && node tests/ui-community-054.mjs && node tests/ui-community-cross-selection-054.mjs && node tests/p2p-voice-order-054.mjs && node tests/ui-community-devices-054.mjs && node tests/ui-community-member-voice-054.mjs && node tests/p2p-files-054.mjs",
     "test:ui:060": "node tests/ui-v060-theme.mjs && node tests/ui-presence-privacy-060.mjs && node tests/ui-avatar-header-060.mjs && node tests/ui-footer-avatar-060.mjs && node tests/ui-rail-geometry-060.mjs && node tests/ui-motion-060.mjs && node tests/ui-surface-profile-060.mjs",
-    "test:ui:061": "node tests/ui-copy-message-061.mjs && node tests/ui-message-playback-061.mjs"
+    "test:ui:061": "node tests/ui-copy-message-061.mjs && node tests/ui-message-playback-061.mjs && node tests/ui-recording-limits-061.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

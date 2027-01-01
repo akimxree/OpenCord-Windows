@@ -1,9 +1,11 @@
 // Actual browser HTMLMediaElement playback with synthetic recording fixtures; no network or user media.
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const syntheticVideo=fs.readFileSync(new URL('./fixtures/recorded-video-synthetic.webm',import.meta.url)).toString('base64');
 const url=process.env.OPENCORD_URL||'http://127.0.0.1:1420/';
 const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',headless:true,args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream']});
-function fixture(){
+function fixture(syntheticVideo){
  localStorage.setItem('opencord.locale','en');localStorage.setItem('opencord.notifyPromptDismissed','1');window.OpenCordPush={getToken:()=> 'fixture-token',requestNotificationPermission:()=>{}};
  const self={id:localStorage.getItem('fixture-account')||'self',username:'alex',displayName:'Alex',status:'online'},sam={id:'sam',username:'sam',displayName:'Sam',status:'online'},bob={id:'bob',username:'bob',displayName:'Bob',status:'online'};
  const specs=[['v1','audio','voice'],['x1','video','video-message'],['generic','audio','song'],['v2','audio','voice'],['x2','video','video-message'],['v3','audio','voice']];
@@ -11,7 +13,7 @@ function fixture(){
  const attachments=Object.fromEntries([...specs,['bv','audio','voice']].map(([id,kind,prefix],i)=>[id,{id:'a-'+id,messageId:id,originalFilename:`${prefix}-00000000-0000-4000-8000-${String(i).padStart(12,'0')}.${kind==='audio'?'wav':'webm'}`,mimeType:kind==='audio'?'audio/wav':'video/webm',sizeBytes:5000,createdAt:new Date(1760000000000+i*60000).toISOString()}]));
  const sampleRate=8000,duration=1.5,buffer=new ArrayBuffer(44+sampleRate*duration*2),data=new DataView(buffer);const chars=(at,s)=>[...s].forEach((c,i)=>data.setUint8(at+i,c.charCodeAt(0)));chars(0,'RIFF');data.setUint32(4,buffer.byteLength-8,true);chars(8,'WAVE');chars(12,'fmt ');data.setUint32(16,16,true);data.setUint16(20,1,true);data.setUint16(22,1,true);data.setUint32(24,sampleRate,true);data.setUint32(28,sampleRate*2,true);data.setUint16(32,2,true);data.setUint16(34,16,true);chars(36,'data');data.setUint32(40,buffer.byteLength-44,true); // Silence, no copyrighted material.
  const audio=URL.createObjectURL(new Blob([buffer],{type:'audio/wav'}));
- let video;const makeVideo=()=>video??=(async()=>{const canvas=document.createElement('canvas');canvas.width=160;canvas.height=90;const ctx=canvas.getContext('2d');ctx.fillStyle='navy';ctx.fillRect(0,0,160,90);const stream=canvas.captureStream(20);const recorder=new MediaRecorder(stream,{mimeType:'video/webm;codecs=vp8'});const chunks=[];recorder.ondataavailable=e=>chunks.push(e.data);const done=new Promise(resolve=>recorder.onstop=()=>resolve(URL.createObjectURL(new Blob(chunks,{type:'video/webm'}))));recorder.start();let i=0;const timer=setInterval(()=>{ctx.fillStyle=i%2?'navy':'teal';ctx.fillRect(0,0,160,90);ctx.fillStyle='white';ctx.fillRect(i%130,10,20,20);i+=7;},50);await new Promise(r=>setTimeout(r,1500));recorder.stop();clearInterval(timer);stream.getTracks().forEach(t=>t.stop());return await done;})();
+ const videoBlob=new Blob([Uint8Array.from(atob(syntheticVideo),v=>v.charCodeAt(0))],{type:'video/webm'});const video=URL.createObjectURL(videoBlob);const makeVideo=()=>video;
  window.playEvents=[];for(const type of ['playing','pause','ended'])document.addEventListener(type,e=>{if(e.target instanceof HTMLMediaElement){const id=e.target.closest('article')?.id;if(id)window.playEvents.push({type,id,time:e.target.currentTime});}},true);
  const callbacks=new Map(),events=new Map();let next=1;window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(n,id){events.set(n,(events.get(n)||[]).filter(v=>v!==id));}};
  window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},transformCallback(cb){const id=next++;callbacks.set(id,cb);return id;},unregisterCallback(id){callbacks.delete(id);},convertFileSrc(p){return p;},invoke:async(cmd,args={})=>{switch(cmd){
@@ -34,7 +36,7 @@ const openSettings=async(page)=>{await page.locator('.rail-item').filter({has:pa
 const closeSettings=async(page)=>{await page.locator('.oc-dialog--av .oc-dialog__close').click();await page.locator('.oc-dialog--av').waitFor({state:'hidden'});};
 try{
  const page=await browser.newPage({viewport:{width:1284,height:840},permissions:['microphone','camera'],reducedMotion:'reduce'});
- const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture);await page.goto(url);await openChat(page);await page.locator('.oc-media-player').nth(5).waitFor();await page.waitForFunction(()=>[...document.querySelectorAll('.message-stream audio,.message-stream video')].every(e=>e.readyState>=1));
+ const errors=[];page.on('pageerror',e=>errors.push(String(e)));await page.addInitScript(fixture,syntheticVideo);await page.goto(url);await openChat(page);await page.locator('.oc-media-player').nth(5).waitFor();await page.waitForFunction(()=>[...document.querySelectorAll('.message-stream audio,.message-stream video')].every(e=>e.readyState>=1));
  pass((await plays(page)).length===0,'history load never starts playback');
  await start(page,'v1');await waitEvent(page,'v3','ended');pass(JSON.stringify(await plays(page))===JSON.stringify(['message-v1','message-v2','message-v3']),'real natural voice endings play only subsequent recorded voice messages in order');
  await clear(page);await start(page,'x1');await waitEvent(page,'x2','ended');pass(JSON.stringify(await plays(page))===JSON.stringify(['message-x1','message-x2']),'real natural video endings play only subsequent recorded video messages');
