@@ -56,7 +56,7 @@ export function useProtectedMessages(ctx:Context){
      })();
    }
  },[]);
- const key=ctx.messages.map(m=>`${m.id}:${m.deletedAt??''}:${m.messageLifecycle?.kind??''}:${m.messageLifecycle?.expiresAt??''}:${m.messageLifecycle?.consumedAt??''}`).join('|');
+ const key=ctx.messages.filter(m=>m.messageLifecycle).map(m=>`${m.id}:${m.deletedAt??''}:${m.messageLifecycle?.kind??''}:${m.messageLifecycle?.expiresAt??''}:${m.messageLifecycle?.consumedAt??''}`).join('|');
  useEffect(()=>{
    if(!ctx.visible||!ctx.ownerId||!ctx.conversationId)return;const s=stateRef.current.scope===ctx.scopeKey?stateRef.current:empty(ctx.scopeKey);
    for(const item of ctx.messages.slice(-100)){
@@ -67,16 +67,33 @@ export function useProtectedMessages(ctx:Context){
    void drain();
  },[ctx.scopeKey,ctx.visible,exposureReady,key,drain]);
  useEffect(()=>{
-   const hasProtected=ctx.messages.some(item=>item.messageLifecycle);if(!hasProtected)return;
-   const tick=()=>{const n=Date.now();setNow(n);const items=new Map(active.current.messages.map(item=>[item.id,item]));change(active.current.scopeKey,s=>{
-     let textChanged=false;const texts={...s.texts};for(const id of Object.keys(texts)){const item=items.get(id);const expires=texts[id].expiresAt;if(!item||!liveRef(item,n)||expires&&Date.parse(expires)<=n){delete texts[id];textChanged=true;}}
-     const viewer=s.viewer;const viewerItem=viewer?items.get(viewer.id):undefined;const shouldClose=Boolean(viewer&&(!viewerItem||viewerItem.deletedAt&&!viewerItem.messageLifecycle?.consumedAt||viewerItem.messageLifecycle?.expiresAt&&Date.parse(viewerItem.messageLifecycle.expiresAt)<=n));return textChanged||shouldClose?{...s,texts,viewer:shouldClose?null:viewer}:s;
-   });};tick();const id=window.setInterval(tick,1000);return()=>window.clearInterval(id);
- },[ctx.scopeKey,key]);
+   if(!ctx.visible)return;let timer:number|undefined;
+   // Only live TTL countdowns need a 1s cadence. One-view metadata and viewers
+   // schedule their exact next expiry; permanent, deleted and hidden rows are idle.
+   const expiry=(value:string|null|undefined)=>value==null?Infinity:(Number.isFinite(Date.parse(value))?Date.parse(value):-Infinity);
+   const protectedExpiryTick=()=>{const n=Date.now(),items=new Map(active.current.messages.filter(m=>m.messageLifecycle).map(item=>[item.id,item])),current=stateRef.current;let next=Infinity,countdown=false,hasTimed=false;
+     const consider=(at:number)=>{if(at!==Infinity)hasTimed=true;if(at>n&&Number.isFinite(at))next=Math.min(next,at);};
+     for(const item of items.values()){const life=item.messageLifecycle!;const at=expiry(life.expiresAt);if(at!==Infinity)hasTimed=true;if(!liveRef(item,n))continue;consider(at);if(life.kind==='ttl'&&at>n&&Number.isFinite(at))countdown=true;}
+     for(const [id,value] of Object.entries(current.texts))if(items.has(id)&&liveRef(items.get(id)!,n))consider(expiry(value.expiresAt));
+     for(const [id,meta] of Object.entries(current.metadata))if(items.has(id)&&liveRef(items.get(id)!,n)&&!meta.deletedAt&&!meta.messageLifecycle.consumedAt)consider(expiry(meta.messageLifecycle.expiresAt));
+     const viewerItem=current.viewer?items.get(current.viewer.id):undefined;
+     if(viewerItem){consider(expiry(viewerItem.messageLifecycle?.expiresAt));consider(expiry(current.metadata[viewerItem.id]?.messageLifecycle.expiresAt));}
+     if(hasTimed)setNow(n);
+     change(active.current.scopeKey,s=>{
+       let textChanged=false,metaChanged=false;const texts={...s.texts},metadata={...s.metadata};
+       for(const id of Object.keys(texts)){const item=items.get(id);if(!item||!liveRef(item,n)||expiry(texts[id].expiresAt)<=n){delete texts[id];textChanged=true;}}
+       for(const [id,meta] of Object.entries(metadata)){const item=items.get(id);if((meta.readyToOpen||meta.availableOnDevice)&&(!item||!liveRef(item,n)||meta.deletedAt||protectedMessageExpired(meta.messageLifecycle,n))){metadata[id]={...meta,readyToOpen:false,availableOnDevice:false};metaChanged=true;}}
+       const viewer=s.viewer;const item=viewer?items.get(viewer.id):undefined;const shouldClose=Boolean(viewer&&(!item||item.deletedAt&&!item.messageLifecycle?.consumedAt||expiry(item.messageLifecycle?.expiresAt)<=n||expiry(s.metadata[viewer.id]?.messageLifecycle.expiresAt)<=n));
+       return textChanged||metaChanged||shouldClose?{...s,texts,metadata,viewer:shouldClose?null:viewer}:s;
+     });
+     if(Number.isFinite(next))timer=window.setTimeout(protectedExpiryTick,Math.max(1,Math.min(next-n,countdown?1000:2147483647)));
+   };
+   protectedExpiryTick();return()=>{if(timer!==undefined)window.clearTimeout(timer);};
+ },[ctx.scopeKey,ctx.visible,key,state.viewer?.id,state.metadata,state.texts]);
  const refresh=async(id:string)=>{const item=currentRef(id);if(!item||!liveRef(item))return;const scope=active.current.scopeKey;change(scope,s=>{const texts={...s.texts},metadata={...s.metadata};delete texts[id];delete metadata[id];return {...s,texts,metadata};});if(!working.current.has(id))queue.current.set(id,item.messageLifecycle?.kind==='ttl'?'text':'meta');void drain();};
  const claim=async(id:string)=>{
    const a=active.current,item=currentRef(id),s=stateRef.current;const scope=a.scopeKey,gen=epoch.current,lease=exposureEpoch.current,kind=item?.messageLifecycle?.mediaKind;
-   if(!a.visible||!a.exposureReady||consumed.current.has(id)||!item||!liveRef(item)||item.mine||item.messageLifecycle?.kind!=='view_once'||!kind||s.scope!==scope||s.busy||!s.metadata[id]?.availableOnDevice||s.metadata[id]?.readyToOpen!==true)throw Error('Protected view unavailable');
+   if(!a.visible||!a.exposureReady||consumed.current.has(id)||!item||!liveRef(item)||item.mine||item.messageLifecycle?.kind!=='view_once'||!kind||s.scope!==scope||s.busy||!s.metadata[id]?.availableOnDevice||s.metadata[id]?.readyToOpen!==true||protectedMessageExpired(s.metadata[id]?.messageLifecycle))throw Error('Protected view unavailable');
    // Synchronous ref gate prevents a second click before React commits state.
    stateRef.current={...s,busy:id,claimError:false};change(scope,value=>({...value,busy:id,claimError:false}));
    try{
