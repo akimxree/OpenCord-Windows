@@ -3,7 +3,9 @@
 Repository: https://github.com/akimxree/OpenCord-Windows
 
 ## Description
-OpenCord for Windows — privacy-first, end-to-end encrypted messenger and community app built with Tauri, Rust and React. Includes messaging, presence, calls, screen sharing, P2P rooms and self-hosting.
+Open-source Windows messenger with encrypted direct messages and attachments, WebRTC voice/video calls, screen sharing, consent-based remote assistance, persistent peer-to-peer communities and a self-hostable backend. Built with Tauri, Rust and React.
+
+The GitHub About field should use the description above (English). Set the website field to the existing GitHub Pages URL only after anonymous access has been verified; use [docs/screenshots/hero.png](docs/screenshots/hero.png) (1280×640) for the repository social preview after publication.
 
 ## Topics
 opencord, windows, desktop-app, messaging, encrypted-messaging, end-to-end-encryption, e2ee, tauri, rust, react, typescript, webrtc, voice-calls, video-calls, screen-sharing, self-hosted, p2p, privacy

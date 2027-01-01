@@ -1,5 +1,7 @@
 # OpenCord Windows 0.5.1 release candidate checklist
 
+> **Historical snapshot:** this checklist records older release work and does not attest to the 0.6.0 candidate. For each new release verify the exact commit, CI results, real-device and backend integration checks, original signing continuity, SHA-256, signed update manifest and approved published assets independently. See [release engineering](RELEASING.md) and [release history](../CHANGELOG.md).
+
 - [x] Client package, lock, Tauri and Cargo version metadata all agree on 0.5.1.
 - [x] TypeScript typecheck and Vite production build.
 - [x] Previous 0.5.0 browser smoke and clear-both suite: 16 scenarios passed.

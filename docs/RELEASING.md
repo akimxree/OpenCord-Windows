@@ -2,6 +2,19 @@
 
 This runbook is for maintainers. It covers versioning, reproducible checks, Windows packaging, update-manifest signatures, Authenticode, publication and post-release verification.
 
+> **Maintainer gate:** this is a parameterized runbook, not permission to publish. Confirm the exact approved release version, source commit, final artifact bytes, signing identity, validation results and publication authorization before any tag, push, upload or release edit. Never copy a historical tag into a release command.
+
+Use the following variables in the same PowerShell session, beginning at the verified repository checkout:
+
+```powershell
+$Version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+$ApprovedVersion = Read-Host 'Enter the explicitly approved release version'
+if ($Version -ne $ApprovedVersion) { throw 'Source version is not the approved release version' }
+$Tag = "v$Version"
+$Exe = "OpenCord_${Version}_x64-setup.exe"
+$Msi = "OpenCord_${Version}_x64_en-US.msi"
+```
+
 ## Release inputs
 
 Keep these items outside the repository and restrict access to them:
@@ -17,11 +30,11 @@ The public update key currently compiled into the client is:
 H0iUuVe+rVwp4X7du12sdqHpiUrJgcyi3g8A0OVCayY=
 ```
 
-The private half cannot be derived from this value. If it is lost, an installed 0.4.2 client cannot verify a manifest signed with a replacement key. Rotation requires a manually installed client that contains the new public key, followed by manifests signed with the new private key.
+The private half cannot be derived from this value. If it is lost, an installed client cannot verify a manifest signed with a replacement key. Rotation requires a manually installed client that contains the new public key, followed by manifests signed with the new private key.
 
 ## 1. Choose the version
 
-Use semantic versioning. A new updater release needs a version greater than every installed version. A rebuild of 0.4.2 with a different binary does not notify an installed 0.4.2 client, so publish a patch version such as 0.4.8 instead.
+Use semantic versioning. A new updater release needs a version greater than every installed version. Rebuilding an already published version with different binary bytes does not notify an installed client; publish a new, higher patch version instead.
 
 Update every client version source:
 
@@ -44,6 +57,10 @@ npm ci
 npm run typecheck
 npm run build
 npm run test:ui
+npm run test:ui:054
+npm run test:ui:060
+# Node.js 24+ for this deterministic SQL fixture; real PostgreSQL/API testing is separate.
+node server/tests/qa_presence_privacy.mjs
 cargo test --locked --manifest-path server/Cargo.toml
 cargo test --lib --locked --manifest-path src-tauri/Cargo.toml
 git diff --check
@@ -67,8 +84,8 @@ npm run tauri build
 The Tauri CLI creates the release executable, MSI and NSIS installer below `src-tauri/target/release/bundle/`. Rename copied release assets consistently, for example:
 
 ```text
-OpenCord_0.4.8_x64-setup.exe
-OpenCord_0.4.8_x64_en-US.msi
+OpenCord_<version>_x64-setup.exe
+OpenCord_<version>_x64_en-US.msi
 ```
 
 Test the installer on a clean Windows user profile or disposable VM. Confirm first launch, sign-in, one encrypted direct message, a voice call, update availability and uninstall. The update check should offer the version published in GitHub Releases.
@@ -90,13 +107,13 @@ For a PFX on the protected build machine:
   /tr http://timestamp.digicert.com `
   /f C:\secure\opencord-codesign.pfx `
   /p $env:OPENCORD_CODESIGN_PASSWORD `
-  .\OpenCord_0.4.8_x64-setup.exe
+  $Exe
 
 & signtool.exe sign /fd SHA256 /td SHA256 `
   /tr http://timestamp.digicert.com `
   /f C:\secure\opencord-codesign.pfx `
   /p $env:OPENCORD_CODESIGN_PASSWORD `
-  .\OpenCord_0.4.8_x64_en-US.msi
+  $Msi
 ```
 
 For a certificate in the Windows store, use `/sha1 <thumbprint>` instead of `/f` and `/p`.
@@ -104,11 +121,11 @@ For a certificate in the Windows store, use `/sha1 <thumbprint>` instead of `/f`
 Verify both files:
 
 ```powershell
-Get-AuthenticodeSignature .\OpenCord_0.4.8_x64-setup.exe | Format-List
-Get-AuthenticodeSignature .\OpenCord_0.4.8_x64_en-US.msi | Format-List
+Get-AuthenticodeSignature $Exe | Format-List
+Get-AuthenticodeSignature $Msi | Format-List
 ```
 
-Status must be `Valid`, the signer must be the expected publisher and the timestamp must be present. Rebuild the unsigned artifacts if anything is replaced after signing, then sign the final bytes again.
+When Authenticode signing is available, status must be `Valid`, the signer must be the expected publisher and the timestamp must be present. Current unsigned Windows artifacts are acceptable only if explicitly approved and disclosed in release notes; the Ed25519 update manifest remains mandatory. Rebuild the unsigned artifacts if anything is replaced after signing, then sign the final bytes again.
 
 Authenticode and the Ed25519 update signature protect different layers: Authenticode identifies the EXE/MSI to Windows, while the Ed25519 manifest authorizes an update inside OpenCord. Keep both when available. Reputation can still take time to accumulate for a new publisher or certificate.
 
@@ -119,15 +136,15 @@ Use concise notes that list fixes, compatibility changes, verification informati
 Generate SHA-256 values for the final uploaded binaries:
 
 ```powershell
-Get-FileHash .\OpenCord_0.4.8_x64-setup.exe -Algorithm SHA256
-Get-FileHash .\OpenCord_0.4.8_x64_en-US.msi -Algorithm SHA256
+Get-FileHash $Exe -Algorithm SHA256
+Get-FileHash $Msi -Algorithm SHA256
 ```
 
 Create `SHA256SUMS` with lowercase hashes and filenames in the standard two-space format:
 
 ```text
-<64-hex-sha256>  OpenCord_0.4.8_x64-setup.exe
-<64-hex-sha256>  OpenCord_0.4.8_x64_en-US.msi
+<64-hex-sha256>  OpenCord_<version>_x64-setup.exe
+<64-hex-sha256>  OpenCord_<version>_x64_en-US.msi
 ```
 
 ## 5. Sign the update manifest
@@ -149,15 +166,15 @@ The script prints `publicKeyBase64`. Put that public value in `DEFAULT_UPDATE_PU
 Sign the manifest for the exact EXE asset URL, version, checksum, date and notes:
 
 ```powershell
-$hash = (Get-FileHash .\OpenCord_0.4.8_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
+$hash = (Get-FileHash $Exe -Algorithm SHA256).Hash.ToLower()
 $date = Get-Date -Format yyyy-MM-dd
-$url = 'https://github.com/akimxree/OpenCord-Windows/releases/download/v0.4.8/OpenCord_0.4.8_x64-setup.exe'
-$notes = 'OpenCord 0.4.8: reliability and security fixes.'
+$url = "https://github.com/akimxree/OpenCord-Windows/releases/download/$Tag/$Exe"
+$notes = Get-Content RELEASE_NOTES.md -Raw
 
 node scripts/sign_update_manifest.mjs `
   C:\secure\opencord-update-key.pem `
   .\manifest.json `
-  0.4.8 `
+  $Version `
   $url `
   $hash `
   $notes `
@@ -170,32 +187,32 @@ The manifest `sha256` is the installer hash. Do not add the manifest's own hash 
 
 ## 6. Commit, tag and publish
 
-Commit the source and documentation on `stable`, push it and confirm GitHub Actions succeeds. Then move only the new version's tag:
+Only after explicit approval of the exact source and public release, commit the source and documentation on `stable`, push it and confirm GitHub Actions succeeds. Then create only a new version tag:
 
 ```powershell
-git tag -a v0.4.8 -m "OpenCord for Windows v0.4.8"
+git tag -a $Tag -m "OpenCord for Windows $Tag"
 git push origin stable
-git push origin v0.4.8
+git push origin $Tag
 ```
 
-If a release tag already exists and the source was corrected before publication, coordinate carefully; do not rewrite historical release tags. For an already-published release, add a new patch version.
+If the tag already exists, stop and inspect the associated release; do not rewrite published or historical tags. For an already-published release, add a new patch version.
 
-Publish the EXE, MSI, `SHA256SUMS` and signed `manifest.json` to the matching GitHub Release. With an existing draft:
+Publish the EXE, MSI, `SHA256SUMS` and signed `manifest.json` to the matching GitHub Release. With an existing authorized unpublished draft (do not overwrite released assets):
 
 ```powershell
-gh release upload v0.4.8 .\OpenCord_0.4.8_x64-setup.exe `
-  .\OpenCord_0.4.8_x64_en-US.msi .\SHA256SUMS .\manifest.json --clobber
-gh release edit v0.4.8 --notes-file RELEASE_NOTES.md
+gh release upload $Tag $Exe `
+  $Msi .\SHA256SUMS .\manifest.json
+gh release edit $Tag --notes-file RELEASE_NOTES.md
 ```
 
-For a new release, use `gh release create v0.4.8 --title "OpenCord for Windows 0.4.8" --notes-file RELEASE_NOTES.md` with the same asset paths.
+For a new release, use `gh release create $Tag --title "OpenCord for Windows $Version" --notes-file RELEASE_NOTES.md` with the same asset paths.
 
 ## 7. Verify the published result
 
 Download every asset again from the public release URL into an empty directory. Recompute its SHA-256 and compare it with `SHA256SUMS`, inspect `manifest.json` and confirm the installer version. Check that the assets are reachable without a signed-in GitHub session:
 
 ```powershell
-gh release view v0.4.8 --json tagName,assets,url,body
+gh release view $Tag --json tagName,assets,url,body
 git ls-remote --tags origin
 ```
 
