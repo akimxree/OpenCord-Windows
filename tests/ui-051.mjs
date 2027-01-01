@@ -58,6 +58,7 @@ try {
  await p.evaluate(()=>window.__release('default'));await p.waitForTimeout(500);
  assert.ok(await p.locator('.stage-name').getByText('Bob').isVisible());
  console.log('PASS delayed default conversation cannot overwrite selected Bob');
+ await p.evaluate(()=>window.__delay('u-alice'));await card('Alice').click();await p.locator('.stage-name').getByText('Alice').waitFor();await p.locator('.composer-zone textarea').fill('Draft while direct response held');await p.evaluate(()=>window.__release('u-alice'));await p.locator('.stream-bubble').getByText('Secret test text').waitFor();assert.equal(await p.locator('.composer-zone textarea').inputValue(),'Draft while direct response held');await card('Bob').click();await p.locator('.stage-name').getByText('Bob').waitFor();await card('Alice').click();await p.locator('.stream-bubble').getByText('Secret test text').waitFor();assert.equal(await p.locator('.composer-zone textarea').inputValue(),'Draft while direct response held');await p.locator('.composer-zone textarea').fill('');await card('Bob').click();await p.locator('.stage-name').getByText('Bob').waitFor();console.log('PASS late exact direct response never discards freshly typed draft; navigation restores per-chat draft');
  await p.evaluate(()=>window.__delay('u-alice'));
  await card('Alice').click();await p.locator('.stage-name').getByText('Alice').waitFor();
  await card('Bob').click();await p.evaluate(()=>window.__release('u-alice'));await p.waitForTimeout(500);
