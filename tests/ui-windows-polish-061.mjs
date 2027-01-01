@@ -47,6 +47,7 @@ function mockTauri() {
     invoke: async (cmd, args) => {
       window.__mockCalls.push(cmd);
       switch (cmd) {
+        case 'protected_capture_set':return true;
         case 'auth_restore': return location.search.includes('auth=1')?null:current;
         case 'p2p_ttl_load':return window.__ttlEntries.filter(e=>e.expiresAt>Date.now());
         case 'p2p_ttl_accept':{const r=args.request;window.__ttlCalls.push({id:r.clientId,text:r.text,ttl:r.ttlSeconds});if(window.__ttlFail)throw Error('Synthetic TTL storage unavailable');const {loadIdentity}=await import('/src/features/p2p/crypto.ts');const protocol=await import('/src/features/p2p/protocol.ts');const identity=await loadIdentity(args.accountId);if(!protocol.validTtlRequest(r)||!(await identity.verify(r.senderPub,protocol.ttlRequestPayload(r),r.signature)))throw Error('Bad fixture signature');const now=Date.now();const entry={id:'ttl:'+r.clientId,from:r.senderPub,name:args.senderName,ts:now,text:r.text,expiresAt:now+r.ttlSeconds*1000,ttlSeconds:r.ttlSeconds,senderAccountId:r.senderAccountId,ttlHostProof:''};entry.ttlHostProof=await identity.sign(protocol.ttlEntryPayload(r.roomId,entry));window.__ttlEntries.push(entry);return {entry,fresh:true};}

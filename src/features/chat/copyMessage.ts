@@ -9,6 +9,7 @@ const NATIVE_CONTROL_CAPTIONS = new Set([
 const RESERVED_MARKER = /(?:OCE2E1|OCMDE1|OCMDE2|OCATT1|OCP2P-CTRL1|ocp2p1):/i;
 
 export function copyableUserText(text: string): string | null {
+  if(text==='[Protected message]')return null;
   const trimmed = text.trim();
   if (!trimmed || isE2eeUndecryptableText(trimmed) || isE2eeReplyPlaceholderText(trimmed)
     || trimmed===t('chat.undecryptable') || trimmed===t('chat.encryptedReply')

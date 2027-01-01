@@ -87,14 +87,14 @@ function RemoteAudio({ stream, muted, outputId, onOutputError }: { stream: Media
 
 type CommunityFriend = { id: string; username: string; displayName: string };
 export type CommunityScheduleEndpoint={roomId:string;label:string;send:(text:string,clientId:string,dueAt:number)=>Promise<void>};
-type CommunityProps = { visible?:boolean; account: AccountProfile; onClose: () => void;
+type CommunityProps = { visible?:boolean; protectedCaptureReady?:boolean; onProtectedExposureNeeded?:(needed:boolean)=>void; onLocalCaptureChanged?:(active:boolean)=>void; account: AccountProfile; onClose: () => void;
   onScheduleEndpoint?:(endpoint:CommunityScheduleEndpoint|null)=>void;
   onScheduleRequest?:(roomId:string,label:string,text:string,onSaved:()=>void)=>void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
   selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void; onMessageCopyFeedback?: (success:boolean)=>void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest, onMessageCopyFeedback }: CommunityProps) {
+export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedExposureNeeded, onLocalCaptureChanged, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest, onMessageCopyFeedback }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -137,6 +137,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
 
   const [busy, setBusy] = useState(false);
   const [media, setMedia] = useState<MediaSnapshot | null>(null);
+  useEffect(()=>{onLocalCaptureChanged?.(Boolean(media?.sharing||media?.screenPending));return()=>onLocalCaptureChanged?.(false);},[media?.sharing,media?.screenPending,onLocalCaptureChanged]);
   const [micInput,setMicInput]=useState('');const micInputRef=useRef('');
   const [micWarning,setMicWarning]=useState<''|'failed'|'fallback'|'ended'>('');
   const micRecovery=useRef<P2PMedia|null>(null);const lastMissingMic=useRef('');
@@ -244,6 +245,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
   }
 
 
+  useEffect(()=>{onProtectedExposureNeeded?.(visible&&messages.some(e=>validTtlEntry(e)&&e.expiresAt>Date.now()));return()=>onProtectedExposureNeeded?.(false);},[visible,messages,onProtectedExposureNeeded]);
   const hasTtl=messages.some(isTtlEntry)||rooms.some(room=>room.history.some(isTtlEntry));
   useEffect(()=>{
     if(!hasTtl)return;
@@ -614,7 +616,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     setError('');
     try {
       if (manager.isSharing()) { manager.stopScreen(); await session.setVoiceState(manager.isInVoice(), false); setStatus(tr("Демонстрация экрана остановлена.","Screen sharing stopped.")); }
-      else { if(myMuted||!myPerm('screen'))return;await manager.startScreen();if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isSharing())return;await session.setVoiceState(manager.isInVoice(),true);setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
+      else { if(myMuted||!myPerm('screen'))return;if(messages.some(e=>validTtlEntry(e)&&e.expiresAt>Date.now())){setError(tr("Скройте защищённое содержимое перед демонстрацией.","Hide protected content before sharing your screen."));return;}await manager.startScreen();if(mediaRef.current!==manager||sessionRef.current!==session||!manager.isSharing())return;await session.setVoiceState(manager.isInVoice(),true);setStatus(tr("Демонстрация экрана началась.","Screen sharing started.")); }
     } catch (err) { fail(err); }
   };
 
@@ -735,7 +737,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
               <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span>{validTtlEntry(entry)&&<span className="p2p-ttl-badge" title={tr("Исчезающее сообщение","Disappearing message")}><Timer size={12}/>{Math.max(1,Math.ceil((entry.expiresAt-Math.max(ttlClock,Date.now()))/1000))}{tr(" с","s")}</span>}</div>
-                <div className="p2p-msg-text">{entry.text}</div>
+                <div className="p2p-msg-text">{isTtlEntry(entry)&&(!protectedCaptureReady||sharing||media?.screenPending)?tr("Защищённое сообщение","Protected message"):entry.text}</div>
               </div>
               {!isTtlEntry(entry)&&copyableUserText(entry.text)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
             </div>

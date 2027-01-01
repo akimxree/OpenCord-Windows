@@ -1,8 +1,10 @@
 import { getLocale, t, localizeE2eeText } from '../../localization';
 
 /** Shared client-side chat/message types used by the main chat and in-call chat. */
+import type { MessageLifecycle } from '../protected-message/types';
 import type { CommunityControl } from '../p2p/communityTransport';
 export type ApiMessage = {
+  messageLifecycle?:MessageLifecycle|null;
   communityControl?:CommunityControl|null;
   id: string;
   senderId: string;
@@ -19,6 +21,7 @@ export type ApiMessage = {
 export type Reaction = { userId: string; emoji: string; createdAt: string };
 export type Receipt = { recipientId: string; deliveredAt?: string | null; readAt?: string | null };
 export type Message = {
+  messageLifecycle?:MessageLifecycle|null;
   id: string;
   text: string;
   time: string;

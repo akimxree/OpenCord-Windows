@@ -15,6 +15,7 @@ export function useProtectedMessages(ctx:Context){
  const active=useRef(ctx);active.current=ctx;
  const [state,setState]=useState<State>(()=>empty(ctx.scopeKey)); const stateRef=useRef(state);stateRef.current=state;
  const [now,setNow]=useState(Date.now);
+ const consumed=useRef(new Set<string>()),consumedScope=useRef(ctx.scopeKey);if(consumedScope.current!==ctx.scopeKey){consumedScope.current=ctx.scopeKey;consumed.current.clear();}
  const epoch=useRef(0),working=useRef(new Set<string>()),queue=useRef(new Map<string,'text'|'meta'>());
  const pendingRequests=useRef(new Map<string,Promise<ProtectedTextResult|ProtectedMetadata>>());
  const change=(scope:string,fn:(current:State)=>State)=>setState(current=>current.scope===scope?fn(current):current);
@@ -44,7 +45,7 @@ export function useProtectedMessages(ctx:Context){
            if(same(scope,gen)&&currentRef(id)&&liveRef(currentRef(id)!)&&typeof result.content==='string'&&Number.isFinite(Date.parse(result.expiresAt))&&Date.parse(result.expiresAt)>Date.now())change(scope,s=>({...s,texts:{...s.texts,[id]:{state:'ready',text:result.content,expiresAt:result.expiresAt}}}));
          }else{
            const metadata=await pending as ProtectedMetadata;
-           if(same(scope,gen)&&currentRef(id)&&metadata.messageId===id&&metadata.conversationId===context.conversationId)change(scope,s=>({...s,metadata:{...s.metadata,[id]:metadata}}));
+           if(same(scope,gen)&&currentRef(id)&&!consumed.current.has(id)&&metadata.messageId===id&&metadata.conversationId===context.conversationId&&metadata.messageLifecycle?.kind==='view_once'&&metadata.messageLifecycle.mediaKind===currentRef(id)?.messageLifecycle?.mediaKind)change(scope,s=>({...s,metadata:{...s.metadata,[id]:metadata}}));
          }
        }catch{/* Do not copy raw native errors, encrypted envelope data or account secrets into the UI. */if(same(scope,gen)&&kind==='text')change(scope,s=>({...s,texts:{...s.texts,[id]:{state:'unavailable'}}}));}
        finally{if(same(scope,gen)){working.current.delete(id);void drain();}}
@@ -71,13 +72,13 @@ export function useProtectedMessages(ctx:Context){
  const refresh=async(id:string)=>{const item=currentRef(id);if(!item||!liveRef(item))return;const scope=active.current.scopeKey;change(scope,s=>{const texts={...s.texts},metadata={...s.metadata};delete texts[id];delete metadata[id];return {...s,texts,metadata};});if(!working.current.has(id))queue.current.set(id,item.messageLifecycle?.kind==='ttl'?'text':'meta');void drain();};
  const claim=async(id:string)=>{
    const a=active.current,item=currentRef(id),s=stateRef.current;const scope=a.scopeKey,gen=epoch.current,kind=item?.messageLifecycle?.mediaKind;
-   if(!a.visible||!item||!liveRef(item)||item.mine||item.messageLifecycle?.kind!=='view_once'||!kind||s.scope!==scope||s.busy||!s.metadata[id]?.availableOnDevice||s.metadata[id]?.readyToOpen!==true)throw Error('Protected view unavailable');
+   if(!a.visible||consumed.current.has(id)||!item||!liveRef(item)||item.mine||item.messageLifecycle?.kind!=='view_once'||!kind||s.scope!==scope||s.busy||!s.metadata[id]?.availableOnDevice||s.metadata[id]?.readyToOpen!==true)throw Error('Protected view unavailable');
    // Synchronous ref gate prevents a second click before React commits state.
    stateRef.current={...s,busy:id,claimError:false};change(scope,value=>({...value,busy:id,claimError:false}));
    try{
      const result=await protectedMediaClaim(operationContext(id),kind);
-     if(!same(scope,gen)||!active.current.visible||!currentRef(id))throw Error('Protected context changed');
-     change(scope,value=>({...value,viewer:{id,media:result},busy:null}));
+     if(!same(scope,gen)||!active.current.visible||!currentRef(id)||currentRef(id)?.deletedAt||currentRef(id)?.messageLifecycle?.mediaKind!==kind)throw Error('Protected context changed');
+     consumed.current.add(id);change(scope,value=>({...value,metadata:{...value.metadata,[id]:{...value.metadata[id],readyToOpen:false,availableOnDevice:false,messageLifecycle:{...value.metadata[id].messageLifecycle,consumedAt:new Date().toISOString()}}},viewer:{id,media:result},busy:null}));
    }catch(error){if(same(scope,gen)){change(scope,value=>({...value,busy:null,claimError:true}));void refresh(id);}throw error;}
  };
  const visible=state.scope===ctx.scopeKey&&ctx.visible?state:empty(ctx.scopeKey);

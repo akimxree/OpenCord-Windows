@@ -88,7 +88,7 @@ export function CallChatPanel({
           {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
           {!messagesLoading && !messagesError && messages.length === 0 && <div className="message-state">{t('chat.empty')}</div>}
           {messages.map((message, index) => {
-            const attachments = attachmentsByMessage[message.id] ?? [];
+            const attachments = message.messageLifecycle?[]:attachmentsByMessage[message.id] ?? [];
             const reactionSummary = Object.entries(message.reactions.reduce<Record<string, { count: number; mine: boolean }>>((acc, reaction) => {
               const item = acc[reaction.emoji] || { count: 0, mine: false };
               item.count += 1;
@@ -102,7 +102,7 @@ export function CallChatPanel({
             return <article key={message.id} id={'message-'+message.id} onContextMenu={event=>onMessageContextMenu?.(event,message)} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {!message.mine && (onOpenProfile ? <button type="button" className="stream-avatar stream-avatar-trigger" aria-label={t('profile.viewPeer') + ': ' + contactName} title={t('profile.viewPeer')} aria-haspopup="dialog" onClick={onOpenProfile}><Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" /></button> : <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />)}
               <div className={'stream-message-body' + (arrivalIds?.has(message.id) ? ' oc-message-arrival' : '')}>
-                {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
+                {!message.messageLifecycle&&message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {
                   const isImage = attachment.mimeType.startsWith('image/');
@@ -122,7 +122,7 @@ export function CallChatPanel({
                 })}</div>}
                 {attachments.length === 0 && (renderCommunityMessage?.(message)??<div className={`stream-bubble${message.deletedAt ? ' stream-bubble--deleted' : ''}`}>{e2eeDisplayText(message.text)}</div>)}
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
-                <div className="message-hover-actions">
+                <div className="message-hover-actions" hidden={Boolean(message.messageLifecycle)}>
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>
                   {canCopy?.(message)&&onCopy&&<button type="button" title={t('chat.copyMessage')} aria-label={t('chat.copyMessage')} data-testid="copy-message" onClick={()=>onCopy(message)}><Copy size={12}/></button>}
                   {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
