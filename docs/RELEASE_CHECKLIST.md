@@ -1,3 +1,20 @@
+# OpenCord Windows 0.6.1 - release checklist
+
+Review date: **2027-01-01**. Maintainer approved release after physical and automated QA. The exact runtime is preserved; packaging, coordinated deployment and public distribution must be independently verified.
+
+- [x] Tested Windows candidate `5b21f4aece14d0604f7d693231595abfebb6617d`; version agreement across six client sources (0.6.1). Shared server tree `d8f659b483fcf7ac3eaf6c5e9af199ba0c9b13a8`.
+- [x] Final TypeScript/build, 296 targeted regression checks before the pacing change; final pacing and permission isolation 7 groups, actual browser call/share 61/61, cross-platform 15/15. Bilingual Pages 60/60 and 18 verified localized screenshot assets. Native Windows audit 134/134 and exact isolated QA builds.
+- [x] Actual Windows–OnePlus LAN direct calls, camera/proximity, presentation both directions, explicit remote-control grant/revoke, P2P invitation/text/roles/voice/share; no active capture remained after teardown. Physical post-pacing latency and cross-network TURN remain unverified. Full results: [validation](VALIDATION_0.6.1.md).
+- [x] Original Ed25519 update key continuity verified against the compiled key and prior official 0.6.0 manifest. Windows Authenticode remains unsigned under established approved policy; the signed update manifest is mandatory.
+- [ ] Verify production EXE/MSI, version, x64 payload, hashes, original Ed25519 manifest signature, and source/runtime consistency.
+- [ ] Push approved source/tag, confirm CI and published asset hashes, updater manifest and GitHub Pages; no clean-profile production installation/uninstallation was performed on the maintainer’s normal profile.
+- [ ] Coordinated approved server migration with backup/rollback and production health verification.
+
+---
+
+## Historical 0.6.0 checklist
+
+> Historical pre-publication record; not an attestation of the 0.6.1 release.
 # OpenCord Windows 0.6.0 — release checklist
 
 Review date: **2027-01-01**. Maintainer approved the 0.6.0 release after visual review. This is the checked candidate record before publication; final CI, signing, production deployment and public downloads are separate gates, not implied by the approval.

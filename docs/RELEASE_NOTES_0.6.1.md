@@ -1,6 +1,6 @@
 # OpenCord 0.6.1 — Release notes / Примечания к версии
 
-**QA candidate / Кандидат на выпуск, не опубликован.**
+**Release 0.6.1 / Выпуск 0.6.1 — 2027-01-01.** Maintainer approved publication after QA; distribution and production verification are separate gates.
 
 ## Русский
 

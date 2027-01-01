@@ -1,6 +1,6 @@
 # OpenCord 0.6.1 — Validation / Проверки
 
-**QA candidate / Кандидат на выпуск.** No public release or production change is asserted. Tests used dedicated isolated accounts and synthetic history. Results below distinguish physical devices, automated browser/native tests and outstanding checks; test counts are not added into a misleading total because some suites overlap.
+**Release validation / Проверка выпуска 0.6.1.** Maintainer approved the release on 2027-01-01. This record distinguishes pre-publication QA from final distribution and production verification; approval alone does not assert those steps completed. Tests used dedicated isolated accounts and synthetic history. Results below distinguish physical devices, automated browser/native tests and outstanding checks; test counts are not added into a misleading total because some suites overlap.
 
 ## Русский
 
