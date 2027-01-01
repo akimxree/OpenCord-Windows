@@ -199,13 +199,20 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   }
+  let duplicateInitialOffer=true;let duplicateInitialAnswer=true;
   await a.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
-    if (message.targetUserId === boris.id) await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if (message.targetUserId === boris.id) {
+      await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+      if(message.signalType==='offer'&&duplicateInitialOffer){duplicateInitialOffer=false;await b.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),message);}
+    }
   });
   await b.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
-    if (message.targetUserId === anna.id) await a.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+    if (message.targetUserId === anna.id) {
+      await a.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
+      if(message.signalType==='answer'&&duplicateInitialAnswer){duplicateInitialAnswer=false;await a.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),message);}
+    }
   });
   for (const [page, self, peer] of [[a, anna, boris], [b, boris, anna]]) {
     await page.addInitScript(() => { try { localStorage.setItem('opencord.locale', 'ru'); localStorage.setItem('opencord.notifyPromptDismissed', '1'); } catch { /* ignore */ } });
@@ -225,6 +232,13 @@ try {
     throw error;
   });
   check('incoming call reaches the peer', true);
+  // Another device could have accepted an account-wide invitation. A valid
+  // offer delivered to this still-ringing device must not start its mic.
+  const incoming=relayed.find(item=>item.signalType==='invite');
+  const unsolicited=await a.evaluate(async()=>{const pc=new RTCPeerConnection({iceServers:[]});pc.createDataChannel('consent-fixture');const offer=await pc.createOffer();pc.close();window.__peerConnections.pop();return {type:offer.type,sdp:offer.sdp,offerId:crypto.randomUUID(),offerSequence:1};});
+  await b.evaluate(({incoming,unsolicited})=>window.__emit('call-event',{event:'call.signal',...incoming,signalType:'offer',payload:unsolicited}),{incoming,unsolicited});
+  await b.waitForTimeout(300);
+  check('unsolicited valid offer before local acceptance leaves mic and PC unopened',await b.locator('.call-control--incoming-accept').isVisible()&&await b.evaluate(()=>window.__allCapturedTracks.length===0&&window.__peerConnections.length===0));
   await b.locator('.call-control--incoming-accept').click();
   const connectionDiagnostics = async () => ({
     relayed: relayed.filter((item) => ['invite', 'accept', 'offer', 'answer', 'ice', 'end'].includes(item.signalType)).map((item) => ({ type: item.signalType, from: item.fromUserId, to: item.targetUserId, callId: item.callId })),
@@ -248,6 +262,7 @@ try {
   });
   await waitConnected(a, 'a');
   await waitConnected(b, 'b');
+  check('duplicated actual offer and answer still establish exactly one local peer',!duplicateInitialOffer&&!duplicateInitialAnswer&&await a.evaluate(()=>window.__peerConnections.length===1)&&await b.evaluate(()=>window.__peerConnections.length===1));
   await a.locator('.call-control--chat').click();
   await a.locator('.call-chat-panel').waitFor();
   await a.locator('.call-chat-resizer').press('Home');
