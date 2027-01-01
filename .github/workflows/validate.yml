@@ -1,7 +1,7 @@
 name: Validate Windows client
 on:
   push:
-    branches: [test, stable, 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*', 'stem/opencord-0.6.0-*']
+    branches: [test, stable, 'stem/opencord-0.5.2-*', 'stem/opencord-0.5.3-*', 'stem/opencord-0.5.4-*', 'stem/opencord-0.6.0-*', 'stem/opencord-0.6.1-*']
   pull_request:
     branches: [test, stable]
   workflow_dispatch:
@@ -35,6 +35,7 @@ jobs:
       - run: npm run test:ui:054
       - run: npm run test:ui:communities
       - run: npm run test:ui:060
+      - run: npm run test:ui:061
       - name: Stop Vite dev server
         if: always()
         shell: pwsh
@@ -74,7 +75,7 @@ jobs:
 
   release-candidate:
     # Build only after every validation job passed. Never publish releases or tags.
-    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/stem/opencord-0.6.0-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'))
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/stem/opencord-0.6.0-') || startsWith(github.ref, 'refs/heads/stem/opencord-0.6.1-') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/stable'))
     needs: [frontend, rust-server, rust-client]
     runs-on: windows-latest
     steps:
