@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { t } from '../localization';
 import { DirectCallNegotiation } from './callNegotiation';
+import { directCallIceConfiguration } from './callIceConfig';
 import { disposeCallAudio, playCallTone, startCallLoop, stopCallLoop, unlockCallAudio } from './callSounds';
 
 type CallSignalType = 'invite' | 'accept' | 'reject' | 'end' | 'offer' | 'answer' | 'ice' | 'screen_state';
@@ -391,7 +392,7 @@ export function useVoiceCall({ peerId, conversationId, accountId }: Options) {
     const stream = await acquireMedia('audio',callId,epoch);
     const iceServers = await loadIceServers();assertAttempt(callId,epoch);
     if(peerConnectionRef.current)return peerConnectionRef.current;
-    const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 4 });
+    const pc = new RTCPeerConnection(directCallIceConfiguration(iceServers));
     peerConnectionRef.current = pc;
     stream.getTracks().forEach((track) => pc.addTrack(track, stream));
     let videoSender = pc.getSenders().find((sender) => sender.track?.kind === 'video');

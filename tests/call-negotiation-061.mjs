@@ -10,6 +10,16 @@ try {
   const result=await page.evaluate(async()=>{
     const {DirectCallNegotiation}=await import('/src/hooks/callNegotiation.ts');
     const checks=[];const check=(name,value)=>{if(!value)throw new Error(name);checks.push(name);};
+    const {directCallIceConfiguration}=await import('/src/hooks/callIceConfig.ts');
+    const stun=[{urls:['stun:127.0.0.1:9','stuns:127.0.0.1:9']}];
+    const turn=[{urls:'stun:127.0.0.1:9'},{urls:['turn:127.0.0.1:9?transport=tcp'],username:'synthetic-fixture',credential:'synthetic-fixture'}];
+    check('STUN-only keeps existing candidate pool',directCallIceConfiguration(stun).iceCandidatePoolSize===4&&directCallIceConfiguration(stun).iceServers===stun);
+    check('TURN and TURNS in either URL shape disable eager candidate pool',directCallIceConfiguration(turn).iceCandidatePoolSize===0&&directCallIceConfiguration([{urls:'turns:127.0.0.1:9',username:'fixture',credential:'fixture'}]).iceCandidatePoolSize===0&&directCallIceConfiguration([{urls:['STUN:127.0.0.1:9','TURN:127.0.0.1:9'],username:'fixture',credential:'fixture'}]).iceCandidatePoolSize===0);
+    // Real Chromium config inspection, no remote server: a loopback-only
+    // dummy relay is never contacted because no offer is created at pool0.
+    const relayPc=new RTCPeerConnection(directCallIceConfiguration(turn));const directPc=new RTCPeerConnection(directCallIceConfiguration([]));
+    check('actual RTC configuration confirms TURN pool zero, STUN path four',relayPc.getConfiguration().iceCandidatePoolSize===0&&directPc.getConfiguration().iceCandidatePoolSize===4);
+    relayPc.close();directPc.close();check('both actual configuration-test peer connections close',relayPc.connectionState==='closed'&&directPc.connectionState==='closed');
     const read=async predicate=>{const end=performance.now()+15000;while(!predicate()){if(performance.now()>end)throw new Error('Timed out waiting for real WebRTC state');await new Promise(r=>setTimeout(r,25));}};
     const errors=[];const live=()=>{};const bind=()=>{};
     const create=async()=>{
