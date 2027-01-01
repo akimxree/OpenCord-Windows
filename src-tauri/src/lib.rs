@@ -1698,6 +1698,24 @@ async fn save_device_identity_at(dir:&std::path::Path,identity:&DeviceIdentity)-
 mod device_identity_preservation_tests{
     use super::*;
     #[tokio::test]
+    async fn fresh_identity_actual_path_completes_and_preserves_uuid(){
+        let dir=std::env::temp_dir().join(format!("opencord-fresh-device-fixture-{}",uuid::Uuid::new_v4()));
+        let serial=tokio::sync::Mutex::new(());let cache=Mutex::new(None);
+        let first=tokio::time::timeout(Duration::from_secs(3),device_identity_at(&dir,&serial,&cache)).await.expect("fresh identity must not lock itself").unwrap();
+        let second=tokio::time::timeout(Duration::from_secs(3),device_identity_at(&dir,&serial,&cache)).await.unwrap().unwrap();
+        assert_eq!(first.id,second.id);assert_eq!(read_device_identity_at(&dir).await.unwrap().unwrap().id,first.id);
+        tokio::fs::remove_file(dir.join("device.json")).await.unwrap();tokio::fs::remove_file(dir.join("device.json.lock")).await.unwrap();tokio::fs::remove_dir(&dir).await.unwrap();
+    }
+    #[tokio::test]
+    async fn surviving_new_encrypted_store_blocks_fresh_device_identity(){
+        for folder in ["protected","p2p-media","forward","schedule","p2p-scheduled"]{
+            let dir=std::env::temp_dir().join(format!("opencord-preserve-new-vault-{}",uuid::Uuid::new_v4()));let sub=dir.join(folder);tokio::fs::create_dir_all(&sub).await.unwrap();let marker=sub.join("synthetic-encrypted-state");tokio::fs::write(&marker,b"OCP2fixture").await.unwrap();
+            assert!(storage::protected_state_exists(&dir).unwrap());let serial=tokio::sync::Mutex::new(());let cache=Mutex::new(None);
+            assert!(device_identity_at(&dir,&serial,&cache).await.is_err());assert!(!dir.join("device.json").exists());assert_eq!(tokio::fs::read(&marker).await.unwrap(),b"OCP2fixture");
+            tokio::fs::remove_file(marker).await.unwrap();tokio::fs::remove_dir(sub).await.unwrap();tokio::fs::remove_file(dir.join("device.json.lock")).await.unwrap();tokio::fs::remove_dir(dir).await.unwrap();
+        }
+    }
+    #[tokio::test]
     async fn concurrent_device_identity_initialization_and_corruption_never_rekey(){
         let dir=std::env::temp_dir().join(format!("opencord-device-fixture-{}",uuid::Uuid::new_v4()));
         let lock=lock_device_identity_at(&dir).unwrap();
@@ -1722,12 +1740,11 @@ mod device_identity_preservation_tests{
     }
 }
 
-async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
-    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
-    if let Ok(cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+async fn device_identity_at(dir:&std::path::Path,serial:&tokio::sync::Mutex<()>,cache:&Mutex<Option<DeviceIdentity>>) -> Result<DeviceIdentity, String> {
+    let _serial=serial.lock().await;
+    if let Ok(cached) = cache.lock() {
         if let Some(identity) = cached.as_ref() { return Ok(identity.clone()); }
     }
-    let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
     let _file_lock=lock_device_identity_at(&dir)?;
     let platform = if cfg!(target_os = "android") { "android" } else { "windows" };
     let default_prefix = if cfg!(target_os = "android") { "Android phone" } else { "Windows PC" };
@@ -1740,7 +1757,7 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
             identity.name=format!("{default_prefix} - OpenCord");changed=true;
         }
         if changed{let _=save_device_identity_at(&dir,&identity).await;}
-        if let Ok(mut cached)=DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cached=Some(identity.clone());}
+        if let Ok(mut cached)=cache.lock(){*cached=Some(identity.clone());}
         return Ok(identity);
     }
     // A reset UUID changes server routing. Never create one when existing
@@ -1758,9 +1775,13 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     save_device_identity_at(&dir,&identity).await?;
-    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
-    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
+    if let Ok(mut cached) = cache.lock() { *cached = Some(identity.clone()); }
     Ok(identity)
+}
+
+async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
+    let dir=app.path().app_data_dir().map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    device_identity_at(&dir,DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())),DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None))).await
 }
 
 #[tauri::command]

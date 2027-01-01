@@ -29,7 +29,7 @@ pub(crate) fn protected_state_exists(root:&Path)->Result<bool,String>{
             if candidate.try_exists().map_err(|_|PRESERVE_ERROR.to_string())?{return Ok(true);}
         }
     }
-    for folder in ["p2p","schedule","p2p-scheduled","forward"]{
+    for folder in ["p2p","schedule","p2p-scheduled","p2p-media","protected","forward"]{
         match std::fs::read_dir(root.join(folder)){
             Ok(mut entries)=>{if entries.next().transpose().map_err(|_|PRESERVE_ERROR.to_string())?.is_some(){return Ok(true);}},
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
