@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { RecordedMediaTransport, type RecordedMediaRemovalReason, type PreparedRecordedForward } from './recordedMediaTransport';
 import type { RecordedMediaEntry, RecordedMediaKind } from './protocol';
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
+import { iceDiagnostic, enrichIceDiagnostic, type IceDiagnostic } from './iceDiagnostics';
 import {
   P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, renewHostInvite, validateSavedCommunity,
   createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
@@ -26,6 +27,7 @@ export type SessionEvents = {
   onSignal: (inner: Record<string, unknown>) => void;
   onKicked: (reason: string) => void;
   onError: (text: string) => void;
+  onIceDiagnostic?: (diagnostic: IceDiagnostic | null) => void;
   onPersist?: (record: SavedCommunity) => void | Promise<void>;
   onRemoved?: (roomId: string) => void;
   onScheduledAccept?: (request:ScheduledCommunityRequest,senderName:string)=>Promise<ScheduledCommunityAcceptance>;
@@ -40,7 +42,8 @@ export type SessionEvents = {
 
 type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
 
-type PeerLink = { pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; offerCreatedAt?:number; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
+type GuestAnswer = { signature:string; nonce:string; authenticatedAccountId?:string; application:Promise<void> };
+type PeerLink = { offerNonce?:string; answer?:GuestAnswer; rosterOwnerAccountId?:string; iceFailureReported?:boolean; pub: string; name: string; username?: string; accountId?: string; verifiedAccountId?: string; offerCreatedAt?:number; pc: RTCPeerConnection; dc: RTCDataChannel | null; channelOpen: boolean };
 type FileAssembly = { sender:string; name: string; mime: string; size: number; parts: (Uint8Array | undefined)[]; received: number; expiresAt:number };
 const MAX_INCOMING_FILES=16;
 const MAX_INCOMING_FILES_PER_MEMBER=4;
@@ -84,6 +87,7 @@ export class P2PSession {
   private readonly mutedSet = new Set<string>();
   private readonly voiceState = new Map<string, VoiceFlags>();
   private hostLink: PeerLink | null = null;
+  private lastIceFailure: PeerLink | null = null;
   private history: ChatEntry[] = [];
   private ttlFloor=0;private ttlWallStart=Date.now();private ttlMonoStart=performance.now();private ttlTouched=false;
   private ttlTimer:ReturnType<typeof setTimeout>|null=null;
@@ -222,17 +226,33 @@ export class P2PSession {
     try{link.dc?.close();link.pc.close();}catch{/* already closed */}
     if(active)void this.publishRoster();
   }
+  private diagnoseIceFailure(link:PeerLink):void {
+    if(this.closed||!this.isCurrentLink(link)||link.iceFailureReported)return;
+    link.iceFailureReported=true;this.lastIceFailure=link;
+    const base=iceDiagnostic(link.pc);
+    this.events.onIceDiagnostic?.(base);
+    // Start stats retrieval before retirement; a failed/closed PC may not
+    // provide stats, in which case the already-sanitized SDP counts remain.
+    void enrichIceDiagnostic(link.pc,base).then(diagnostic=>{
+      if(!this.closed&&this.lastIceFailure===link)this.events.onIceDiagnostic?.(diagnostic);
+    });
+  }
   // Install at PC creation, not after ondatachannel: a host can fail ICE
   // before ever receiving a DataChannel, leaving a stale pending slot.
   private watchLink(link:PeerLink):void {
-    link.pc.onconnectionstatechange=()=>{
-      if(this.closed||this.kicked||!this.isCurrentLink(link))return;
-      if(link.pc.connectionState==='failed'||link.pc.connectionState==='closed'){
+    let failed=false;
+    const check=()=>{
+      if(this.closed||this.kicked||!this.isCurrentLink(link)||failed)return;
+      if(link.pc.connectionState==='failed'||link.pc.iceConnectionState==='failed'||link.pc.connectionState==='closed'){
+        failed=true;
+        if(link.pc.connectionState==='failed'||link.pc.iceConnectionState==='failed')this.diagnoseIceFailure(link);
         if(this.role==='host')this.retireHostLink(link);
         else{link.channelOpen=false;this.failScheduledPending();this.clearTtlPending();this.recorded?.cancelOpen();this.events.onStatus('Соединение с владельцем потеряно.');}
         this.events.onError('WebRTC-соединение не установлено. Проверьте сеть и повторите подключение.');
       }
     };
+    link.pc.onconnectionstatechange=check;
+    link.pc.oniceconnectionstatechange=check;
   }
   getSavedCommunity(): SavedCommunity | null {
     if (this.closed || this.kicked || this.deleting || !this.account.id) return null;
@@ -269,7 +289,7 @@ export class P2PSession {
     const pc = this.newPc();
     try {
       const dc = pc.createDataChannel('oc', { ordered: true });
-      const link: PeerLink = { pub: this.invite.hostPub, name: this.invite.hostName, pc, dc, channelOpen: false };
+      const link: PeerLink = { pub: this.invite.hostPub, name: this.invite.hostName, pc, dc, channelOpen: false, offerNonce: randomId() };
       this.hostLink = link;
       this.watchLink(link);
       this.attach(dc, link);
@@ -277,8 +297,8 @@ export class P2PSession {
       await pc.setLocalDescription(offer);
       await waitIce(pc);
       if (this.closed) throw new Error('Community is closed.');
-      const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp))throw new Error('No ICE candidates gathered. Check the network and retry.');
-      return await createOfferCode(this.identity, this.invite, this.myName, sdp, { username: this.account.username, id: this.account.id }, reconnect);
+      const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp)){this.diagnoseIceFailure(link);throw new Error('No ICE candidates gathered. Check the network and retry.');}
+      return await createOfferCode(this.identity, this.invite, this.myName, sdp, { username: this.account.username, id: this.account.id }, reconnect, link.offerNonce);
     } catch (error) {
       this.close();
       try { pc.close(); } catch { /* already closed */ }
@@ -286,7 +306,7 @@ export class P2PSession {
     }
   }
   private newPc(): RTCPeerConnection {
-    return new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    return new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }] });
   }
 
   private attach(dc: RTCDataChannel, link: PeerLink): void {
@@ -294,6 +314,7 @@ export class P2PSession {
     dc.onopen = () => {
       if (this.closed || this.kicked || !this.isCurrentLink(link)) { dc.close(); return; }
       link.channelOpen = true;
+      if(this.lastIceFailure){this.lastIceFailure=null;this.events.onIceDiagnostic?.(null);}
       if (this.role === 'host') {
         this.pending.delete(link.pub);
         this.peers.set(link.pub, link);
@@ -410,8 +431,8 @@ export class P2PSession {
     await waitIce(pc);
     if (this.closed||!this.isCurrentLink(link)) { pc.close(); throw new Error("Community is closed or connection replaced."); }
 
-    const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp))throw new Error('No ICE candidates gathered. Check the network and retry.');
-    const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, sdp, { username: this.account.username, id: this.account.id });
+    const sdp=pc.localDescription?.sdp??'';if(!/^a=candidate:/m.test(sdp)){this.diagnoseIceFailure(link);throw new Error('No ICE candidates gathered. Check the network and retry.');}
+    const answerCode = await createAnswerCode(this.identity, this.invite, this.myName, offer.from, sdp, { username: this.account.username, id: this.account.id }, offer.nonce);
     if (this.closed||!this.isCurrentLink(link)) throw new Error("Community is closed or connection replaced.");
     this.events.onStatus(expectedAccountId ? "Ответ подготовлен. Отправляем через защищённую переписку…" : "Подготовлен ответ для "+offer.name+". Передайте ему код ответа.");
     return answerCode;
@@ -422,24 +443,49 @@ export class P2PSession {
     }
   }
 
-  /** Guest: applies the host's signed answer code and completes the connection. */
+  /** Guest: apply exactly one signed answer to this current link. A retry of
+   * the identical signed answer awaits its original operation, never asks
+   * WebRTC to apply it twice or discards authenticated admission proof. */
   async completeJoin(answerCode: string, expectedHostAccountId?: string): Promise<void> {
-    if (this.closed || this.role !== "guest") throw new Error("Community is closed or not a guest session.");
-    const answer = await verifyAnswerCode(this.identity, this.invite, answerCode);
-    if (this.closed) throw new Error("Community is closed.");
-    const expected = expectedHostAccountId ?? this.expectedHostAccountId;
-    if (expected !== undefined && answer.accountId !== expected) throw new Error("Community owner account mismatch.");
-    if (expected) this.expectedHostAccountId = expected;
-    // Only the authenticated direct-message answer path passes an expected account.
-    if (expectedHostAccountId) this.authenticatedAnswerAccountId = expectedHostAccountId;
-    if (!this.hostLink) throw new Error('Сначала создайте код подключения.');
-    this.hostLink.username = answer.username;
-    this.hostLink.accountId = answer.accountId;
-    try { await this.hostLink.pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp }); }
-    catch (error) { this.authenticatedAnswerAccountId = undefined; throw error; }
-    this.events.onStatus('Ответ принят. Устанавливаем соединение…');
+    if (this.closed || this.role !== 'guest') throw new Error('Community is closed or not a guest session.');
+    const link=this.hostLink;
+    if(!link)throw new Error('No current community connection offer.');
+    const answer=await verifyAnswerCode(this.identity,this.invite,answerCode);
+    if(this.closed||this.kicked||!this.isCurrentLink(link))throw new Error('Community connection replaced.');
+    // An authenticated DM may not override a previously pinned owner.
+    if((this.expectedHostAccountId!==undefined&&answer.accountId!==this.expectedHostAccountId)||
+       (expectedHostAccountId!==undefined&&answer.accountId!==expectedHostAccountId))throw new Error('Community owner account mismatch.');
+    // New hosts bind the signed answer to the exact signed offer nonce.
+    // Older answers have no nonce; authenticated DM exchange IDs still
+    // scope them, but legacy/manual clients cannot prove this binding.
+    if(answer.offerNonce!==undefined&&answer.offerNonce!==link.offerNonce)throw new Error('Stale community answer generation.');
+    let state=link.answer;
+    if(state){
+      if(state.signature!==answer.sig||state.nonce!==answer.nonce)throw new Error('Conflicting community answer for this connection. Retry with a fresh offer.');
+    }else{
+      if(link.pc.signalingState!=='have-local-offer')throw new Error('Community connection is not waiting for an answer.');
+      const current:GuestAnswer={signature:answer.sig,nonce:answer.nonce,authenticatedAccountId:expectedHostAccountId,application:Promise.resolve()};
+      link.answer=current;state=current;
+      current.application=(async()=>{
+        await link.pc.setRemoteDescription({type:'answer',sdp:answer.sdp});
+        if(this.closed||this.kicked||!this.isCurrentLink(link))throw new Error('Community connection replaced.');
+        link.username=answer.username;link.accountId=answer.accountId;
+        if(current.authenticatedAccountId){this.expectedHostAccountId=current.authenticatedAccountId;this.authenticatedAnswerAccountId=current.authenticatedAccountId;}
+        this.events.onStatus('Ответ принят. Устанавливаем соединение…');
+      })();
+    }
+    // An exact answer previously pasted manually may later arrive over an
+    // authenticated DM. It can upgrade provenance only for this identical
+    // answer and the current link's independently verified signed roster.
+    if(expectedHostAccountId)state.authenticatedAccountId=expectedHostAccountId;
+    await state.application;
+    if(this.closed||this.kicked||!this.isCurrentLink(link))throw new Error('Community connection replaced.');
+    if(state.authenticatedAccountId){
+      if(this.expectedHostAccountId!==undefined&&this.expectedHostAccountId!==state.authenticatedAccountId)throw new Error('Community owner account mismatch.');
+      this.expectedHostAccountId=state.authenticatedAccountId;this.authenticatedAnswerAccountId=state.authenticatedAccountId;
+      if(!this.hostAccountVerified&&link.rosterOwnerAccountId===state.authenticatedAccountId){this.hostAccountVerified=true;await this.persist();}
+    }
   }
-
   private rosterMember(pub: string, name: string, fallbackRole: string, username?: string, accountId?: string): RosterMember {
     const voice = this.voiceState.get(pub) ?? { inVoice: false, sharing: false };
     return {
@@ -581,9 +627,11 @@ export class P2PSession {
     if (!parsed) return;
     if(parsed.t==='recorded-env'){ if(this.recorded&&link.dc)await this.recorded.receive({pub:link.pub,account:link.verifiedAccountId??(this.role==='guest'?this.expectedHostAccountId??'':''),channel:link.dc},raw);return; }
     if (parsed.t === 'roster') {
-      if (this.role !== 'guest') return;
+      if (this.role !== 'guest'||!link.answer) return;
+      try{await link.answer.application;}catch{return;}
+      if(this.closed||this.kicked||!this.isCurrentLink(link))return;
       const roster = await verifyRoster(this.identity, this.invite, raw);
-      if (this.closed || this.kicked) return;
+      if (this.closed || this.kicked||!this.isCurrentLink(link)) return;
       if (roster && roster.epoch > this.rosterEpoch) {
         const owner = roster.members.find(member => member.pub === this.invite.hostPub);
         const self = roster.members.find(member => member.pub === this.identity.pub);
@@ -600,6 +648,7 @@ export class P2PSession {
           if (member.muted) this.mutedSet.add(member.pub);
         }
         this.expectedHostAccountId = owner.accountId;
+        link.rosterOwnerAccountId=owner.accountId;
         if (this.authenticatedAnswerAccountId && owner.accountId === this.authenticatedAnswerAccountId) this.hostAccountVerified = true;
         this.guestRosterProof = raw;
         this.noteRoster(roster.members);

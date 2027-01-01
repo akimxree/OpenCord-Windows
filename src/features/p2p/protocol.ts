@@ -198,7 +198,7 @@ export type Envelope = { t: 'env'; id: string; pub: string; sealed: string; sig:
 
 type CodeBase = { v: 1; roomId: string; from: string; name: string; nonce: string; sdp: string; username?: string; accountId?: string };
 export type OfferCode = CodeBase & { kind: 'offer'; sig: string; createdAt?: number; reconnect?: boolean; proof?: string; inviteAuth?: Pick<Invite, "hostName" | "createdAt" | "expiresAt" | "sig"> };
-export type AnswerCode = CodeBase & { kind: 'answer'; to: string; sig: string };
+export type AnswerCode = CodeBase & { kind: 'answer'; to: string; sig: string; offerNonce?: string };
 
 export function cleanName(raw: string, fallback: string): string {
   const bs = String.fromCharCode(92);
@@ -391,14 +391,14 @@ async function offerProof(invite: Invite, body: object): Promise<string> {
   return bytesToB64(new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8(JSON.stringify(body)) as BufferSource)));
 }
 
-export async function createOfferCode(identity: P2PIdentity, invite: Invite, name: string, sdp: string, account?: { username?: string; id?: string }, reconnect = false): Promise<string> {
-  const body = { v: 1 as const, kind: 'offer' as const, roomId: invite.roomId, from: identity.pub, name: cleanName(name, 'Гость'), nonce: randomId(), sdp, username: account?.username, accountId: account?.id, createdAt: Date.now(), reconnect, inviteAuth: { hostName: invite.hostName, createdAt: invite.createdAt, expiresAt: invite.expiresAt, sig: invite.sig } };
+export async function createOfferCode(identity: P2PIdentity, invite: Invite, name: string, sdp: string, account?: { username?: string; id?: string }, reconnect = false, offerNonce = randomId()): Promise<string> {
+  const body = { v: 1 as const, kind: 'offer' as const, roomId: invite.roomId, from: identity.pub, name: cleanName(name, 'Гость'), nonce: offerNonce, sdp, username: account?.username, accountId: account?.id, createdAt: Date.now(), reconnect, inviteAuth: { hostName: invite.hostName, createdAt: invite.createdAt, expiresAt: invite.expiresAt, sig: invite.sig } };
   const signed = await signCode(identity, { ...body, proof: await offerProof(invite, body) });
   return 'ocp2p1:' + bytesToB64Url(utf8(JSON.stringify(signed)));
 }
 
-export async function createAnswerCode(identity: P2PIdentity, invite: Invite, name: string, to: string, sdp: string, account?: { username?: string; id?: string }): Promise<string> {
-  const body = { v: 1 as const, kind: 'answer' as const, roomId: invite.roomId, from: identity.pub, to, name: cleanName(name, 'Владелец'), nonce: randomId(), sdp, username: account?.username, accountId: account?.id };
+export async function createAnswerCode(identity: P2PIdentity, invite: Invite, name: string, to: string, sdp: string, account?: { username?: string; id?: string }, offerNonce?: string): Promise<string> {
+  const body = { v: 1 as const, kind: 'answer' as const, roomId: invite.roomId, from: identity.pub, to, name: cleanName(name, 'Владелец'), nonce: randomId(), sdp, username: account?.username, accountId: account?.id, ...(offerNonce===undefined?{}:{offerNonce}) };
   const signed = await signCode(identity, body);
   return 'ocp2p1:' + bytesToB64Url(utf8(JSON.stringify(signed)));
 }
@@ -441,6 +441,7 @@ export async function verifyAnswerCode(identity: P2PIdentity, invite: Invite, co
   if (parsed.roomId !== invite.roomId) throw new Error('Код относится к другой комнате.');
   if (parsed.from !== invite.hostPub) throw new Error('Ответ подписан не хозяином комнаты.');
   if (parsed.to !== identity.pub) throw new Error('Этот ответ предназначен другому участнику.');
+  if (parsed.offerNonce !== undefined && !boundedString(parsed.offerNonce, 128)) throw new Error('Invalid answer offer nonce.');
   if (!(await verifyCode(identity, parsed, parsed.from))) throw new Error('Подпись answer-кода недействительна.');
   return parsed;
 }

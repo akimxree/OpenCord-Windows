@@ -6,6 +6,7 @@ import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudio
 import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, isTtlEntry,validTtlEntry,validTtlSeconds,TTL_MIN_SECONDS,TTL_MAX_SECONDS, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
+import type { IceDiagnostic, IceCandidateCounts } from './iceDiagnostics';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { getLocale, useLocale, t, localizeError } from '../../localization';
 import { SelectionToggle, SelectionBar, ForwardedLabel, decodeForwarded, isProtectedMessage, MAX_SELECTION, type ForwardItem } from '../chat/forwardSelection';
@@ -22,6 +23,8 @@ import {disposePreparedRecordedForward,type PreparedRecordedForward} from './rec
 import './p2p.css';
 
 const tr=(ru:string,en:string):string=>getLocale()==='ru'?ru:en;
+const networkWarning=()=>tr('VPN, фильтрация UDP и ограничения NAT могут мешать прямому P2P-соединению. Убедитесь, что владелец в сети; попробуйте другую сеть или временно отключите VPN, если это безопасно.','VPNs, filtered UDP and NAT restrictions may prevent a direct P2P connection. Make sure the owner is online; try a different network or temporarily turn off the VPN if safe.');
+const iceCounts=(value:IceCandidateCounts)=>`host ${value.host} · srflx ${value.srflx} · prflx ${value.prflx} · relay ${value.relay}`;
 const EN_PERMISSION_LABELS:Record<P2PPermission,string>={manageRoles:'Manage roles',kick:'Remove members',mute:'Mute members',chat:'Send messages',speak:'Speak',screen:'Share screen'};
 const permissionLabel=(id:P2PPermission)=>getLocale()==='ru'?PERMISSION_LABELS[id]:EN_PERMISSION_LABELS[id];
 
@@ -117,6 +120,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
   const [answerInput, setAnswerInput] = useState('');
   const [answerCode, setAnswerCode] = useState('');
   const [status, setStatus] = useState('');
+  const [iceFailure,setIceFailure]=useState<IceDiagnostic|null>(null);
   const [error, setError] = useState('');
   const [messages, setMessages] = useState<ChatEntry[]>([]);
   const liveMessages=useRef(messages);liveMessages.current=messages;
@@ -239,7 +243,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
     setMessageMenu(null);
     stopRoom(preserveRecordedForward);
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
-    setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
+    setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setIceFailure(null); setMedia(null);
     setDraft(''); resetTtl(); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
   }
 
@@ -322,6 +326,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
       onRemoved: roomId=>{if(live())void updateRegistry(scope,current=>current.filter(room=>room.roomId!==roomId)).catch(()=>{});},
       onKicked: reason=>{if(live()){resetRoom();setError(reason==="Community was deleted by its owner."?tr("Владелец удалил сообщество.","The owner deleted the community."):tr("Вас исключили из сообщества: ","You were removed from the community: ")+reason);}},
       onError: text=>{if(live())setError(text);},
+      onIceDiagnostic: diagnostic=>{if(live())setIceFailure(diagnostic);},
       onPersist: record=>{
         if(!live()||record.accountId!==accountId)return;
         return updateRegistry(scope,current=>[...current.filter(room=>room.roomId!==record.roomId),record].sort((a,b)=>b.updatedAt-a.updatedAt));
@@ -1079,6 +1084,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
             <p className="p2p-note">{tr("Сообщество работает внутри вашего аккаунта: имя и @username берутся из профиля. Голос, демонстрация экрана, чат, участники, роли и модерация доступны в одном окне.","The community uses your account profile and @username. Voice, screen sharing, chat, members, roles and moderation are in one place.")}</p>
             <p className="p2p-account">{tr("Вы входите как ","You are signed in as ")}<strong>{account.displayName}</strong>{account.username ? ' (@' + account.username + ')' : ''}</p>
             <p className="p2p-note p2p-availability">{tr("Сообщества работают напрямую между устройствами. Владелец должен быть в сети; одновременно активно одно сообщество. Закрытие комнаты не удаляет её.","Communities are direct between devices. The owner must be online; only one community is active at a time. Closing a room does not delete it.")}</p>
+            <p className="p2p-note p2p-network-warning" data-testid="p2p-network-warning">{networkWarning()}</p>
             <section className="p2p-registry" data-testid="p2p-room-registry">
               <h3>{tr("Мои сообщества","My communities")}</h3>
               {!storageReady&&!identityError&&<span className="p2p-step-hint">{tr("Загрузка защищённого хранилища…","Loading secure storage…")}</span>}
@@ -1143,6 +1149,8 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
         {visible&&protectedPhoto&&<Modal title={tr('Одноразовое фото','View-once photo')} size="sm" closeLabel={t('common.close')} onClose={()=>{if(!photoSending)setProtectedPhoto(null);}} footer={<button className="oc-btn oc-btn--primary" disabled={photoSending||!protectedCaptureReady} onClick={()=>void sendProtectedPhoto()}>{t('common.send')}</button>}>{protectedCaptureReady?<img src={protectedPhoto.url} style={{width:'100%',maxHeight:320,objectFit:'contain'}} alt=""/>:<p>{tr('Защищённый предпросмотр недоступен','Protected preview unavailable')}</p>}</Modal>}
         {switchPrompt&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Сменить активное сообщество","Switch active community")} data-testid="p2p-switch-confirm"><div><h3>{tr("Перейти в другое сообщество?","Switch to another community?")}</h3><p>{switchPrompt.from} → {switchPrompt.to}</p><p>{tr("Текущий голосовой канал или демонстрация экрана будут остановлены. Сообщество и история останутся сохранены.","Your current voice channel or screen share will stop. The community and its history will stay saved.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" data-testid="p2p-cancel-switch" onClick={()=>settleSwitch(false)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-primary" data-testid="p2p-confirm-switch" onClick={()=>settleSwitch(true)}>{tr("Перейти","Switch")}</button></div></div></div>}
         {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("История и данные будут удалены. Владелец уведомляет подключённых участников и подтверждённые аккаунты. Офлайн-участники получат уведомление после доставки; другие могут удалить локальную копию вручную.","Saved history and community data will be removed. Owner deletion is sent to connected members and verified accounts; offline members receive it when the notice is delivered. Manual-only or unreachable members may still need to remove their local copy.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
+        {mode!=='home'&&((mode==='guest'&&!connected)||iceFailure)&&<p className="p2p-note p2p-network-warning" data-testid="p2p-network-warning">{networkWarning()}</p>}
+        {iceFailure&&<div className="p2p-note p2p-ice-diagnostic" role="status" data-testid="p2p-ice-diagnostics"><strong>{tr('Диагностика ICE','ICE diagnostics')}: {iceFailure.connection} / {iceFailure.ice} / {iceFailure.gathering}</strong><span>{tr('Локальные','Local')}: {iceCounts(iceFailure.local)}</span><span>{tr('Удалённые','Remote')}: {iceCounts(iceFailure.remote)}</span></div>}
         {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
         {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" data-testid="p2p-retry-connection" onClick={()=>{const session=sessionRef.current;if(initialAdmission.current||(session?.role==='guest'&&roomsRef.current.some(room=>room.roomId===session.invite.roomId&&room.hostAccountVerified===true))){void retryGuest();return;}attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
         {error && <div className="auth-error" role="alert">{localizeError(error)}</div>}

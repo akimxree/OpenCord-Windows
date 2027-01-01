@@ -276,3 +276,5 @@ html.oc-compact-viewport .oc-runtime--android .p2p-room-footer{display:none}
 
 .p2p-recorded-forward{margin-top:5px;align-self:flex-start;min-height:32px}
 .p2p-recorded-forward-form{display:grid;gap:12px;min-width:0}.p2p-recorded-forward-form>label,.p2p-recorded-forward-list label{display:flex;align-items:center;gap:8px;min-width:0}.p2p-recorded-forward-form>label:has(select){display:grid;gap:5px}.p2p-recorded-forward-list{display:grid;gap:6px;max-height:180px;overflow:auto}.p2p-recorded-forward-list label{overflow-wrap:anywhere}
+
+.p2p-network-warning{overflow-wrap:anywhere;line-height:1.55}.p2p-ice-diagnostic{display:grid;gap:4px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.p2p-ice-diagnostic span{display:block}
