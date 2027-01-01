@@ -1606,3 +1606,10 @@ textarea:focus-visible,
   background:var(--color-interactive-hover);
 }
 .pinned-message-list .oc-btn:disabled { opacity:.45; cursor:not-allowed; }
+
+.camera-zoom-control {display:grid;grid-template-columns:1fr;gap:6px;min-width:0;width:min(100%,360px);justify-self:center;color:var(--color-text-secondary);font-size:12px;text-align:left;}
+.camera-zoom-control input {appearance:none;width:100%;height:28px;margin:0;background:transparent;accent-color:var(--color-primary,#82a7ff);cursor:pointer;}
+.camera-zoom-control input::-webkit-slider-runnable-track {height:5px;border-radius:4px;background:#293447;}
+.camera-zoom-control input::-webkit-slider-thumb {appearance:none;background:var(--color-primary,#82a7ff);height:16px;width:16px;border-radius:50%;margin-top:-5.5px;}
+.camera-zoom-control input:focus-visible {outline:2px solid #82a7ff;outline-offset:2px;}
+.camera-zoom-control input:disabled {opacity:.5;cursor:default;}
