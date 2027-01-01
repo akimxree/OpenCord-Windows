@@ -161,7 +161,7 @@ pub async fn pin_message(State(state): State<AppState>, headers: HeaderMap, Path
     // after acquiring the lock: no cleared or deleted message may be pinned.
     let conversation_id: Uuid = sqlx::query_scalar("SELECT cm.conversation_id FROM conversation_members cm JOIN messages m ON m.conversation_id=cm.conversation_id WHERE m.id=$1 AND cm.user_id=$2 FOR UPDATE OF cm")
         .bind(message_id).bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?.ok_or(AppError::NotFound)?;
-    let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND cm.user_id=$2 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
+    let visible: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND cm.user_id=$2 AND m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
         .bind(message_id).bind(user_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
     if input.pinned {
         if !visible { return Err(AppError::NotFound); }

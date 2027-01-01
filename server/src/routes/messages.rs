@@ -35,6 +35,10 @@ pub struct MessageDto {
     pub reply_to_content: Option<String>,
     pub reactions: Vec<ReactionDto>,
     pub receipts: Vec<ReceiptDto>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub message_lifecycle: Option<super::message_lifecycle::LifecycleDto>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub client_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -124,10 +128,12 @@ fn message_from_row(row: &sqlx::postgres::PgRow) -> Result<MessageDto, AppError>
         reply_to_content: row.try_get("reply_to_content").map_err(|_| AppError::Internal)?,
         reactions: Vec::new(),
         receipts: Vec::new(),
+        message_lifecycle: None,
+        client_id: None,
     })
 }
 
-async fn fetch_message(db: &sqlx::PgPool, id: Uuid) -> Result<MessageDto, AppError> {
+pub(crate) async fn fetch_message(db: &sqlx::PgPool, id: Uuid) -> Result<MessageDto, AppError> {
     let row = sqlx::query(MESSAGE_SELECT)
         .bind(id)
         .fetch_one(db)
@@ -142,6 +148,7 @@ async fn hydrate_message_actions(
     db: &sqlx::PgPool,
     messages: &mut [MessageDto],
 ) -> Result<(), AppError> {
+    super::message_lifecycle::hydrate(db,messages).await?;
     let ids = messages.iter().map(|message| message.id).collect::<Vec<_>>();
     let (mut reactions, mut receipts) = actions_for_messages(db, &ids).await?;
     for message in messages {
@@ -280,6 +287,8 @@ async fn direct_conversation_impl(
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
         reactions: Vec::new(),
         receipts: Vec::new(),
+        message_lifecycle: None,
+        client_id: None,
     })).collect::<Result<Vec<_>, AppError>>()?;
     hydrate_message_actions(&state.db, &mut messages).await?;
     Ok(Json(ConversationDto { conversation_id, peer, messages }))
@@ -331,6 +340,8 @@ pub async fn conversation_by_id(
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
         reactions: Vec::new(),
         receipts: Vec::new(),
+        message_lifecycle: None,
+        client_id: None,
     })).collect::<Result<Vec<_>, AppError>>()?;
     messages.reverse();
     hydrate_message_actions(&state.db, &mut messages).await?;
@@ -355,7 +366,8 @@ pub async fn conversation_message_by_id(
          WHERE c.id=$1 AND m.id=$2 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)"
     ).bind(conversation_id).bind(message_id).bind(user_id).fetch_optional(&state.db).await
       .map_err(|e| { tracing::error!(%e, "scoped message preview query failed"); AppError::Internal })?.ok_or(AppError::NotFound)?;
-    let message = message_from_row(&row)?;
+    let mut message = message_from_row(&row)?;
+    super::message_lifecycle::hydrate(&state.db,std::slice::from_mut(&mut message)).await?;
     Ok(([(CACHE_CONTROL,"private, no-store")], Json(message)).into_response())
 }
 
@@ -428,6 +440,8 @@ pub async fn list_conversations(
                 reply_to_content: None,
                 reactions: Vec::new(),
                 receipts: Vec::new(),
+                message_lifecycle: None,
+                client_id: None,
             }),
             None => None,
         };
@@ -439,6 +453,10 @@ pub async fn list_conversations(
             pinned_message_ids: row.try_get("pinned_message_ids").map_err(|_| AppError::Internal)?,
         });
     }
+    let mut previews:Vec<MessageDto>=items.iter().filter_map(|i|i.last_message.clone()).collect();
+    super::message_lifecycle::hydrate(&state.db,&mut previews).await?;
+    let mut by_id:std::collections::HashMap<Uuid,MessageDto>=previews.into_iter().map(|m|(m.id,m)).collect();
+    for item in &mut items { if let Some(message)=&item.last_message { if let Some(hydrated)=by_id.remove(&message.id) { item.last_message=Some(hydrated); } } }
     Ok(Json(items))
 }
 
@@ -491,6 +509,8 @@ pub async fn history(
         reply_to_content: row.try_get("reply_to_content").unwrap_or(None),
         reactions: Vec::new(),
         receipts: Vec::new(),
+        message_lifecycle: None,
+        client_id: None,
     })).collect::<Result<Vec<_>, AppError>>()?;
     messages.reverse();
     hydrate_message_actions(&state.db, &mut messages).await?;
@@ -533,7 +553,7 @@ pub async fn send(
     // Idempotent retry: the same client-generated UUID must return the already
     // stored message instead of inserting a duplicate.
     if let Some(client_id) = input.client_id {
-        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
+        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
             .bind(user_id).bind(client_id).fetch_optional(&state.db).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency lookup failed"); AppError::Internal })?
         {
@@ -548,7 +568,7 @@ pub async fn send(
 
     if let Some(reply_id) = input.reply_to_message_id {
         let reply_is_valid: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))"
+            "SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))"
         )
         .bind(reply_id).bind(input.conversation_id).bind(user_id)
         .fetch_one(&state.db).await.map_err(|_| AppError::Internal)?;
@@ -568,7 +588,7 @@ pub async fn send(
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(&lock_key).execute(&mut *tx).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency lock failed"); AppError::Internal })?;
-        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
+        if let Some(row) = sqlx::query("SELECT m.id, m.conversation_id, (m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)) AS visible FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.sender_id=$1 AND m.client_id=$2")
             .bind(user_id).bind(client_id).fetch_optional(&mut *tx).await
             .map_err(|e| { tracing::error!(error = %e, "message idempotency recheck failed"); AppError::Internal })?
         {
@@ -583,7 +603,7 @@ pub async fn send(
     }
 
     if let Some(reply_id)=input.reply_to_message_id {
-        let reply_is_valid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
+        let reply_is_valid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE m.id=$1 AND m.conversation_id=$2 AND m.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND cm.user_id=$3 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at))")
             .bind(reply_id).bind(input.conversation_id).bind(user_id).fetch_one(&mut *tx).await.map_err(|_| AppError::Internal)?;
         if !reply_is_valid { return Err(AppError::BadRequest); }
     }
@@ -655,7 +675,7 @@ pub async fn edit(
     let content = input.content.trim();
     if content.is_empty() || content.chars().count() > 10_000 { return Err(AppError::BadRequest); }
     let row = sqlx::query(
-        "UPDATE messages SET content=$1, edited_at=now() WHERE id=$2 AND sender_id=$3 AND deleted_at IS NULL \
+        "UPDATE messages SET content=$1, edited_at=now() WHERE id=$2 AND sender_id=$3 AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=messages.id) \
          RETURNING conversation_id"
     ).bind(content).bind(message_id).bind(user_id).fetch_optional(&state.db).await
       .map_err(|e| { tracing::error!(error=%e, "message edit failed"); AppError::Internal })?

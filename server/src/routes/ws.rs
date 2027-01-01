@@ -190,11 +190,14 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
                             .bind(event.conversation_id).bind(user_id).bind(event.message.created_at).fetch_one(&state.db).await.unwrap_or(false);
                         if !visible { continue; }
                         let active_elsewhere = state.has_active_dialog(user_id, event.conversation_id).await;
+                        let mut message=event.message;
+                        if message.message_lifecycle.is_some() && super::message_lifecycle::hydrate(&state.db,std::slice::from_mut(&mut message)).await.is_err() {continue;}
+                        let terminal=message.message_lifecycle.is_some() && message.deleted_at.is_some();
                         let payload = IncomingEvent {
-                            event: event.event,
+                            event: if terminal {"message.deleted"}else{event.event},
                             conversation_id: event.conversation_id,
-                            message: &event.message,
-                            notify: event.notify && !active_elsewhere,
+                            message: &message,
+                            notify: event.notify && !active_elsewhere && !terminal,
                             active_elsewhere,
                         };
                         let Ok(json) = serde_json::to_string(&payload) else { continue; };

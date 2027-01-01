@@ -13,9 +13,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = TcpListener::bind(config.address).await?;
     tracing::info!(address = %config.address, "OpenCord server listening");
-    axum::serve(listener, app(AppState::with_storage_dir(pool, config.storage_dir)))
+    let state=AppState::with_storage_dir(pool,config.storage_dir);
+    let expiry=tokio::spawn(opencord_server::routes::message_lifecycle::run_expiry(state.clone()));
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
+    expiry.abort();
     tracing::info!("server stopped");
     Ok(())
 }

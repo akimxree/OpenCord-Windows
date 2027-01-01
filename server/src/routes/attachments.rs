@@ -344,6 +344,8 @@ pub async fn upload(
         reply_to_content: None,
         reactions: Vec::new(),
         receipts: Vec::new(),
+        message_lifecycle: None,
+        client_id: None,
     };
 
     let attachment = AttachmentDto {
@@ -538,6 +540,8 @@ pub async fn conversation_gallery(
                 reply_to_content: None,
                 reactions: Vec::new(),
                 receipts: Vec::new(),
+                message_lifecycle: None,
+                client_id: None,
             },
         });
     }
