@@ -3,11 +3,13 @@
 // signaling, host-signed roster with roles/administration and a sealed
 // signaling channel for voice and screen sharing. No OpenCord HTTP or
 // WebSocket API is used.
+import { invoke } from '@tauri-apps/api/core';
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
 import {
   P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, renewHostInvite, validateSavedCommunity,
   createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
-  signRoster, verifyRoster,
+  signRoster, verifyRoster, validScheduledId, scheduledPayload, validScheduledText, validScheduledRequest, validScheduledEntry, SCHEDULED_SUFFIX,
+  type ScheduledCommunityRequest, type ScheduledCommunityAcceptance,
   type Invite, type OfferCode, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission, type SavedCommunity, type Roster,
 } from './protocol';
 
@@ -23,6 +25,8 @@ export type SessionEvents = {
   onError: (text: string) => void;
   onPersist?: (record: SavedCommunity) => void | Promise<void>;
   onRemoved?: (roomId: string) => void;
+  onScheduledAccept?: (request:ScheduledCommunityRequest,senderName:string)=>Promise<ScheduledCommunityAcceptance>;
+  onScheduledLoad?: (roomId:string)=>Promise<ChatEntry[]>;
 };
 
 type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
@@ -72,6 +76,7 @@ export class P2PSession {
   private readonly voiceState = new Map<string, VoiceFlags>();
   private hostLink: PeerLink | null = null;
   private history: ChatEntry[] = [];
+  private scheduledPending=new Map<string,{request:ScheduledCommunityRequest;link:PeerLink;timer:ReturnType<typeof setTimeout>;resolve:()=>void;reject:(error:Error)=>void}>();
   private files = new Map<string, FileAssembly>();
   private rosterEpoch = 0;
   private roleDefs: RoleDef[] = DEFAULT_ROLES.map((role) => ({ ...role, permissions: [...role.permissions] }));
@@ -143,6 +148,7 @@ export class P2PSession {
       for (const pub of record.hostState.muted) session.mutedSet.add(pub);
       session.rosterEpoch = record.hostState.rosterEpoch;
       session.legacyOfferCompatible = false;
+      await session.loadScheduledHistory();
     } else if (record.guestRosterProof) {
       session.guestRosterProof = record.guestRosterProof;
       session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
@@ -202,7 +208,7 @@ export class P2PSession {
       if(this.closed||this.kicked||!this.isCurrentLink(link))return;
       if(link.pc.connectionState==='failed'||link.pc.connectionState==='closed'){
         if(this.role==='host')this.retireHostLink(link);
-        else{link.channelOpen=false;this.events.onStatus('Соединение с владельцем потеряно.');}
+        else{link.channelOpen=false;this.failScheduledPending();this.events.onStatus('Соединение с владельцем потеряно.');}
         this.events.onError('WebRTC-соединение не установлено. Проверьте сеть и повторите подключение.');
       }
     };
@@ -287,6 +293,7 @@ export class P2PSession {
         if(wasActive)this.events.onStatus('Участник '+link.name+' отключился.');
         else this.events.onError('Канал подключения закрыт. Участник может повторить подключение.');
       } else if (!this.kicked) {
+        this.failScheduledPending();
         this.events.onStatus('Соединение с владельцем сообщества закрыто.');
         this.events.onError('Соединение закрыто. Повторите подключение.');
       }
@@ -590,6 +597,8 @@ export class P2PSession {
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
       const inner=verified.inner;
+      if(inner.t==='scheduled-request'){if(validScheduledRequest(inner.request))try{await this.acceptScheduled(inner.request,link);}catch{/* no ack for failed/unsafe acceptance */}return;}
+      if(inner.t==='scheduled-accepted')return;
       if(inner.t==='admin'||(inner.t==='rtc'&&inner.kind==='state')){await this.handleInner(inner);return;}
       if(inner.t==='rtc'){
         // The host accepts only pairwise media signaling between admitted,
@@ -612,6 +621,8 @@ export class P2PSession {
       if (sender !== this.invite.hostPub && !this.rosterHas(sender)) return;
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
+      if(verified.inner.t==='scheduled-accepted'){if(sender===this.invite.hostPub)await this.receiveScheduledAcceptance(verified.inner,link);return;}
+      if(verified.inner.t==='scheduled-request')return;
       await this.handleInner(verified.inner);
     }
   }
@@ -660,6 +671,7 @@ export class P2PSession {
       return;
     }
     if (inner.t === 'chat') {
+      if(typeof inner.id==='string'&&inner.id.startsWith(SCHEDULED_SUFFIX))return false;
       if (!this.canPublish(from,'chat')) return;
       const text = String(inner.text ?? '').slice(0, P2P_LIMITS.maxText);
       if (!text) return;
@@ -741,6 +753,105 @@ export class P2PSession {
     this.events.onMessage(entry);
     await this.persist();
   }
+
+  private scheduledLive():boolean {return !this.closed&&!this.kicked&&!this.deleting&&!!this.account.id;}
+  private failScheduledPending():void {
+    for(const pending of this.scheduledPending.values()){clearTimeout(pending.timer);pending.reject(new Error('Scheduled community delivery is unconfirmed.'));}
+    this.scheduledPending.clear();
+  }
+  private async loadScheduledHistory():Promise<void>{
+    // Existing rooms can open normally even when a scheduler ledger is not
+    // supported. Scheduling itself fails closed at the native acceptance step.
+    try{
+      const recent=this.events.onScheduledLoad
+        ?await this.events.onScheduledLoad(this.invite.roomId)
+        :await invoke<ChatEntry[]>('p2p_scheduled_load',{accountId:this.account.id,roomId:this.invite.roomId});
+      if(!this.scheduledLive()||!Array.isArray(recent)||recent.length>P2P_LIMITS.maxHistory)return;
+      const merged=new Map(this.history.map(e=>[e.id,e]));
+      for(const entry of recent){
+        const id=typeof entry?.id==='string'?entry.id.slice(SCHEDULED_SUFFIX.length):'';
+        if(validScheduledId(id)&&validScheduledEntry(entry,id))merged.set(entry.id,entry);
+      }
+      this.history=[...merged.values()].sort((a,b)=>a.ts-b.ts).slice(-P2P_LIMITS.maxHistory);
+    }catch{/* ordinary community history remains available */}
+  }
+  private rememberScheduled(entry:ChatEntry):void{
+    if(!this.scheduledLive()||this.history.some(item=>item.id===entry.id))return;
+    this.history.push({...entry});if(this.history.length>P2P_LIMITS.maxHistory)this.history=this.history.slice(-P2P_LIMITS.maxHistory);
+    this.events.onMessage({...entry});
+    void this.persist();
+  }
+  private async acceptScheduled(request:ScheduledCommunityRequest,link?:PeerLink):Promise<void>{
+    if(this.role!=='host'||!this.scheduledLive()||!validScheduledRequest(request)||request.roomId!==this.invite.roomId)throw new Error('Scheduled community cannot send now.');
+    const sender=request.senderPub;
+    const authorized=()=>this.scheduledLive()&&this.canPublish(sender,'chat')&&!this.banned.has(sender)&&
+      (link?this.isCurrentLink(link)&&this.peers.get(sender)===link&&link.channelOpen&&link.pub===sender&&
+        link.verifiedAccountId===request.senderAccountId&&this.memberAccounts.get(sender)===request.senderAccountId:
+        sender===this.identity.pub&&request.senderAccountId===this.account.id);
+    if(!authorized()||!(await this.identity.verify(sender,scheduledPayload(request),request.signature))||!authorized()){
+      if(!link)throw new Error('Scheduled community sender is not authorized.');return;
+    }
+    const senderName=link?.name??this.myName;
+    let accepted:ScheduledCommunityAcceptance;
+    try{
+      accepted=this.events.onScheduledAccept
+        ?await this.events.onScheduledAccept(request,senderName)
+        :await invoke<ScheduledCommunityAcceptance>('p2p_scheduled_accept',{accountId:this.account.id,request,senderName});
+      if(!accepted||typeof accepted.fresh!=='boolean'||!validScheduledEntry(accepted.entry,request.clientId)||
+          accepted.entry.from!==sender||accepted.entry.text!==request.text)throw new Error('Invalid scheduled acceptance.');
+    }catch{throw new Error('Scheduled community delivery is unconfirmed.');}
+    // Acceptance is now durable. Session closure may prevent relaying it,
+    // but subsequent retry still receives the same original accepted entry.
+    if(!this.scheduledLive())throw new Error('Scheduled community delivery is unconfirmed.');
+    if(accepted.fresh)this.rememberScheduled(accepted.entry);
+    const envelope=await sealEnvelope(this.identity,this.roomKey,{t:'scheduled-accepted',roomId:this.invite.roomId,
+      clientId:request.clientId,dueAt:request.dueAt,senderAccountId:request.senderAccountId,entry:accepted.entry,from:this.identity.pub});
+    if(!this.scheduledLive())throw new Error('Scheduled community delivery is unconfirmed.');
+    if(accepted.fresh)this.broadcast(JSON.stringify(envelope));
+    else if(link&&this.isCurrentLink(link)&&link.channelOpen&&link.dc)try{link.dc.send(JSON.stringify(envelope));}catch{/* same ID retry */}
+  }
+  private async receiveScheduledAcceptance(inner:Record<string,unknown>,link:PeerLink):Promise<void>{
+    if(this.role!=='guest'||!this.scheduledLive()||!this.hostAccountVerified||this.hostLink!==link||!link.channelOpen||
+      inner.from!==this.invite.hostPub||inner.roomId!==this.invite.roomId||!validScheduledId(inner.clientId)||
+      !Number.isSafeInteger(inner.dueAt)||Number(inner.dueAt)<0||typeof inner.senderAccountId!=='string'||
+      !validScheduledEntry(inner.entry,inner.clientId))return;
+    const entry=inner.entry, pending=this.scheduledPending.get(inner.clientId);
+    if(entry.from===this.identity.pub){
+      // A host receipt for our own occurrence resolves only the matching
+      // request, on the same live authenticated link/account/room.
+      if(inner.senderAccountId!==this.account.id||!pending||
+        pending.link!==link||pending.request.dueAt!==inner.dueAt||pending.request.text!==entry.text)return;
+      this.scheduledPending.delete(inner.clientId);clearTimeout(pending.timer);
+      this.rememberScheduled(entry);pending.resolve();
+    }else{
+      // The room owner is the signed authority for accepted history. This
+      // is host acceptance, not a read/delivery receipt from other peers.
+      this.rememberScheduled(entry);
+    }
+  }
+  /** Resolves only after encrypted durable host acceptance. No fallback to
+   * ordinary chat for old peers, and a retry keeps the original UUID/due. */
+  async sendScheduledText(text:string,clientId:string,dueAt:number):Promise<void>{
+    if(!this.scheduledLive()||!this.isConnected()||!this.canPublish(this.identity.pub,'chat')||!validScheduledId(clientId)||
+      !Number.isSafeInteger(dueAt)||dueAt<0||dueAt>Date.now()+120_000||!validScheduledText(text.trim()))throw new Error('Scheduled community cannot send now.');
+    if(this.role==='guest'&&(!this.hostAccountVerified||!this.hostLink?.channelOpen||!this.hostLink.dc))throw new Error('Authenticated community owner is unavailable.');
+    const body={roomId:this.invite.roomId,senderPub:this.identity.pub,senderAccountId:this.account.id!,clientId,dueAt,text:text.trim()};
+    const request:ScheduledCommunityRequest={...body,signature:await this.identity.sign(scheduledPayload(body))};
+    if(!this.scheduledLive()||!this.isConnected()||!this.canPublish(this.identity.pub,'chat'))throw new Error('Scheduled community cannot send now.');
+    if(this.role==='host'){await this.acceptScheduled(request);return;}
+    const link=this.hostLink;
+    if(!link?.dc||!link.channelOpen||!this.hostAccountVerified||this.scheduledPending.has(clientId)||this.scheduledPending.size>=16)throw new Error('Scheduled community cannot send now.');
+    const envelope=await sealEnvelope(this.identity,this.roomKey,{t:'scheduled-request',request,from:this.identity.pub});
+    if(!this.scheduledLive()||this.hostLink!==link||!link.channelOpen||link.dc.readyState!=='open'||this.scheduledPending.has(clientId))throw new Error('Scheduled community cannot send now.');
+    await new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>{if(this.scheduledPending.get(clientId)?.timer===timer)this.scheduledPending.delete(clientId);reject(new Error('Scheduled community delivery is unconfirmed.'));},12_000);
+      this.scheduledPending.set(clientId,{request,link,timer,resolve,reject});
+      try{link.dc!.send(JSON.stringify(envelope));}
+      catch{clearTimeout(timer);this.scheduledPending.delete(clientId);reject(new Error('Scheduled community delivery is unconfirmed.'));}
+    });
+  }
+
+
   async sendText(text: string): Promise<void> {
     if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
     if (!this.canPublish(this.identity.pub,'chat')) throw new Error('Community role or mute does not permit chat.');
@@ -797,6 +908,7 @@ export class P2PSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.failScheduledPending();
     for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }
     for (const pending of this.pending.values()) { try { pending.pc.close(); } catch { /* already closed */ } }
     if (this.hostLink) { try { this.hostLink.dc?.close(); this.hostLink.pc.close(); } catch { /* already closed */ } }

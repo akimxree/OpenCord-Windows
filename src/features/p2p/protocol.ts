@@ -83,6 +83,38 @@ export type SavedCommunity = {
   hostState?: SavedHostState;
   guestRosterProof?: string;
 };
+
+// Scheduled request proof signs an ordered array (not object property order).
+// Envelope encryption/signatures also bind the request to its admitted peer.
+export type ScheduledCommunityRequest = {roomId:string;senderPub:string;senderAccountId:string;clientId:string;dueAt:number;text:string;signature:string};
+export type ScheduledCommunityAcceptance = {entry:ChatEntry;fresh:boolean};
+export const SCHEDULED_SUFFIX='scheduled:';
+export function validScheduledId(value:unknown):value is string {
+  return typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)&&value!=='00000000-0000-0000-0000-000000000000';
+}
+export function scheduledPayload(r:Omit<ScheduledCommunityRequest,'signature'>):string {
+  return JSON.stringify(['opencord-p2p-scheduled-v1',r.roomId,r.senderPub,r.senderAccountId,r.clientId,r.dueAt,r.text]);
+}
+export function validScheduledText(value:unknown):value is string {
+  return typeof value==='string'&&value.length>0&&value.trim()===value&&value.length<=P2P_LIMITS.maxText&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/.test(value);
+}
+export function validScheduledRequest(value:unknown):value is ScheduledCommunityRequest {
+  if(!value||typeof value!=='object')return false;
+  const r=value as ScheduledCommunityRequest;
+  return Object.keys(r).length===7&&typeof r.roomId==='string'&&/^[a-f0-9]{24}$/.test(r.roomId)
+    &&typeof r.senderPub==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(r.senderPub)
+    &&typeof r.senderAccountId==='string'&&r.senderAccountId.length>0&&r.senderAccountId.length<=128&&!/\s/.test(r.senderAccountId)
+    &&validScheduledId(r.clientId)&&safeEpoch(r.dueAt)&&validScheduledText(r.text)
+    &&typeof r.signature==='string'&&/^[A-Za-z0-9+/]{86}==$/.test(r.signature);
+}
+export function validScheduledEntry(value:unknown,clientId:string):value is ChatEntry {
+  if(!value||typeof value!=='object')return false;
+  const e=value as ChatEntry;
+  return Object.keys(e).length===5&&e.id===SCHEDULED_SUFFIX+clientId&&typeof e.from==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(e.from)
+    &&typeof e.name==='string'&&e.name.length>0&&e.name.length<=P2P_LIMITS.maxName&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)
+    &&safeEpoch(e.ts)&&validScheduledText(e.text);
+}
+
 export type IncomingFile = { id: string; name: string; mime: string; size: number; url: string };
 
 export type Envelope = { t: 'env'; id: string; pub: string; sealed: string; sig: string };

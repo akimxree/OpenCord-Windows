@@ -389,6 +389,37 @@ pub(crate) async fn save_schedule_json<T: Serialize>(app: &tauri::AppHandle, slo
     save_scoped_at(&schedule_dir(app)?,slot,&key,max_bytes,value).await
 }
 
+// Separate persistent per-room receipt ledger, isolated from ordinary P2P room
+// registry writes. Fail closed on a damaged present primary rather than
+// accepting an older backup and duplicating an already acknowledged entry.
+fn p2p_scheduled_dir(app:&tauri::AppHandle)->Result<PathBuf,String>{
+    Ok(app.path().app_data_dir().map_err(|_|"Unable to resolve scheduled community storage.")?.join("p2p-scheduled"))
+}
+pub(crate) fn lock_p2p_scheduled_slot(app:&tauri::AppHandle,slot:&str)->Result<std::fs::File,String>{
+    if !scoped_slot_valid(slot){return Err("Invalid scheduled community storage slot.".into());}
+    let dir=p2p_scheduled_dir(app)?;
+    std::fs::create_dir_all(&dir).map_err(|_|"Unable to create scheduled community storage.")?;
+    let file=std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(dir.join(format!("{slot}.lock"))).map_err(|_|"Unable to open scheduled community lock.")?;
+    file.try_lock().map_err(|_|"Scheduled community storage busy.")?;
+    Ok(file)
+}
+pub(crate) async fn load_p2p_scheduled_json<T:DeserializeOwned>(app:&tauri::AppHandle,slot:&str,max_bytes:usize)->Result<Option<T>,String>{
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key=cache_key()?;let dir=p2p_scheduled_dir(app)?;
+    if !scoped_slot_valid(slot){return Err("Invalid scheduled community storage slot.".into());}
+    match read_scoped_candidate(&dir.join(slot),slot,&key,max_bytes).await{
+        Ok(Some(value))=>Ok(Some(value)),
+        Ok(None)=>load_scoped_at(&dir,slot,&key,max_bytes).await,
+        Err(_)=>Err("Scheduled community storage damaged; delivery disabled.".into()),
+    }
+}
+pub(crate) async fn save_p2p_scheduled_json<T:Serialize>(app:&tauri::AppHandle,slot:&str,max_bytes:usize,value:&T)->Result<(),String>{
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key=cache_key()?;
+    save_scoped_at(&p2p_scheduled_dir(app)?,slot,&key,max_bytes,value).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode_cache_key, decode_cached_json};

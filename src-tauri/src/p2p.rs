@@ -6,6 +6,9 @@ use std::collections::HashSet;
 use tauri::AppHandle;
 use super::{current_cache_session, verify_cache_session, storage, AccountCacheSession, E2EE_SESSION_SERIAL};
 
+#[path = "p2p_schedule.rs"]
+pub(crate) mod scheduling;
+
 const KEY_BYTES_LIMIT: usize = 1024;
 const MAX_PAYLOAD: usize = 512 * 1024;
 const MAX_ROOMS: usize = 32;
