@@ -194,7 +194,10 @@ try {
   check('microphone switch replaces the active sender, retains mute and ends old capture',await host.evaluate(()=>{const old=window.__micRecords.find(r=>r.request==='mic-b').track;const next=window.__micRecords.find(r=>r.request==='mic-c').track;return old.readyState==='ended'&&next.readyState==='live'&&!next.enabled&&window.__pcs.some(pc=>pc.getSenders().some(x=>x.track===next));}));
   await host.getByTestId('p2p-mic-toggle').click();check('unmute controls the replacement microphone',await host.evaluate(()=>window.__micRecords.find(r=>r.request==='mic-c').track.enabled));
   const inbound=page=>page.evaluate(async()=>{let bytes=0,samples=0;for(const pc of window.__pcs)if(pc.connectionState==='connected'){(await pc.getStats()).forEach(row=>{if(row.type==='inbound-rtp'&&(row.kind==='audio'||row.mediaType==='audio')){bytes+=row.bytesReceived||0;samples+=row.totalSamplesReceived||0;}});}return {bytes,samples};});
-  const before=await inbound(guest);await guest.waitForTimeout(1000);const after=await inbound(guest);check('replaced and unmuted microphone still delivers real RTP audio',after.bytes>before.bytes&&after.samples>before.samples);
+  const before=await inbound(guest),growthDeadline=Date.now()+10000;let after=before;
+  // A fake mic may spend its first sample window in silence/DTX. Still require real growth from connected peers.
+  do{await guest.waitForTimeout(500);after=await inbound(guest);}while(!(after.bytes>before.bytes&&after.samples>before.samples)&&Date.now()<growthDeadline);
+  check('replaced and unmuted microphone still delivers real RTP audio',after.bytes>before.bytes&&after.samples>before.samples);
   await mic.selectOption('mic-denied');await host.getByTestId('p2p-audio-input-warning').waitFor();await host.waitForFunction(()=>!document.querySelector('[data-testid=p2p-audio-input]')?.disabled);
   check('denied replacement retains previous live microphone and selector',await mic.inputValue()==='mic-c'&&await host.evaluate(()=>window.__micRecords.find(r=>r.request==='mic-c').track.readyState==='live'));
   await mic.selectOption('mic-sender-denied');await host.waitForFunction(()=>window.__micRecords.some(r=>r.request==='mic-sender-denied'&&r.track.readyState==='ended'));await host.waitForFunction(()=>!document.querySelector('[data-testid=p2p-audio-input]')?.disabled);

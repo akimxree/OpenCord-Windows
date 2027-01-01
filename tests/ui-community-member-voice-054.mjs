@@ -53,10 +53,13 @@ try{
  await g.getByTestId('p2p-voice-toggle').click();await g.getByTestId('p2p-voice-state').filter({hasText:'Voice connected'}).waitFor();
  check('first ordinary member initiates voice with owner not in voice',await h.getByTestId('p2p-voice-state').innerText()==='Not connected'&&liveTracks((await mediaStatus(g)).mics).length>0);
  await j.getByTestId('p2p-voice-toggle').click();await j.getByTestId('p2p-voice-state').filter({hasText:'Voice connected'}).waitFor();
- const stats=page=>page.evaluate(async()=>{let samples=0,bytes=0,energy=0;for(const pc of window.__qaPCs){(await pc.getStats()).forEach(s=>{if(s.type==='inbound-rtp'&&(s.kind==='audio'||s.mediaType==='audio')){samples+=s.totalSamplesReceived||0;bytes+=s.bytesReceived||0;energy+=s.totalAudioEnergy||0;}})}return {samples,bytes,energy};});
+ const stats=page=>page.evaluate(async()=>{let samples=0,bytes=0,energy=0,connected=false;for(const pc of window.__qaPCs){(await pc.getStats()).forEach(s=>{if(s.type==='inbound-rtp'&&(s.kind==='audio'||s.mediaType==='audio')){samples+=s.totalSamplesReceived||0;bytes+=s.bytesReceived||0;energy+=s.totalAudioEnergy||0;connected||=pc.connectionState==='connected';}})}return {samples,bytes,energy,connected};});
  let a,b;const deadline=Date.now()+25000;while(Date.now()<deadline){a=await stats(g);b=await stats(j);if(a.samples>10000&&b.samples>10000)break;await g.waitForTimeout(250);}
- await g.waitForTimeout(600);const c=await stats(g),d=await stats(j);console.log('Audio RTP',JSON.stringify({a,b,c,d,owner:await stats(h)}));
- check('second ordinary member joins and both send actual advancing audio RTP',c.samples>a.samples&&d.samples>b.samples&&a.samples>10000&&b.samples>10000&&c.energy>0&&d.energy>0);
+ const grew=(c,d)=>c.connected&&d.connected&&c.samples>a.samples&&d.samples>b.samples&&a.samples>10000&&b.samples>10000&&c.energy>0&&d.energy>0;
+ const growthDeadline=Date.now()+10000;let c=a,d=b;
+ do{await g.waitForTimeout(500);c=await stats(g);d=await stats(j);}while(!grew(c,d)&&Date.now()<growthDeadline);
+ console.log('Audio RTP',JSON.stringify({a,b,c,d,owner:await stats(h)}));
+ check('second ordinary member joins and both send actual advancing audio RTP',grew(c,d));
  check('owner never captures or receives voice when not joined',liveTracks((await mediaStatus(h)).mics).length===0&&(await stats(h)).samples===0);
  await roster(h);await h.getByTestId('p2p-participant').filter({hasText:guestUser.displayName}).locator('.p2p-member-row').click();await h.getByTestId('p2p-member-mute').click();
  await g.waitForFunction(()=>window.__qaMicTracks.every(t=>t.readyState==='ended'));check('explicit moderator mute still denies member capture',await g.getByTestId('p2p-voice-toggle').isDisabled());
