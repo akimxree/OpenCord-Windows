@@ -15,6 +15,53 @@ static CACHE_KEY: OnceLock<Vec<u8>> = OnceLock::new();
 static CACHE_KEY_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static CACHE_WRITE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
+
+// The ratchet, signing identity, prekeys and decrypted-file/message keys are
+// not disposable caches. An unreadable record is not an empty installation.
+const CRITICAL_CACHE_FILES:&[&str]=&["device-signing-key.json","device-prekeys.json","e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
+const PRESERVE_ERROR:&str="Защищённое локальное хранилище недоступно. Данные и ключи сохранены; не очищайте кэш и не переустанавливайте OpenCord.";
+static CACHE_ROOT:OnceLock<PathBuf>=OnceLock::new();
+fn critical_file(file:&str)->bool{CRITICAL_CACHE_FILES.contains(&file)}
+pub(crate) fn protected_state_exists(root:&Path)->Result<bool,String>{
+    for file in CRITICAL_CACHE_FILES {
+        let path=root.join("cache").join(file);
+        for candidate in [&path,&backup_path(&path),&temp_path(&path)] {
+            if candidate.try_exists().map_err(|_|PRESERVE_ERROR.to_string())?{return Ok(true);}
+        }
+    }
+    for folder in ["p2p","schedule","p2p-scheduled"]{
+        match std::fs::read_dir(root.join(folder)){
+            Ok(mut entries)=>{if entries.next().transpose().map_err(|_|PRESERVE_ERROR.to_string())?.is_some(){return Ok(true);}},
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(_)=>return Err(PRESERVE_ERROR.into()),
+        }
+    }
+    // A pre-account-scope upgrade may have only legacy encrypted history or
+    // outbox; do not rotate a missing key while any encrypted data survives.
+    match std::fs::read_dir(root.join("cache")){
+        Ok(entries)=>for item in entries{
+            let entry=item.map_err(|_|PRESERVE_ERROR.to_string())?;
+            if !entry.file_type().map_err(|_|PRESERVE_ERROR.to_string())?.is_file(){continue;}
+            let mut handle=std::fs::File::open(entry.path()).map_err(|_|PRESERVE_ERROR.to_string())?;
+            use std::io::Read;
+            let mut magic=[0u8;4];match handle.read_exact(&mut magic){
+                Ok(()) if &magic==CACHE_MAGIC||&magic==b"OCP2"=>return Ok(true),
+                Ok(())=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::UnexpectedEof=>{},
+                Err(_)=>return Err(PRESERVE_ERROR.into()),
+            }
+        },
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+        Err(_)=>return Err(PRESERVE_ERROR.into()),
+    }
+    Ok(false)
+}
+fn may_create_cache_key()->Result<(),String>{
+    let root=CACHE_ROOT.get().ok_or(PRESERVE_ERROR)?;
+    if protected_state_exists(root)?{return Err(PRESERVE_ERROR.into());}
+    Ok(())
+}
+
 fn decode_cache_key(value: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(value.as_bytes()).ok()?;
@@ -39,7 +86,7 @@ fn create_cache_key(entry: &Entry) -> Result<Vec<u8>, String> {
 /// A transient access error must never rotate it because that would strand
 /// single-use message keys. A structurally malformed entry, however, cannot
 /// be decrypted after an Android restore without its non-backed-up Keystore
-/// key. Replace only that unrecoverable entry so sign-in is not blocked.
+/// key. Do not rotate while any previous encrypted data survives.
 fn cache_key() -> Result<Vec<u8>, String> {
     if let Some(key) = CACHE_KEY.get() { return Ok(key.clone()); }
     let _guard = CACHE_KEY_LOCK.get_or_init(|| Mutex::new(())).lock()
@@ -53,13 +100,15 @@ fn cache_key() -> Result<Vec<u8>, String> {
             Some(bytes) => bytes,
             None => {
                 eprintln!("[OpenCord][secure-storage] Replacing an invalid local-cache key");
+                may_create_cache_key()?;
                 let _ = entry.delete_credential();
                 create_cache_key(&entry)?
             }
         },
-        Err(KeyringError::NoEntry) => create_cache_key(&entry)?,
+        Err(KeyringError::NoEntry) => {may_create_cache_key()?;create_cache_key(&entry)?},
         Err(error) if crate::is_malformed_credential(&error) => {
             eprintln!("[OpenCord][secure-storage] Replacing an unreadable local-cache key");
+            may_create_cache_key()?;
             let _ = entry.delete_credential();
             create_cache_key(&entry)?
         }
@@ -71,7 +120,10 @@ fn cache_key() -> Result<Vec<u8>, String> {
 
 fn encrypt_cache(data: &[u8]) -> Result<Vec<u8>, String> {
     let key_bytes = cache_key()?;
-    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+    encrypt_cache_with_key(data,&key_bytes)
+}
+fn encrypt_cache_with_key(data:&[u8],key_bytes:&[u8])->Result<Vec<u8>,String>{
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key_bytes)
         .map_err(|_| "Ключ локального кэша непригоден.".to_string())?);
     let mut nonce_bytes = [0u8; 12];
     SystemRandom::new().fill(&mut nonce_bytes).map_err(|_| "Не удалось создать nonce.".to_string())?;
@@ -88,7 +140,11 @@ fn encrypt_cache(data: &[u8]) -> Result<Vec<u8>, String> {
 fn decrypt_cache(data: &[u8]) -> Result<Vec<u8>, String> {
     if data.len() < CACHE_MAGIC.len() + 12 + 16 { return Err("Локальный кэш повреждён.".to_string()); }
     let key_bytes = cache_key()?;
-    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, &key_bytes)
+    decrypt_cache_with_key(data,&key_bytes)
+}
+fn decrypt_cache_with_key(data:&[u8],key_bytes:&[u8])->Result<Vec<u8>,String>{
+    if data.len()<32||!data.starts_with(CACHE_MAGIC){return Err(PRESERVE_ERROR.into());}
+    let key = LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305, key_bytes)
         .map_err(|_| "Ключ локального кэша непригоден.".to_string())?);
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes.copy_from_slice(&data[4..16]);
@@ -113,6 +169,7 @@ fn decode_cached_json<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
 /// resolved by Tauri (on Windows: %APPDATA%/<bundle identifier>/cache).
 fn cache_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
+    let _=CACHE_ROOT.set(dir.clone());
     Ok(dir.join("cache"))
 }
 
@@ -124,12 +181,65 @@ fn temp_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.tmp", path.to_string_lossy()))
 }
 
+
+// Use the original OCE1 encryption format so upgrades do not rewrite or
+// invalidate any valid existing key, identity or message. No keyring access
+// in the pure storage tests.
+fn decode_critical<T:DeserializeOwned>(data:&[u8],key:&[u8])->Result<T,String>{
+    let plain=if data.starts_with(CACHE_MAGIC){decrypt_cache_with_key(data,key).map_err(|_|PRESERVE_ERROR.to_string())?}else{data.to_vec()};
+    serde_json::from_slice(&plain).map_err(|_|PRESERVE_ERROR.into())
+}
+async fn read_critical<T:DeserializeOwned>(path:&Path,key:&[u8])->Result<Option<T>,String>{
+    match tokio::fs::read(path).await{
+        Ok(data)=>decode_critical(&data,key).map(Some),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        Err(_)=>Err(PRESERVE_ERROR.into()),
+    }
+}
+async fn load_critical_at<T:DeserializeOwned>(dir:&Path,file:&str,key:&[u8])->Result<Option<T>,String>{
+    let path=dir.join(file);
+    // Present but damaged primary must not silently roll a ratchet back to an
+    // older key snapshot. A missing primary can be recovered in the atomic
+    // rename window, before the next snapshot was committed.
+    if let Some(value)=read_critical(&path,key).await?{return Ok(Some(value));}
+    if let Some(value)=read_critical(&backup_path(&path),key).await?{return Ok(Some(value));}
+    read_critical(&temp_path(&path),key).await
+}
+async fn save_critical_at<T:Serialize>(dir:&Path,file:&str,key:&[u8],value:&T)->Result<(),String>{
+    let path=dir.join(file);let backup=backup_path(&path);let temp=temp_path(&path);
+    // Authenticate old state before any write, even if caller produced an
+    // empty Vec after a failed read. Never replace an unrecoverable record.
+    let primary=read_critical::<serde_json::Value>(&path,key).await?;
+    if primary.is_none(){
+        let previous=read_critical::<serde_json::Value>(&backup,key).await?;
+        if previous.is_none()&&read_critical::<serde_json::Value>(&temp,key).await?.is_some(){
+            tokio::fs::rename(&temp,&backup).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+        }
+    }
+    let plain=serde_json::to_vec(value).map_err(|_|PRESERVE_ERROR.to_string())?;
+    let sealed=encrypt_cache_with_key(&plain,key)?;
+    tokio::fs::create_dir_all(dir).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+    tokio::fs::write(&temp,&sealed).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+    let handle=tokio::fs::OpenOptions::new().write(true).open(&temp).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+    handle.sync_all().await.map_err(|_|PRESERVE_ERROR.to_string())?;drop(handle);
+    if primary.is_some(){
+        match tokio::fs::remove_file(&backup).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err(PRESERVE_ERROR.into())}
+        tokio::fs::rename(&path,&backup).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+    }
+    // When primary was missing, retain existing backup. If rename fails
+    // leave the complete backup and staged ciphertext for recovery.
+    tokio::fs::rename(&temp,&path).await.map_err(|_|PRESERVE_ERROR.to_string())?;
+    let _=tokio::fs::remove_file(&backup).await;
+    Ok(())
+}
+
 /// Writes JSON through a temp file and a recoverable backup. The old primary
 /// is renamed to .bak before the new primary is installed, so an interruption
 /// at any point leaves either a complete old file or a complete new file.
 pub async fn save_json<T: Serialize>(app: &tauri::AppHandle, file: &str, value: &T) -> Result<(), String> {
     let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
     let dir = cache_dir(app)?;
+    if critical_file(file){let key=cache_key()?;return save_critical_at(&dir,file,&key,value).await;}
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать локальный кэш.".to_string())?;
     let path = dir.join(file);
     let temp = temp_path(&path);
@@ -165,7 +275,9 @@ pub async fn save_json<T: Serialize>(app: &tauri::AppHandle, file: &str, value: 
 /// be decoded, the last complete .bak is tried without deleting either file.
 pub async fn load_json<T: DeserializeOwned>(app: &tauri::AppHandle, file: &str) -> Result<Option<T>, String> {
     let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
-    let path = cache_dir(app)?.join(file);
+    let dir=cache_dir(app)?;
+    if critical_file(file){let key=cache_key()?;return load_critical_at(&dir,file,&key).await;}
+    let path=dir.join(file);
     let backup = backup_path(&path);
     let mut read_error: Option<std::io::Error> = None;
     for candidate in [&path, &backup] {
@@ -333,6 +445,7 @@ pub async fn load_scoped_json<T: DeserializeOwned>(
     app: &tauri::AppHandle, slot: &str, max_bytes: usize,
 ) -> Result<Option<T>, String> {
     let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let _=cache_dir(app)?;
     let key = cache_key()?;
     load_scoped_at(&app.path().app_data_dir().map_err(|_|"Unable to resolve persistent community storage.")?.join("p2p"), slot, &key, max_bytes).await
 }
@@ -341,6 +454,7 @@ pub async fn save_scoped_json<T: Serialize>(
     app: &tauri::AppHandle, slot: &str, max_bytes: usize, value: &T,
 ) -> Result<(), String> {
     let _guard = CACHE_WRITE_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let _=cache_dir(app)?;
     let key = cache_key()?;
     save_scoped_at(&app.path().app_data_dir().map_err(|_|"Unable to resolve persistent community storage.")?.join("p2p"), slot, &key, max_bytes, value).await
 }
@@ -546,6 +660,54 @@ mod scoped_storage_tests {
         // Exact synthetic test directory, no user data.
         std::fs::remove_file(backup_path(&dir.join(slot))).unwrap();
         std::fs::remove_file(dir.join(format!("{slot}.lock"))).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod e2ee_preservation_tests {
+    use super::*;
+    use serde_json::json;
+    #[tokio::test]
+    async fn encrypted_upgrade_preserves_exact_old_key_state_and_refuses_wrong_key(){
+        let dir=std::env::temp_dir().join(format!("opencord-e2ee-synthetic-{}",uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let file="e2ee-sessions.json";let key=[47u8;32];let wrong=[48u8;32];
+        let value=json!([{"conversationId":"synthetic","ratchet":{"recvN":12}}]);
+        // Original 0.5.4 OCE1 byte format; no credentials or user files.
+        let encrypted=encrypt_cache_with_key(&serde_json::to_vec(&value).unwrap(),&key).unwrap();
+        tokio::fs::write(dir.join(file),&encrypted).await.unwrap();
+        assert_eq!(load_critical_at::<serde_json::Value>(&dir,file,&key).await.unwrap(),Some(value.clone()));
+        assert!(load_critical_at::<serde_json::Value>(&dir,file,&wrong).await.is_err());
+        assert!(save_critical_at(&dir,file,&wrong,&json!([])).await.is_err());
+        assert_eq!(tokio::fs::read(dir.join(file)).await.unwrap(),encrypted);
+        // Existing valid data retains normal update behavior.
+        save_critical_at(&dir,file,&key,&value).await.unwrap();
+        let old=tokio::fs::read(dir.join(file)).await.unwrap();
+        tokio::fs::rename(dir.join(file),backup_path(&dir.join(file))).await.unwrap();
+        assert_eq!(load_critical_at::<serde_json::Value>(&dir,file,&key).await.unwrap(),Some(value.clone()));
+        tokio::fs::write(dir.join(file),b"damaged primary").await.unwrap();
+        assert!(load_critical_at::<serde_json::Value>(&dir,file,&key).await.is_err());
+        assert!(save_critical_at(&dir,file,&key,&json!([])).await.is_err());
+        assert_eq!(tokio::fs::read(backup_path(&dir.join(file))).await.unwrap(),old);
+        tokio::fs::remove_file(dir.join(file)).await.unwrap();
+        tokio::fs::remove_file(backup_path(&dir.join(file))).await.unwrap();
+        tokio::fs::remove_dir(dir).await.unwrap();
+    }
+    #[test]
+    fn encrypted_legacy_state_blocks_new_key_but_fresh_install_does_not(){
+        let dir=std::env::temp_dir().join(format!("opencord-e2ee-keycheck-{}",uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("cache")).unwrap();
+        assert!(!protected_state_exists(&dir).unwrap());
+        let path=dir.join("cache").join("history-cache.json");
+        std::fs::write(&path,b"OCE1synthetic").unwrap();
+        assert!(protected_state_exists(&dir).unwrap());
+        std::fs::remove_file(path).unwrap();
+        let path=dir.join("cache").join("device-prekeys.json.bak");
+        std::fs::write(&path,b"damaged").unwrap();
+        assert!(protected_state_exists(&dir).unwrap());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir.join("cache")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 }

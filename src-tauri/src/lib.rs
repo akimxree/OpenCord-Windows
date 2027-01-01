@@ -341,6 +341,7 @@ async fn auth_login(app: tauri::AppHandle, username: String, password: String) -
 
     let auth_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     if crate::api_base()?!=api_base{return Err("Current server changed.".into());}
+    flush_e2ee_sessions(&app).await?;
     token_entry()?
         .set_password(&login.token)
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
@@ -397,6 +398,7 @@ async fn auth_register(app: tauri::AppHandle, username: String, password: String
     let login: LoginResponse = response.json().await.map_err(|_| "Сервер вернул некорректный ответ.".to_string())?;
     let auth_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     if crate::api_base()?!=api_base{return Err("Current server changed.".into());}
+    flush_e2ee_sessions(&app).await?;
     token_entry()?
         .set_password(&login.token)
         .map_err(|error| format!("Не удалось сохранить сессию в Windows Credential Manager: {error}"))?;
@@ -435,6 +437,8 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
     let api_base = api_base()?;
     let identity = device_identity(&app).await?;
     let public_key = device_public_key(&app).await?;
+    let restore_guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if crate::api_base()?!=api_base{return Err("Current server changed.".into());}
     let entry = token_entry()?;
     let token = match entry.get_password() {
         Ok(token) => token,
@@ -447,6 +451,7 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
         Err(error) => return Err(format!("Не удалось прочитать сохранённую сессию: {error}")),
     };
     remember_session_token(&token);cache_session_set(None);history_cache_clear();
+    drop(restore_guard);
 
     let response = http_client()
         .get(format!("{api_base}/auth/me"))
@@ -474,7 +479,27 @@ async fn auth_restore(app: tauri::AppHandle) -> Result<Option<UserDto>, String> 
 
     if read_session_token()?!=token||crate::api_base()?!=api_base{return Err("Current account changed.".into());}
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        let _ = entry.delete_credential();forget_session_token();
+        // /auth/me with device headers can itself reject an otherwise valid
+        // token when installation metadata is detached. Verify account-only
+        // authentication before treating the credential as expired.
+        let account_only=http_client().get(format!("{api_base}/auth/me"))
+            .bearer_auth(&token).timeout(Duration::from_secs(10)).send().await
+            .map_err(|_|"Не удалось проверить сохранённую сессию. Данные не изменены.")?;
+        if account_only.status()!=reqwest::StatusCode::UNAUTHORIZED{
+            if account_only.status().is_success(){return Err("OPENCORD_DEVICE_BINDING_REQUIRED".into());}
+            return Err(api_error(account_only.status()));
+        }
+        let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+        let memory=SESSION_TOKEN_CACHE.get_or_init(||Mutex::new(None)).lock().ok().and_then(|v|v.clone());
+        let stored=entry.get_password().ok();
+        let current_origin=crate::api_base().ok();
+        if !auth_me_rejection_current(&token,&api_base,memory.as_deref(),stored.as_deref(),current_origin.as_deref()){
+            return Err("Current account changed.".into());
+        }
+        // Confirmed exact credential rejection; preserve all E2EE files and
+        // dirty ratchets. Only the invalid session credential is removed.
+        entry.delete_credential().map_err(|_|"Unable to remove the rejected session credential.")?;
+        forget_session_token();
         return Ok(None);
     }
     if !response.status().is_success() {
@@ -663,7 +688,7 @@ async fn password_change(current_password: String, new_password: String) -> Resu
 }
 
 #[tauri::command]
-async fn auth_logout() -> Result<(), String> {
+async fn auth_logout(app:tauri::AppHandle) -> Result<(), String> {
     let api_base = api_base()?;
     let entry = token_entry()?;
     let token = match entry.get_password() {
@@ -690,6 +715,7 @@ async fn auth_logout() -> Result<(), String> {
 
     let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     if crate::api_base()?!=api_base||read_session_token()?!=token{return Err("Current account changed.".into());}
+    flush_e2ee_sessions(&app).await?;
     entry.delete_credential()
         .map_err(|error| format!("Сессия завершена на сервере, но не удалось удалить локальный токен: {error}"))?;
     forget_session_token();
@@ -806,10 +832,10 @@ async fn local_cache_clear(app: tauri::AppHandle) -> Result<(), String> {
     let scoped=[scope.file("history-cache")?,scope.file("outbox")?,scope.file("cache-schema")?];
     storage::clear_cache(&app,&scoped.iter().map(String::as_str).collect::<Vec<_>>()).await?;
     history_cache_clear();
-    sessions_cache_clear(); decrypted_plaintext_clear();
+
     roster_cache_clear();
-    clear_device_signing_key_cache();
-    storage::clear_cache(&app, &["history-cache.json", "outbox.json", "user-cache.json", "device-signing-key.json", "device-prekeys.json", "decrypted-messages.json", "e2ee-sessions.json", "e2ee-attachment-keys.json", "remote-control-log.json", "cache-schema.json", "clear-history-cutoffs.json"]).await
+
+    storage::clear_cache(&app, &["remote-control-log.json"]).await
 }
 
 /// Ensures the encrypted ratchet state and plaintext vault are durable before
@@ -897,6 +923,8 @@ fn clear_device_identity_cache() {
 
 /// Loads or creates the Ed25519 identity keypair from the encrypted cache.
 async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signature::Ed25519KeyPair, String> {
+    static SERIAL:OnceLock<tokio::sync::Mutex<()>>=OnceLock::new();
+    let _serial=SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     use ring::rand::SystemRandom;
     use ring::signature::Ed25519KeyPair;
     use base64::Engine;
@@ -920,6 +948,8 @@ async fn device_signing_keypair(app: &tauri::AppHandle) -> Result<ring::signatur
 /// Loads or generates X25519 signed prekey + 20 one-time prekeys. Private
 /// parts are stored only in the encrypted local cache.
 async fn ensure_device_prekeys(app: &tauri::AppHandle) -> Result<DevicePrekeys, String> {
+    static SERIAL:OnceLock<tokio::sync::Mutex<()>>=OnceLock::new();
+    let _serial=SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     use x25519_dalek::{PublicKey, StaticSecret};
     use base64::Engine;
     if let Some(mut stored) = storage::load_json::<DevicePrekeys>(app, "device-prekeys.json").await? {
@@ -1041,6 +1071,7 @@ async fn e2ee_prekeys_diagnostics(
 }
 
 async fn prekeys_publish_inner(app: &tauri::AppHandle) -> Result<(), String> {
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     use base64::Engine;
     let api_base = api_base()?;
     let token = read_session_token()?;
@@ -1591,47 +1622,110 @@ mod device_name_tests {
 
 static DEVICE_IDENTITY_CACHE: OnceLock<Mutex<Option<DeviceIdentity>>> = OnceLock::new();
 
+
+static DEVICE_IDENTITY_SERIAL:OnceLock<tokio::sync::Mutex<()>>=OnceLock::new();
+const DEVICE_PRESERVE_ERROR:&str="Идентификатор устройства недоступен. Старые ключи сохранены; не очищайте данные и не переустанавливайте OpenCord.";
+fn decode_device_identity(bytes:&[u8])->Result<DeviceIdentity,String>{
+    let identity:DeviceIdentity=serde_json::from_slice(bytes).map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    if uuid::Uuid::parse_str(&identity.id).is_err(){return Err(DEVICE_PRESERVE_ERROR.into());}
+    Ok(identity)
+}
+async fn read_device_identity_file(path:&std::path::Path)->Result<Option<DeviceIdentity>,String>{
+    match tokio::fs::read(path).await{
+        Ok(data)=>decode_device_identity(&data).map(Some),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+        Err(_)=>Err(DEVICE_PRESERVE_ERROR.into()),
+    }
+}
+async fn read_device_identity_at(dir:&std::path::Path)->Result<Option<DeviceIdentity>,String>{
+    let primary=read_device_identity_file(&dir.join("device.json")).await;
+    if let Ok(Some(identity))=primary{return Ok(Some(identity));}
+    let backup=read_device_identity_file(&dir.join("device.json.bak")).await?;
+    if backup.is_some(){return Ok(backup);}
+    // Recover a complete first-write temp if the process died before rename.
+    if primary.is_ok(){return read_device_identity_file(&dir.join("device.json.tmp")).await;}
+    Err(DEVICE_PRESERVE_ERROR.into())
+}
+fn lock_device_identity_at(dir:&std::path::Path)->Result<std::fs::File,String>{
+    std::fs::create_dir_all(dir).map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    let handle=std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(dir.join("device.json.lock")).map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    handle.try_lock().map_err(|_|"Устройство инициализируется. Повторите попытку.".to_string())?;
+    Ok(handle)
+}
+async fn save_device_identity_at(dir:&std::path::Path,identity:&DeviceIdentity)->Result<(),String>{
+    let path=dir.join("device.json");let backup=dir.join("device.json.bak");let temp=dir.join("device.json.tmp");
+    // Never change a valid existing UUID, even during concurrent label edits.
+    if read_device_identity_at(dir).await?.is_some_and(|old|old.id!=identity.id){return Err(DEVICE_PRESERVE_ERROR.into());}
+    let primary=read_device_identity_file(&path).await;
+    // A corrupt primary is retained. A surviving backup can be used without
+    // rewriting the damaged file, but destructive repair requires consent.
+    if primary.is_err(){return Err(DEVICE_PRESERVE_ERROR.into());}
+    let serialized=serde_json::to_vec(identity).map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    tokio::fs::write(&temp,&serialized).await.map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    let handle=tokio::fs::OpenOptions::new().write(true).open(&temp).await.map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    handle.sync_all().await.map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;drop(handle);
+    if primary.ok().flatten().is_some(){
+        match tokio::fs::remove_file(&backup).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err(DEVICE_PRESERVE_ERROR.into())}
+        tokio::fs::rename(&path,&backup).await.map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    }
+    tokio::fs::rename(&temp,&path).await.map_err(|_|DEVICE_PRESERVE_ERROR.to_string())?;
+    // Keep the valid backup: it contains the same stable UUID and provides
+    // non-destructive recovery if the primary is lost in a later update.
+    Ok(())
+}
+#[cfg(test)]
+mod device_identity_preservation_tests{
+    use super::*;
+    #[tokio::test]
+    async fn concurrent_device_identity_initialization_and_corruption_never_rekey(){
+        let dir=std::env::temp_dir().join(format!("opencord-device-fixture-{}",uuid::Uuid::new_v4()));
+        let lock=lock_device_identity_at(&dir).unwrap();
+        assert!(lock_device_identity_at(&dir).is_err());
+        assert!(read_device_identity_at(&dir).await.unwrap().is_none());
+        let original=DeviceIdentity{id:uuid::Uuid::new_v4().to_string(),name:"synthetic".into(),platform:"android".into()};
+        save_device_identity_at(&dir,&original).await.unwrap();
+        let other=DeviceIdentity{id:uuid::Uuid::new_v4().to_string(),..original.clone()};
+        assert!(save_device_identity_at(&dir,&other).await.is_err());
+        let renamed=DeviceIdentity{name:"synthetic rename".into(),..original.clone()};
+        save_device_identity_at(&dir,&renamed).await.unwrap();
+        tokio::fs::write(dir.join("device.json"),b"damaged").await.unwrap();
+        assert_eq!(read_device_identity_at(&dir).await.unwrap().unwrap().id,original.id);
+        assert!(save_device_identity_at(&dir,&other).await.is_err());
+        assert_eq!(tokio::fs::read(dir.join("device.json")).await.unwrap(),b"damaged");
+        tokio::fs::remove_file(dir.join("device.json.bak")).await.unwrap();
+        assert!(read_device_identity_at(&dir).await.is_err());
+        drop(lock);
+        tokio::fs::remove_file(dir.join("device.json")).await.unwrap();
+        tokio::fs::remove_file(dir.join("device.json.lock")).await.unwrap();
+        tokio::fs::remove_dir(dir).await.unwrap();
+    }
+}
+
 async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, String> {
-    if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    if let Ok(cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(identity) = cached.as_ref() { return Ok(identity.clone()); }
     }
     let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
-    let path = dir.join("device.json");
+    let _file_lock=lock_device_identity_at(&dir)?;
     let platform = if cfg!(target_os = "android") { "android" } else { "windows" };
     let default_prefix = if cfg!(target_os = "android") { "Android phone" } else { "Windows PC" };
-    if let Ok(data) = tokio::fs::read(&path).await {
-        if let Ok(mut identity) = serde_json::from_slice::<DeviceIdentity>(&data) {
-            if uuid::Uuid::parse_str(&identity.id).is_ok() {
-                let mut changed = false;
-                let safe_name = sanitize_device_name(&identity.name);
-                if safe_name != identity.name {
-                    identity.name = safe_name;
-                    changed = true;
-                }
-                if identity.platform != platform {
-                    identity.platform = platform.to_string();
-                    changed = true;
-                }
-                // Migrate an Android install that was previously mislabeled as a
-                // Windows PC while preserving the stable device id.
-                if platform == "android" && (identity.name.trim().is_empty() || identity.name.contains("Windows PC") || identity.name.contains("OpenCord") && !identity.name.contains("Android")) {
-                    identity.name = "Android phone - OpenCord".to_string();
-                    changed = true;
-                }
-                if identity.name.trim().is_empty() || identity.name == "OpenCord" {
-                    identity.name = format!("{default_prefix} - OpenCord");
-                    changed = true;
-                }
-                if changed {
-                    if let Ok(serialized) = serde_json::to_vec(&identity) {
-                        let _ = tokio::fs::write(&path, serialized).await;
-                    }
-                }
-                if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
-                return Ok(identity);
-            }
+    if let Some(mut identity)=read_device_identity_at(&dir).await?{
+        let mut changed=false;
+        let name=sanitize_device_name(&identity.name);
+        if name!=identity.name{identity.name=name;changed=true;}
+        if identity.platform!=platform{identity.platform=platform.into();changed=true;}
+        if (platform=="android"&&(identity.name.trim().is_empty()||identity.name.contains("Windows PC")||identity.name.contains("OpenCord")&&!identity.name.contains("Android")))||identity.name=="Unknown device"{
+            identity.name=format!("{default_prefix} - OpenCord");changed=true;
         }
+        if changed{let _=save_device_identity_at(&dir,&identity).await;}
+        if let Ok(mut cached)=DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cached=Some(identity.clone());}
+        return Ok(identity);
     }
+    // A reset UUID changes server routing. Never create one when existing
+    // encrypted identity, session, attachment or legacy history survives.
+    if storage::protected_state_exists(&dir)?{return Err(DEVICE_PRESERVE_ERROR.into());}
     let hostname = if cfg!(target_os = "android") {
         "Android phone".to_string()
     } else {
@@ -1643,8 +1737,8 @@ async fn device_identity(app: &tauri::AppHandle) -> Result<DeviceIdentity, Strin
         platform: platform.to_string(),
     };
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
-    let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
-    tokio::fs::write(&path, &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    save_device_identity_at(&dir,&identity).await?;
+    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
     Ok(identity)
 }
@@ -1659,13 +1753,14 @@ async fn device_identity_set_label(app: tauri::AppHandle, name: String) -> Resul
     let dir = app.path().app_data_dir().map_err(|_| "Не удалось определить каталог данных приложения.".to_string())?;
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Не удалось создать каталог данных приложения.".to_string())?;
     let mut identity = device_identity(&app).await?;
+    let _serial=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let _file_lock=lock_device_identity_at(&dir)?;
     identity.name = sanitize_device_name(&name);
     if identity.name == "Unknown device" {
         identity.name = if cfg!(target_os = "android") { "Android phone - OpenCord".to_string() } else { "Windows PC - OpenCord".to_string() };
     }
     identity.platform = if cfg!(target_os = "android") { "android".to_string() } else { "windows".to_string() };
-    let data = serde_json::to_vec(&identity).map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
-    tokio::fs::write(dir.join("device.json"), &data).await.map_err(|_| "Не удалось сохранить идентификатор устройства.".to_string())?;
+    save_device_identity_at(&dir,&identity).await?;
     if let Ok(mut cached) = DEVICE_IDENTITY_CACHE.get_or_init(|| Mutex::new(None)).lock() { *cached = Some(identity.clone()); }
     Ok(identity)
 }
@@ -1688,6 +1783,150 @@ async fn devices_list(app: tauri::AppHandle) -> Result<Vec<DeviceInfoDto>, Strin
     if !response.status().is_success() { return Err(api_error(response.status())); }
     response.json().await.map_err(|_| "Сервер вернул некорректный список устройств.".to_string())
 }
+async fn recovery_verify_account(_app:&tauri::AppHandle,account_id:&str,token:&str,origin:&str)->Result<(),String>{
+    let scope=current_cache_session(Some(account_id))?;
+    if !scope.matches(origin,token){return Err("Current account changed.".into());}
+    verify_cache_session(&scope)
+}
+
+#[derive(Debug,Clone,Serialize)]
+#[serde(rename_all="camelCase")]
+struct DeviceRecoveryCandidate {candidate_id:String,name:String,platform:String,created_at:String,last_seen_at:String}
+fn matching_recovery_row(row:&ConversationDeviceDto,meta:&DeviceInfoDto,account_id:&str,current:&DeviceIdentity,signing:&str,x25519:&str)->bool{
+    row.own&&row.user_id==account_id&&row.device_id==meta.id&&!meta.current&&meta.revoked_at.is_none()
+        &&meta.platform==current.platform&&row.device_key!=current.id&&uuid::Uuid::parse_str(&row.device_key).is_ok()
+        &&uuid::Uuid::parse_str(&row.device_id).is_ok()&&row.public_key==signing&&row.identity_key_public==x25519
+}
+async fn stored_recovery_public_pair(app:&tauri::AppHandle)->Result<(String,String),String>{
+    use base64::Engine;
+    use ring::signature::KeyPair;
+    // Do not call ensure_device_prekeys or device_signing_keypair: recovery
+    // must use the exact retained keys, never initialize replacement keys.
+    let stored=storage::load_json::<DeviceSigningKey>(app,"device-signing-key.json").await?.ok_or(DEVICE_PRESERVE_ERROR)?;
+    let bytes=base64::engine::general_purpose::STANDARD.decode(stored.pkcs8.as_bytes()).map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    let pair=ring::signature::Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    let signing=base64::engine::general_purpose::STANDARD.encode(pair.public_key().as_ref());
+    let keys=storage::load_json::<DevicePrekeys>(app,"device-prekeys.json").await?.ok_or(DEVICE_PRESERVE_ERROR)?;
+    let private=decode_key_32(&keys.identity_private)?;
+    let xpub=x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(private));
+    let identity=base64::engine::general_purpose::STANDARD.encode(xpub.as_bytes());
+    if identity!=keys.identity_public{return Err(DEVICE_PRESERVE_ERROR.into());}
+    Ok((signing,identity))
+}
+async fn device_recovery_match_rows(app:&tauri::AppHandle,account_id:&str,conversation_id:&str,api:&str,token:&str)
+    ->Result<(DeviceIdentity,Vec<(DeviceRecoveryCandidate,String)>),String>{
+    if uuid::Uuid::parse_str(conversation_id).is_err(){return Err("Invalid recovery conversation.".into());}
+    let current=device_identity(app).await?;
+    let (signing,x25519)=stored_recovery_public_pair(app).await?;
+    let roster=fetch_conversation_roster_fresh(api,token,&current,conversation_id).await?;
+    // Ensure the currently registered row itself owns the same private key
+    // pair before exposing any candidate from the authenticated conversation.
+    if !roster.iter().any(|r|r.own&&r.user_id==account_id&&r.device_key==current.id&&r.public_key==signing&&r.identity_key_public==x25519){
+        return Err("Current device key binding could not be verified.".into());
+    }
+    let devices=devices_list(app.clone()).await?;
+    let mut candidates=Vec::new();
+    for row in &roster{
+        if let Some(meta)=devices.iter().find(|meta|matching_recovery_row(row,meta,account_id,&current,&signing,&x25519)){
+            candidates.push((DeviceRecoveryCandidate{candidate_id:meta.id.clone(),name:meta.name.clone(),platform:meta.platform.clone(),
+                created_at:meta.created_at.clone(),last_seen_at:meta.last_seen_at.clone()},row.device_key.clone()));
+        }
+    }
+    candidates.sort_by(|a,b|a.0.created_at.cmp(&b.0.created_at).then_with(||a.0.candidate_id.cmp(&b.0.candidate_id)));
+    Ok((current,candidates))
+}
+async fn replace_device_identity_for_recovery_at(dir:&std::path::Path,original:&DeviceIdentity,replacement:&DeviceIdentity)->Result<(),String>{
+    let current=read_device_identity_at(dir).await?.ok_or(DEVICE_PRESERVE_ERROR)?;
+    if current.id!=original.id||replacement.id==original.id||uuid::Uuid::parse_str(&replacement.id).is_err(){return Err(DEVICE_PRESERVE_ERROR.into());}
+    let path=dir.join("device.json");let temp=dir.join("device.json.recovery.tmp");
+    // Unique archival copy of the exact old stable UUID. Never delete or
+    // overwrite it, including on an interrupted recovery.
+    let archive=dir.join(format!("device.json.recovery-{}",uuid::Uuid::new_v4()));
+    let mut archive_handle=tokio::fs::OpenOptions::new().create_new(true).write(true).open(&archive).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    archive_handle.write_all(&serde_json::to_vec(&current).map_err(|_|DEVICE_PRESERVE_ERROR)?).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    archive_handle.sync_all().await.map_err(|_|DEVICE_PRESERVE_ERROR)?;drop(archive_handle);
+    let primary=read_device_identity_file(&path).await?.ok_or(DEVICE_PRESERVE_ERROR)?;
+    if primary.id!=original.id{return Err(DEVICE_PRESERVE_ERROR.into());}
+    let mut handle=tokio::fs::OpenOptions::new().create_new(true).write(true).open(&temp).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    handle.write_all(&serde_json::to_vec(replacement).map_err(|_|DEVICE_PRESERVE_ERROR)?).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    handle.sync_all().await.map_err(|_|DEVICE_PRESERVE_ERROR)?;drop(handle);
+    let backup=dir.join("device.json.bak");
+    match tokio::fs::remove_file(&backup).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err(DEVICE_PRESERVE_ERROR.into())}
+    tokio::fs::rename(&path,&backup).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    // If rename fails the original backup remains readable; no keys touched.
+    tokio::fs::rename(&temp,&path).await.map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    Ok(())
+}
+#[tauri::command]
+async fn device_recovery_candidates(app:tauri::AppHandle,account_id:String,conversation_id:String)->Result<Vec<DeviceRecoveryCandidate>,String>{
+    let api=api_base()?;let token=read_session_token()?;
+    let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    recovery_verify_account(&app,&account_id,&token,&api).await?;
+    let (_,rows)=device_recovery_match_rows(&app,&account_id,&conversation_id,&api,&token).await?;
+    recovery_verify_account(&app,&account_id,&token,&api).await?;
+    Ok(rows.into_iter().map(|(meta,_)|meta).collect())
+}
+#[tauri::command]
+async fn device_recovery_prepare(app:tauri::AppHandle,account_id:String,conversation_id:String,candidate_id:String,confirm:bool)->Result<serde_json::Value,String>{
+    if !confirm||uuid::Uuid::parse_str(&candidate_id).is_err(){return Err("Explicit device recovery confirmation required.".into());}
+    let api=api_base()?;let token=read_session_token()?;
+    let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    recovery_verify_account(&app,&account_id,&token,&api).await?;
+    let (current,rows)=device_recovery_match_rows(&app,&account_id,&conversation_id,&api,&token).await?;
+    let (candidate,old_uuid)=rows.into_iter().find(|(row,_)|row.candidate_id==candidate_id).ok_or("Selected device no longer matches retained keys.")?;
+    recovery_verify_account(&app,&account_id,&token,&api).await?;
+    flush_e2ee_sessions(&app).await?;
+    let _identity_guard=DEVICE_IDENTITY_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let dir=app.path().app_data_dir().map_err(|_|DEVICE_PRESERVE_ERROR)?;
+    let _file_lock=lock_device_identity_at(&dir)?;
+    let entry=token_entry()?;
+    if entry.get_password().ok().as_deref()!=Some(&token){return Err("Current account changed.".into());}
+    let target=DeviceIdentity{id:old_uuid,name:sanitize_device_name(&candidate.name),platform:current.platform.clone()};
+    replace_device_identity_for_recovery_at(&dir,&current,&target).await?;
+    if let Ok(mut cache)=DEVICE_IDENTITY_CACHE.get_or_init(||Mutex::new(None)).lock(){*cache=Some(target);}
+    // This is preparation, not server login or revocation. Keep all protected
+    // files and current ratchet history. The user manually signs in to the
+    // preserved original registration.
+    let removed=entry.delete_credential().is_ok();
+    forget_session_token();roster_cache_clear();history_cache_clear();
+    Ok(serde_json::json!({"prepared":true,"requiresLogin":true,"credentialRemoved":removed}))
+}
+#[cfg(test)]
+mod device_recovery_tests{
+    use super::*;
+    #[test]
+    fn only_exact_own_same_pair_nonrevoked_distinct_device_matches(){
+        let own="account";let current=DeviceIdentity{id:uuid::Uuid::new_v4().to_string(),name:"Now".into(),platform:"android".into()};
+        let mut row=ConversationDeviceDto{user_id:own.into(),device_id:uuid::Uuid::new_v4().to_string(),device_key:uuid::Uuid::new_v4().to_string(),
+            public_key:"signing".into(),identity_key_public:"identity".into(),own:true,last_seen_at:String::new()};
+        let mut meta=DeviceInfoDto{id:row.device_id.clone(),name:"Original".into(),platform:"android".into(),created_at:"2026-01-01".into(),last_seen_at:String::new(),revoked_at:None,current:false};
+        assert!(matching_recovery_row(&row,&meta,own,&current,"signing","identity"));
+        assert!(!matching_recovery_row(&row,&meta,own,&current,"other","identity"));
+        assert!(!matching_recovery_row(&row,&meta,own,&current,"signing","other"));
+        meta.revoked_at=Some("now".into());assert!(!matching_recovery_row(&row,&meta,own,&current,"signing","identity"));
+        meta.revoked_at=None;row.own=false;assert!(!matching_recovery_row(&row,&meta,own,&current,"signing","identity"));
+        row.own=true;row.device_key=current.id.clone();assert!(!matching_recovery_row(&row,&meta,own,&current,"signing","identity"));
+    }
+    #[tokio::test]
+    async fn explicitly_selected_uuid_recovery_preserves_original_backup(){
+        let dir=std::env::temp_dir().join(format!("opencord-device-recovery-fixture-{}",uuid::Uuid::new_v4()));
+        let _lock=lock_device_identity_at(&dir).unwrap();
+        let current=DeviceIdentity{id:uuid::Uuid::new_v4().to_string(),name:"Now".into(),platform:"android".into()};
+        let selected=DeviceIdentity{id:uuid::Uuid::new_v4().to_string(),name:"Old".into(),platform:"android".into()};
+        save_device_identity_at(&dir,&current).await.unwrap();
+        replace_device_identity_for_recovery_at(&dir,&current,&selected).await.unwrap();
+        assert_eq!(read_device_identity_at(&dir).await.unwrap().unwrap().id,selected.id);
+        assert_eq!(read_device_identity_file(&dir.join("device.json.bak")).await.unwrap().unwrap().id,current.id);
+        let mut archives=vec![];
+        for item in std::fs::read_dir(&dir).unwrap(){let path=item.unwrap().path();if path.file_name().unwrap().to_string_lossy().starts_with("device.json.recovery-"){archives.push(path);}}
+        assert_eq!(archives.len(),1);assert_eq!(read_device_identity_file(&archives[0]).await.unwrap().unwrap().id,current.id);
+        drop(_lock);
+        for path in archives{std::fs::remove_file(path).unwrap();}
+        for file in ["device.json","device.json.bak","device.json.lock"]{std::fs::remove_file(dir.join(file)).unwrap();}
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
 
 #[tauri::command]
 async fn device_revoke(app: tauri::AppHandle, device_id: String) -> Result<(), String> {
@@ -1912,18 +2151,9 @@ fn read_session_token() -> Result<String, String> {
 }
 
 fn api_error(status: reqwest::StatusCode) -> String {
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        // Do not leave an expired/revoked token in Windows Credential Manager.
-        if let Ok(entry) = token_entry() {
-            let _ = entry.delete_credential();
-        }
-        forget_session_token();
-        roster_cache_clear();
-        history_cache_clear();
-        sessions_cache_clear(); decrypted_plaintext_clear();
-    }
+    // Endpoint authorization failures must not mutate authentication or E2EE storage.
     match status {
-        reqwest::StatusCode::UNAUTHORIZED => "Сессия истекла. Войдите в OpenCord снова.".to_string(),
+        reqwest::StatusCode::UNAUTHORIZED => "Сервер отклонил авторизацию для этого действия (HTTP 401).".to_string(),
         reqwest::StatusCode::FORBIDDEN => "У вас нет доступа к этой переписке.".to_string(),
         reqwest::StatusCode::BAD_REQUEST => "Сервер отклонил запрос. Проверьте данные и повторите.".to_string(),
         reqwest::StatusCode::NOT_FOUND => "Запрошенные данные не найдены на сервере OpenCord.".to_string(),
@@ -1932,6 +2162,40 @@ fn api_error(status: reqwest::StatusCode) -> String {
         reqwest::StatusCode::TOO_MANY_REQUESTS => "Слишком много запросов. Попробуйте чуть позже.".to_string(),
         status if status.is_server_error() => "Сервер OpenCord временно недоступен. Попробуйте позже.".to_string(),
         _ => format!("Сервер OpenCord отклонил запрос (код {}).", status.as_u16()),
+    }
+}
+
+// A request's 401 may mean endpoint/device/room authorization failed. Only
+// a verified /auth/me rejection for the exact still-current credential and
+// server may invalidate sign-in. Never apply an older response to a new login.
+fn auth_me_rejection_current(expected_token:&str, expected_origin:&str,
+    memory_token:Option<&str>, stored_token:Option<&str>, current_origin:Option<&str>)->bool {
+    !expected_token.is_empty() && memory_token==Some(expected_token)
+        &&stored_token==Some(expected_token)&&current_origin==Some(expected_origin)
+}
+
+#[cfg(test)]
+mod session_invalidation_tests {
+    use super::*;
+    #[test]
+    fn endpoint_unauthorized_is_pure_and_preserves_synthetic_current_session() {
+        let cache=SESSION_TOKEN_CACHE.get_or_init(||Mutex::new(None));
+        let old={let mut lock=cache.lock().unwrap();lock.replace("synthetic-current-token".into())};
+        let error=api_error(reqwest::StatusCode::UNAUTHORIZED);
+        let mut lock=cache.lock().unwrap();
+        assert_eq!(lock.as_deref(),Some("synthetic-current-token"));
+        *lock=old;
+        assert!(error.contains("401"));
+    }
+    #[test]
+    fn auth_me_rejection_requires_exact_token_and_server() {
+        let origin="https://synthetic.example";
+        assert!(auth_me_rejection_current("new",origin,Some("new"),Some("new"),Some(origin)));
+        assert!(!auth_me_rejection_current("old",origin,Some("new"),Some("new"),Some(origin)));
+        assert!(!auth_me_rejection_current("old",origin,Some("old"),Some("new"),Some(origin)));
+        assert!(!auth_me_rejection_current("old",origin,Some("old"),Some("old"),Some("https://other.example")));
+        assert!(!auth_me_rejection_current("old",origin,None,Some("old"),Some(origin)));
+        assert!(!auth_me_rejection_current("old",origin,Some("old"),None,Some(origin)));
     }
 }
 
@@ -2292,9 +2556,12 @@ async fn save_e2ee_sessions(app: &tauri::AppHandle, sessions: &[E2eeSessionRecor
 }
 
 async fn flush_e2ee_sessions(app: &tauri::AppHandle) -> Result<(), String> {
+    static FLUSH_SERIAL:OnceLock<tokio::sync::Mutex<()>>=OnceLock::new();
+    let _flush=FLUSH_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     // Flush both vaults even if one write fails; each dirty flag is restored
     // on failure so a later command or update hook can retry the write.
-    let plaintext_result = flush_decrypted_plaintext(app).await;
+    // Never persist an advanced incoming ratchet if its plaintext vault write failed.
+    flush_decrypted_plaintext(app).await?;
     let mut sessions_result = Ok(());
     if E2EE_SESSIONS_DIRTY.swap(false, Ordering::SeqCst) {
         let sessions = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock().ok()
@@ -2304,7 +2571,7 @@ async fn flush_e2ee_sessions(app: &tauri::AppHandle) -> Result<(), String> {
             sessions_result = Err(error);
         }
     }
-    plaintext_result.and(sessions_result)
+    sessions_result
 }
 
 async fn fetch_conversation_bundle(api_base: &str, token: &str, identity: &DeviceIdentity, conversation_id: &str) -> Result<PeerPrekeyBundleDto, String> {
@@ -3077,6 +3344,8 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
         return Ok(());
     }
 
+    // A single-use message key must not be consumed if its plaintext or attachment key vault is unreadable.
+    load_decrypted_plaintext(app).await?;
     let wire_sha256=transfer_sha256_hex(message.content.as_bytes());
     // Replaying an already-consumed Double Ratchet message cannot decrypt it again.
     // Restore the exact cached plaintext for this message revision before touching Ratchet state.
@@ -4898,7 +5167,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, device_recovery_candidates, device_recovery_prepare])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
