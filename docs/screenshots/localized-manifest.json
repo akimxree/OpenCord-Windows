@@ -1,83 +1,83 @@
 {
   "platform": "Windows",
-  "sourceCommit": "26ecbb139597fc86ceaaf8f09bcd963f6750db5f",
+  "sourceCommit": "59a2eddfe1154db33bf5392b6f36f39e9b0a97b6",
   "syntheticFixture": true,
-  "generatedAt": "2027-01-01T12:38:55.252Z",
+  "generatedAt": "2027-01-01T12:58:02.952Z",
   "outputs": {
     "en": [
       {
         "file": "chat.png",
-        "sha256": "05d2c970af6f460f7cbeaf75661d235b285137e3d2bfc7ee0dbecc8fdad93b4d"
+        "sha256": "ccca49edb556a5a426c82c567a659ee01d8d52ba4171a331e24302d726f7fb67"
       },
       {
         "file": "showcase.png",
-        "sha256": "05d2c970af6f460f7cbeaf75661d235b285137e3d2bfc7ee0dbecc8fdad93b4d"
+        "sha256": "ccca49edb556a5a426c82c567a659ee01d8d52ba4171a331e24302d726f7fb67"
       },
       {
         "file": "friends.png",
-        "sha256": "7a900fb2e05f6ec629f11b25fb83eccb2ec14a3f9c42fe31b9209fdfa6b41a89"
+        "sha256": "274997c2684d49b4e281d3a98b07888e236a03f5ad63e6e51f77218197a1d3f7"
       },
       {
         "file": "av-settings.png",
-        "sha256": "820ecca7bacd07282b1fa4257e2e085c4e7e656c36b287b3cd0a23614e9e0312"
+        "sha256": "184a4b46dd85084cb32d0d1b17fc2b1a01a1e50d076947e20b3556d4e9e5fa74"
       },
       {
         "file": "profile.png",
-        "sha256": "e3b575ef223f9d392ac4d7a33a4ffea67b31122889a982c650d12f698b68ceca"
+        "sha256": "c37eef19840d3f444e0385d1d457dd334ebc3ba070b7e406bbe5a96eebc6ed85"
       },
       {
         "file": "notifications.png",
-        "sha256": "bdfa788225d1183bcf0b356afd3a159908b778c076fb828d7db9ec39ba9eafa1"
+        "sha256": "a5a822623e210e2d400bd1129850040fbebbff247682c58c608287904dccc180"
       },
       {
         "file": "community.png",
-        "sha256": "d2c24ef67c3705e933d580a66f4f96a7200bc72b167280b79abf352e3ffea06f"
+        "sha256": "100db90d4326edeece59ba5fb89a042b02a46b05cdc9ffeeeff65d6f8e86059b"
       },
       {
         "file": "attachments.png",
-        "sha256": "0a71d0a950bc49de8a2ecfeb7f8f1140c963408db0643da478d219d766aadbd7"
+        "sha256": "43a9e7ff6788a036be53a9b78c9b5c1c9b9d68cd0a58da42f1f25239ac383898"
       },
       {
         "file": "call-chat-preview.png",
-        "sha256": "2294d9771823242f4be51353bc173712a6e3cbee9f7d12a9d74949416067571b"
+        "sha256": "b8d0ea99bee5bfa101a848bd2e155c8df3e08f7fd768f4822eb9cab993fd712b"
       }
     ],
     "ru": [
       {
         "file": "chat.png",
-        "sha256": "92771eec700363dda517895d2175c14ab2216c7072e11232062df5adfe9b7191"
+        "sha256": "0e4289f1c8feb98e7d4db8af5ebb71806dfbf902fa6e1986d8dcbef96b2cb9c5"
       },
       {
         "file": "showcase.png",
-        "sha256": "92771eec700363dda517895d2175c14ab2216c7072e11232062df5adfe9b7191"
+        "sha256": "0e4289f1c8feb98e7d4db8af5ebb71806dfbf902fa6e1986d8dcbef96b2cb9c5"
       },
       {
         "file": "friends.png",
-        "sha256": "32bb8a1a807af98c8d1dd87f782ff8a494ea94353b3ad73c2be34b528e9bc74a"
+        "sha256": "60048915acb8ef36bbac3408e7a7c24f4635b980314cca36e2147582ea4eabbd"
       },
       {
         "file": "av-settings.png",
-        "sha256": "f34279de9f32d0e2b09985fa1a4a1c7bf22d9910864fef58b3a759a660efdace"
+        "sha256": "e4a66b9a2bee737c4d08504e2b1a8a581e303ea260697b2f7cd589df2ed86446"
       },
       {
         "file": "profile.png",
-        "sha256": "9695c2c690afd01f0c11ac8ea6ebc0e531fe06a56c578bab6d3c8eff45b8f609"
+        "sha256": "59f3ef93cc6edc3d96595579141f747ffbe99522edc794c484d5c2ff2c9813f9"
       },
       {
         "file": "notifications.png",
-        "sha256": "e783c72edaa978c07cce37dabf65e0799e3e4c0ce4a6f48f2349b2fc59ce338d"
+        "sha256": "83e1db799d557677ec4b158f6d495f9fb7078fc9e1926cbc414f7c5652827cf5"
       },
       {
         "file": "community.png",
-        "sha256": "4875df7fae09ab603a3914982f16cb540563d895dda9c42f3e94e0de38b9b101"
+        "sha256": "fba5682f68fedbe7f3ba586ac9b63b4b0bdc435a7cad2b5cc67076ab243cd511"
       },
       {
         "file": "attachments.png",
-        "sha256": "fa0bb3fc4ea1a160c1f525cf71555adfa4917b9f5033c81c017dad557ed5d1c2"
+        "sha256": "f07a9840c01aad3905472c1301962e792860504fd50c0d9ea8d73a0b9b63bba5"
       },
       {
         "file": "call-chat-preview.png",
-        "sha256": "8a20d218fc4d7c3fb880dfb6be8815a6b42f5bc66b3c8289cd911c25f537d27e"
+        "sha256": "d2508ea0c4c8ef44ccedabb53577c8e9213b8c11a8be5c84c2990c09933be3c7"
       }
     ]
   }
