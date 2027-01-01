@@ -20,6 +20,10 @@ const META_MAX:usize=2*1024*1024;
 const MAX_LOCAL_OTPS:usize=1024;
 const MAX_TTL_KEYS:usize=1000;
 const MAX_PENDING:usize=4;
+const MAX_RETIRED_MARKERS:usize=4096;
+const PENDING_GRACE_MS:i64=5*60*1000;
+const RETIRED_SEND_WARNING:&str="Protected retry was retired locally. Delivery may have occurred; check the conversation before sending again.";
+const RETIRE_FAILED_WARNING:&str="Protected retry could not be retired locally. Delivery may have occurred; check the conversation before retrying.";
 const STOCK_TARGET:usize=64;
 const STOCK_REFILL:usize=16;
 const OTP_LIFE_MS:i64=6*24*3600*1000;
@@ -163,11 +167,14 @@ struct StoredTtl{message_id:Uuid,key:TtlVaultRecord}
 struct Vault{
     version:u8,device:DevicePublic,session_epoch:String,
     signed:Vec<SignedPrivate>,otps:Vec<StoredOtp>,ttl:Vec<StoredTtl>,pending:Vec<Uuid>,
+    #[serde(default)] retired_markers:Vec<Uuid>,
 }
 impl Vault{
-    fn new(ctx:&DeviceCtx)->Self{Self{version:1,device:ctx.public.clone(),session_epoch:ctx.scope.token_sha256.clone(),signed:Vec::new(),otps:Vec::new(),ttl:Vec::new(),pending:Vec::new()}}
+    fn new(ctx:&DeviceCtx)->Self{Self{version:1,device:ctx.public.clone(),session_epoch:ctx.scope.token_sha256.clone(),signed:Vec::new(),otps:Vec::new(),ttl:Vec::new(),pending:Vec::new(),retired_markers:Vec::new()}}
     fn validate(&self)->Result<(),String>{
-        if self.version!=1||self.otps.len()>MAX_LOCAL_OTPS||self.signed.len()>MAX_LOCAL_OTPS||self.ttl.len()>MAX_TTL_KEYS||self.pending.len()>MAX_PENDING{return Err(storage_error());}
+        if self.version!=1||self.otps.len()>MAX_LOCAL_OTPS||self.signed.len()>MAX_LOCAL_OTPS||self.ttl.len()>MAX_TTL_KEYS||self.pending.len()>MAX_PENDING||self.retired_markers.len()>MAX_RETIRED_MARKERS{return Err(storage_error());}
+        let mut pending=HashSet::new();let mut marked=HashSet::new();
+        if self.pending.iter().any(|id|id.is_nil()||!pending.insert(*id))||self.retired_markers.iter().any(|id|id.is_nil()||!marked.insert(*id)){return Err(storage_error());}
         let mut ids=HashSet::new();let mut spks=HashSet::new();
         for key in &self.signed{
             if !spks.insert(&key.public)||STANDARD.encode(crypto::x25519_public(&*key32(&key.private)?))!=key.public{return Err(storage_error());}
@@ -178,6 +185,15 @@ impl Vault{
         }
         let mut messages=HashSet::new();if self.ttl.iter().any(|entry|!messages.insert(entry.message_id)){return Err(storage_error());}
         Ok(())
+    }
+    // Reserve capacity before writing a marker, so a crash cannot create an
+    // unaccounted marker. Never recycle a retired UUID. At the hard cap a
+    // new retirement fails closed rather than removing old refusal records.
+    fn reserve_retired_marker(&mut self,id:Uuid)->Result<bool,String>{
+        if id.is_nil(){return Err(invalid());}
+        if self.retired_markers.contains(&id){return Ok(false);}
+        if self.retired_markers.len()>=MAX_RETIRED_MARKERS{return Err(RETIRE_FAILED_WARNING.into());}
+        self.retired_markers.push(id);Ok(true)
     }
     fn prune_signed(&mut self){
         let referenced:HashSet<&str>=self.otps.iter().map(|o|o.record.signed_prekey_public.as_str()).collect();
@@ -407,13 +423,22 @@ async fn reserve_send(app:&tauri::AppHandle,ctx:&DeviceCtx,conversation:Uuid,cli
 struct PendingSend{
     context:Context,intent:IntentWire,reservation_id:Uuid,reservation_expires_at:String,device:DevicePublic,
     payload:String,content_sha256:String,
+    #[serde(default,skip_serializing_if="is_false")] retired:bool,
 }
 #[derive(Serialize)]
 struct CreateWire<'a>{
     #[serde(flatten)]intent:&'a IntentWire,reservation_id:Uuid,payload:&'a str,
 }
+fn is_false(value:&bool)->bool{!*value}
+impl PendingSend{
+    fn retirement_due(&self,now:i64)->bool{!self.retired&&timestamp(&self.reservation_expires_at).is_ok_and(|deadline|deadline.saturating_add(PENDING_GRACE_MS)<=now)}
+    fn retired_marker(&self)->Self{
+        let mut intent=self.intent.clone();intent.recipient_device_keys.clear();intent.sender_device_keys.clear();intent.device_bindings.clear();
+        Self{context:self.context.clone(),intent,reservation_id:self.reservation_id,reservation_expires_at:self.reservation_expires_at.clone(),device:self.device.clone(),payload:String::new(),content_sha256:String::new(),retired:true}
+    }
+}
 fn pending_matches(pending:&PendingSend,ctx:&DeviceCtx,conversation:Uuid,client:Uuid,kind:Kind,duration:u32,content:&[u8])->bool{
-    pending.device==ctx.public&&pending.context.conversation_id==conversation&&pending.context.client_id==client
+    !pending.retired&&pending.device==ctx.public&&pending.context.conversation_id==conversation&&pending.context.client_id==client
         &&pending.context.sender_id==ctx.public.user_id&&pending.context.sender_device_key==ctx.public.device_key
         &&pending.context.kind==kind&&pending.context.duration_seconds==duration&&pending.content_sha256==sha(content)
         &&pending.intent.conversation_id==conversation&&pending.intent.client_id==client&&!pending.reservation_id.is_nil()
@@ -424,10 +449,24 @@ async fn finish_pending(app:&tauri::AppHandle,ctx:&DeviceCtx,vault:&mut Vault,cl
     // best effort. Retried same client UUID remains server-idempotent.
     if storage::remove_protected_json(app,&ctx.send_slot(client).unwrap_or_default()).await.is_ok(){
         vault.pending.retain(|id|*id!=client);
+        vault.retired_markers.retain(|id|*id!=client);
         let _=save_vault(app,ctx,vault).await;
     }
 }
+// A durable marker replaces the potentially large ciphertext; the exact
+// client UUID can never be resealed from this device, including a local
+// clock jump. The server independently retains the reservation tombstone.
+async fn retire_pending(app:&tauri::AppHandle,ctx:&DeviceCtx,vault:&mut Vault,pending:&PendingSend)->Result<(),String>{
+    if pending.device!=ctx.public||pending.context.client_id.is_nil(){return Err(invalid());}
+    ctx.verify()?;
+    if vault.reserve_retired_marker(pending.context.client_id)?{save_vault(app,ctx,vault).await?;}
+    storage::save_protected_json(app,&ctx.send_slot(pending.context.client_id)?,SEND_MAX,&pending.retired_marker()).await?;
+    ctx.verify()?;
+    vault.pending.retain(|id|*id!=pending.context.client_id);
+    save_vault(app,ctx,vault).await
+}
 async fn transmit_pending(app:&tauri::AppHandle,ctx:&DeviceCtx,vault:&mut Vault,pending:&PendingSend)->Result<MessageDto,String>{
+    if pending.retired{return Err(RETIRED_SEND_WARNING.into());}
     let body=CreateWire{intent:&pending.intent,reservation_id:pending.reservation_id,payload:&pending.payload};
     let response=ctx.request(reqwest::Method::POST,"/messages/lifecycle")?.timeout(Duration::from_secs(300)).json(&body).send().await.map_err(|_|"Protected send interrupted; retry the same message.".to_string())?;
     ctx.verify()?;
@@ -437,7 +476,9 @@ async fn transmit_pending(app:&tauri::AppHandle,ctx:&DeviceCtx,vault:&mut Vault,
         // ciphertext/reservation. Confirmed terminal rejection never
         // re-encrypts the same logical send with the same OTP.
         if matches!(status.as_u16(),400|403|404|409|422){
-            finish_pending(app,ctx,vault,pending.context.client_id).await;
+            // Even a terminal response may follow a prior interrupted commit.
+            // Retire locally, never guess whether the earlier delivery occurred.
+            return Err(if retire_pending(app,ctx,vault,pending).await.is_ok(){RETIRED_SEND_WARNING}else{RETIRE_FAILED_WARNING}.into());
         }
         return Err(super::api_error(status));
     }
@@ -453,28 +494,55 @@ async fn send_protected(app:&tauri::AppHandle,ctx:&DeviceCtx,conversation:Uuid,c
     let slot=ctx.send_slot(client)?;
     if let Some(pending)=storage::load_protected_json::<PendingSend>(app,&slot,SEND_MAX).await?{
         ctx.verify()?;
+        if pending.retired{return Err(RETIRED_SEND_WARNING.into());}
         if !pending_matches(&pending,ctx,conversation,client,kind,duration,plaintext){return Err("Retry the original protected message, or start a new message.".into());}
         let mut vault=live_vault(app,ctx).await?;
         return transmit_pending(app,ctx,&mut vault,&pending).await;
     }
     let mut vault=provision(app,ctx).await?;
-    // Remove missing orphan index entries (no pending ciphertext was
-    // committed). Never delete a still-present unknown/failed ciphertext.
-    let mut retained=Vec::new();
-    for id in &vault.pending{
-        if storage::protected_slot_exists(app,&ctx.send_slot(*id)?).await?{retained.push(*id);}
+    if vault.retired_markers.contains(&client){return Err(RETIRED_SEND_WARNING.into());}
+    // An indexed slot may be missing after an interrupted first write or
+    // acknowledged cleanup. Never reseal that client ID on an old reservation.
+    // Account for its refusal marker in the strict vault before freeing it.
+    let mut missing_any=false;
+    for id in vault.pending.clone(){
+        if !storage::protected_slot_exists(app,&ctx.send_slot(id)?).await?{
+            ctx.verify()?;vault.reserve_retired_marker(id)?;
+            vault.pending.retain(|entry|*entry!=id);missing_any=true;
+        }
         ctx.verify()?;
     }
-    vault.pending=retained;
-    if vault.pending.len()>=MAX_PENDING{return Err("Protected send retry queue is full.".into());}
+    if missing_any{save_vault(app,ctx,&vault).await.map_err(|_|RETIRE_FAILED_WARNING.to_owned())?;return Err(RETIRED_SEND_WARNING.into());}
+    if vault.pending.len()>=MAX_PENDING{
+        // Never replay an abandoned send merely to recover capacity. Only
+        // after deadline + grace, replace its local ciphertext with an
+        // irreversible retired-ID marker and stop this new send with an
+        // explicit ambiguity warning. The user must check history first.
+        let now=now_ms()?;let mut retired_any=false;
+        for id in vault.pending.clone(){
+            let Some(pending)=storage::load_protected_json::<PendingSend>(app,&ctx.send_slot(id)?,SEND_MAX).await? else{continue;};
+            ctx.verify()?;
+            if pending.context.client_id!=id||pending.device!=ctx.public{return Err(invalid());}
+            if pending.retired{
+                vault.pending.retain(|entry|*entry!=id);save_vault(app,ctx,&vault).await?;retired_any=true;
+            }else if pending.retirement_due(now){
+                retire_pending(app,ctx,&mut vault,&pending).await.map_err(|_|RETIRE_FAILED_WARNING.to_owned())?;retired_any=true;
+            }
+        }
+        if retired_any{return Err(RETIRED_SEND_WARNING.into());}
+        if vault.pending.len()>=MAX_PENDING{return Err("Protected send retry queue is full; retry the original message or wait for its reservation to expire.".into());}
+    }
     let (context,intent,reservation,targets)=reserve_send(app,ctx,conversation,client,kind,duration).await?;
     ctx.verify()?;
+    // Record the client ID before generating ciphertext. A crash after
+    // sealing but before persisting the exact wire leaves this index and
+    // the next attempt refuses to reseal it, even if the reservation is live.
+    vault.pending.push(client);
+    save_vault(app,ctx,&vault).await?;
     let payload=crypto::seal(&context,&ctx.public,&ctx.signing,&ctx.x_private,&targets,now_ms()?,plaintext)?;
     ctx.verify()?;
     let pending=PendingSend{context,intent,reservation_id:reservation.reservation_id,reservation_expires_at:reservation.expires_at,
-        device:ctx.public.clone(),payload,content_sha256:sha(plaintext)};
-    vault.pending.push(client);
-    save_vault(app,ctx,&vault).await?;
+        device:ctx.public.clone(),payload,content_sha256:sha(plaintext),retired:false};
     // Exact encrypted wire only, no protected plaintext or key in outbox.
     storage::save_protected_json(app,&slot,SEND_MAX,&pending).await?;
     ctx.verify()?;
@@ -794,13 +862,49 @@ mod tests{
     fn protected_pending_retry_cannot_change_context_or_plaintext(){
         let ctx=fixture();let context=Context{conversation_id:Uuid::new_v4(),client_id:Uuid::new_v4(),sender_id:ctx.public.user_id,recipient_id:Uuid::new_v4(),sender_device_key:ctx.public.device_key,kind:Kind::Ttl,duration_seconds:60};
         let pending=PendingSend{context:context.clone(),intent:IntentWire{conversation_id:context.conversation_id,client_id:context.client_id,kind:"ttl".into(),ttl_seconds:Some(60),media_kind:None,recipient_device_keys:vec![],sender_device_keys:vec![],device_bindings:vec![]},
-            reservation_id:Uuid::new_v4(),reservation_expires_at:"fixture".into(),device:ctx.public.clone(),payload:"ocp061:ciphertext".into(),content_sha256:sha(b"original")};
+            reservation_id:Uuid::new_v4(),reservation_expires_at:"fixture".into(),device:ctx.public.clone(),payload:"ocp061:ciphertext".into(),content_sha256:sha(b"original"),retired:false};
         assert!(pending_matches(&pending,&ctx,context.conversation_id,context.client_id,Kind::Ttl,60,b"original"));
         assert!(!pending_matches(&pending,&ctx,context.conversation_id,context.client_id,Kind::Ttl,60,b"changed"));
         assert!(!pending_matches(&pending,&ctx,Uuid::new_v4(),context.client_id,Kind::Ttl,60,b"original"));
         assert!(!pending_matches(&pending,&ctx,context.conversation_id,context.client_id,Kind::Ttl,120,b"original"));
         assert!(!pending_matches(&pending,&fixture(),context.conversation_id,context.client_id,Kind::Ttl,60,b"original"));
         assert!(!serde_json::to_string(&pending).unwrap().contains("original"));
+    }
+    #[test]
+    fn protected_pending_retirement_is_bounded_and_never_reseals_after_clock_jump(){
+        let ctx=fixture();let mut vault=Vault::new(&ctx);
+        let deadline="2027-01-01T00:15:00Z";let deadline_ms=timestamp(deadline).unwrap();
+        let new_pending=|deadline:&str|{
+            let context=Context{conversation_id:Uuid::new_v4(),client_id:Uuid::new_v4(),sender_id:ctx.public.user_id,recipient_id:Uuid::new_v4(),sender_device_key:ctx.public.device_key,kind:Kind::Ttl,duration_seconds:60};
+            PendingSend{context:context.clone(),intent:IntentWire{conversation_id:context.conversation_id,client_id:context.client_id,kind:"ttl".into(),ttl_seconds:Some(60),media_kind:None,recipient_device_keys:vec![],sender_device_keys:vec![ctx.public.device_key],device_bindings:vec![ctx.public.clone()]},
+                reservation_id:Uuid::new_v4(),reservation_expires_at:deadline.into(),device:ctx.public.clone(),payload:"ocp061:synthetic-encrypted-wire".into(),content_sha256:sha(b"fixture"),retired:false}
+        };
+        let pending=[new_pending(deadline),new_pending(deadline),new_pending("2027-01-01T01:00:00Z"),new_pending("invalid")];
+        vault.pending=pending.iter().map(|p|p.context.client_id).collect();
+        // Backwards clock and within grace cannot retire any pending wire.
+        assert!(pending.iter().all(|p|!p.retirement_due(deadline_ms-86_400_000)));
+        assert!(pending.iter().all(|p|!p.retirement_due(deadline_ms+PENDING_GRACE_MS-1)));
+        for p in &pending[..2]{
+            assert!(p.retirement_due(deadline_ms+PENDING_GRACE_MS));
+            let id=p.context.client_id;assert!(vault.reserve_retired_marker(id).unwrap());assert!(!vault.reserve_retired_marker(id).unwrap());
+            let marker=p.retired_marker();let encoded=serde_json::to_string(&marker).unwrap();
+            assert!(!encoded.contains("synthetic-encrypted-wire"));assert!(!encoded.contains(&p.content_sha256));assert!(marker.retired);assert!(marker.intent.device_bindings.is_empty());
+            let decoded:PendingSend=serde_json::from_str(&encoded).unwrap();
+            assert!(!pending_matches(&decoded,&ctx,p.context.conversation_id,id,Kind::Ttl,60,b"fixture"));
+            assert!(!decoded.retirement_due(deadline_ms+86_400_000));
+            assert!(!decoded.retirement_due(deadline_ms-86_400_000));
+            vault.pending.retain(|item|*item!=id);
+        }
+        assert_eq!(vault.pending.len(),2);assert_eq!(vault.retired_markers.len(),2);
+        assert!(!pending[2].retirement_due(deadline_ms+PENDING_GRACE_MS));assert!(!pending[3].retirement_due(i64::MAX));
+        // Clock jumps may force a warning but can never reopen the marker or
+        // assert non-delivery. Existing legacy JSON defaults to active.
+        let encoded=serde_json::to_value(&pending[2]).unwrap();assert!(encoded.get("retired").is_none());
+        assert!(!serde_json::from_value::<PendingSend>(encoded).unwrap().retired);
+        assert!(RETIRED_SEND_WARNING.contains("Delivery may have occurred"));assert!(RETIRE_FAILED_WARNING.contains("Delivery may have occurred"));
+        while vault.retired_markers.len()<MAX_RETIRED_MARKERS{vault.reserve_retired_marker(Uuid::new_v4()).unwrap();}
+        let earlier=vault.retired_markers[0];assert!(!vault.reserve_retired_marker(earlier).unwrap());
+        assert!(vault.reserve_retired_marker(Uuid::new_v4()).is_err());assert!(vault.retired_markers.contains(&earlier));vault.validate().unwrap();
     }
     #[test]
     fn protected_media_frame_binary_bounds_and_metadata(){
