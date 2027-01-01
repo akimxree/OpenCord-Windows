@@ -1,10 +1,10 @@
 export type ScheduledTarget =
   | { kind: 'direct'; conversationId: string }
   | { kind: 'community'; roomId: string; channelId: string | null };
-export type ScheduledDraft = { target: ScheduledTarget; text: string; dueAt: number; intervalMinutes: number | null };
+export type ScheduledDraft = { target: ScheduledTarget; targetLabel?: string|null; text: string; dueAt: number; intervalMinutes: number | null };
 export type ScheduledState = 'active' | 'paused' | 'cancelled' | 'completed';
 export type ScheduledOccurrence = { clientId: string; dueAt: number; attempt: number; retryAt: number; leaseUntil: number | null; claimId: string | null };
-export type ScheduledMessage = { id: string; revision: number; target: ScheduledTarget; text: string; intervalMinutes: number | null; nextDueAt: number | null; state: ScheduledState; occurrence: ScheduledOccurrence | null; lastSentAt: number | null; lastError: string | null; createdAt: number; updatedAt: number };
+export type ScheduledMessage = { id: string; revision: number; target: ScheduledTarget; targetLabel?: string|null; text: string; intervalMinutes: number | null; nextDueAt: number | null; state: ScheduledState; occurrence: ScheduledOccurrence | null; lastSentAt: number | null; lastError: string | null; createdAt: number; updatedAt: number };
 export type IntervalUnit = 'minutes' | 'hours' | 'days';
 export const MAX_SCHEDULE_TEXT = 4000;
 export const MAX_INTERVAL_MINUTES = 43200;

@@ -33,7 +33,7 @@ export function ScheduleMessageDialog({target,targetLabel,initialText='',initial
     const interval=recurring?intervalMinutes(count,unit):null;
     if(recurring&&interval===null){setError(tr('Интервал должен быть от одной минуты до 30 дней.','Interval must be from one minute to 30 days.'));return;}
     setBusy(true);
-    try{await onSave({target,text:content,dueAt:time,intervalMinutes:interval});onClose();}
+    try{await onSave({target,targetLabel:targetLabel.trim().slice(0,128)||null,text:content,dueAt:time,intervalMinutes:interval});onClose();}
     catch{setError(tr('Не удалось сохранить расписание. Попробуй ещё раз.','Could not save the schedule. Try again.'));}
     finally{setBusy(false);}
   };

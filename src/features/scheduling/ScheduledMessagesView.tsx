@@ -5,9 +5,9 @@ import { useLocale } from '../../localization';
 import { type ScheduledMessage, type ScheduledTarget, formatScheduledDate, intervalDisplay, isLeaseActive } from './types';
 import './scheduling.css';
 
-export type ScheduledMessagesViewProps={items:ScheduledMessage[]; targetLabel:(target:ScheduledTarget)=>string; onBack:()=>void; onEdit:(item:ScheduledMessage)=>void; onPause:(item:ScheduledMessage)=>Promise<void>; onResume:(item:ScheduledMessage)=>Promise<void>; onCancel:(item:ScheduledMessage)=>Promise<void>; onDelete:(item:ScheduledMessage)=>Promise<void>; loading?:boolean;};
+export type ScheduledMessagesViewProps={items:ScheduledMessage[]; targetLabel:(target:ScheduledTarget)=>string; onBack:()=>void; onEdit:(item:ScheduledMessage)=>void; onPause:(item:ScheduledMessage)=>Promise<void>; onResume:(item:ScheduledMessage)=>Promise<void>; onCancel:(item:ScheduledMessage)=>Promise<void>; onDelete:(item:ScheduledMessage)=>Promise<void>; loading?:boolean;loadError?:boolean;onRefresh?:()=>void;};
 
-export function ScheduledMessagesView({items,targetLabel,onBack,onEdit,onPause,onResume,onCancel,onDelete,loading=false}:ScheduledMessagesViewProps) {
+export function ScheduledMessagesView({items,targetLabel,onBack,onEdit,onPause,onResume,onCancel,onDelete,loading=false,loadError=false,onRefresh}:ScheduledMessagesViewProps) {
   const locale=useLocale(); const ru=locale==='ru';const tr=(r:string,e:string)=>ru?r:e;
   const [tab,setTab]=useState<'once'|'recurring'>('once');
   const [busy,setBusy]=useState<string|null>(null);
@@ -33,14 +33,14 @@ export function ScheduledMessagesView({items,targetLabel,onBack,onEdit,onPause,o
     <header className="oc-scheduled-header"><span className="oc-scheduled-badge"><CalendarClock size={23}/></span><div><small>OPENCORD / {tr('РАСПИСАНИЕ','SCHEDULE')}</small><h2>{tr('Запланированные сообщения','Scheduled messages')}<span>.</span></h2><p>{tr('Управляй будущими отправками с этого устройства.','Manage future deliveries from this device.')}</p></div><Button variant="secondary" onClick={onBack} leadingIcon={<ArrowLeft size={17}/>} className="oc-scheduled-back">{tr('К переписке','Back to chat')}</Button></header>
     <div className="oc-scheduled-body">
       <div className="oc-schedule-mode" role="group" aria-label={tr('Вид расписания','Schedule category')}><Button variant={tab==='once'?'primary':'secondary'} aria-pressed={tab==='once'} onClick={()=>setTab('once')} leadingIcon={<Clock3 size={17}/>}>{tr('Одноразовые','One time')} <span className="oc-schedule-count">{once.length}</span></Button><Button variant={tab==='recurring'?'primary':'secondary'} aria-pressed={tab==='recurring'} onClick={()=>setTab('recurring')} leadingIcon={<Repeat2 size={17}/>}>{tr('Повторяющиеся','Recurring')} <span className="oc-schedule-count">{recurring.length}</span></Button></div>
-      {error&&<p role="alert" className="oc-schedule-error">{error}</p>}
+      {error&&<p role="alert" className="oc-schedule-error">{error}</p>}{loadError&&<div role="alert" className="oc-schedule-error">{tr('Не удалось открыть расписание.','Could not load schedules.')} {onRefresh&&<Button size="sm" variant="secondary" onClick={onRefresh}>{tr('Повторить','Retry')}</Button>}</div>}
       {loading&&<p role="status" className="oc-scheduled-empty">{tr('Загрузка…','Loading…')}</p>}
-      {!loading&&current.length===0&&<div className="oc-scheduled-empty"><CalendarClock size={30}/><strong>{tr('Здесь пока пусто','Nothing here yet')}</strong><p>{tr('Запланируй сообщение прямо в поле ввода переписки.','Schedule a message from the chat composer.')}</p></div>}
+      {!loading&&!loadError&&current.length===0&&<div className="oc-scheduled-empty"><CalendarClock size={30}/><strong>{tr('Здесь пока пусто','Nothing here yet')}</strong><p>{tr('Запланируй сообщение прямо в поле ввода переписки.','Schedule a message from the chat composer.')}</p></div>}
       <div className="oc-scheduled-list">{current.map(item=>{
         const live=isLeaseActive(item,now),disabled=busy!==null||live,terminal=item.state==='completed'||item.state==='cancelled';
         const editable=!terminal&&!item.occurrence;
         return <article className="oc-scheduled-card" key={item.id}>
-          <div className="oc-scheduled-card-top"><strong>{targetLabel(item.target)}</strong><span className={`oc-scheduled-status oc-scheduled-status--${item.state}`}>{status(item)}</span></div>
+          <div className="oc-scheduled-card-top"><strong>{item.targetLabel||targetLabel(item.target)}</strong><span className={`oc-scheduled-status oc-scheduled-status--${item.state}`}>{status(item)}</span></div>
           <p className="oc-scheduled-message">{item.text||tr('Сообщение','Message')}</p>
           <div className="oc-scheduled-meta"><span><Clock3 size={15}/>{item.state==='completed'?formatScheduledDate(item.lastSentAt,locale):formatScheduledDate(item.nextDueAt,locale)}</span>{item.intervalMinutes!==null&&<span><Repeat2 size={15}/>{intervalDisplay(item.intervalMinutes,ru)}</span>}</div>
           {item.lastError&&<p className="oc-scheduled-warning" role="status">{tr('Последняя попытка не завершилась. Повтор с тем же идентификатором исключает дубли в личной переписке.','The last attempt did not finish. Direct-message retries use the same identifier to avoid duplicates.')}</p>}

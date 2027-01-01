@@ -27,6 +27,8 @@ pub(crate) enum ScheduleTarget {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ScheduleDraft {
     target: ScheduleTarget,
+    #[serde(default)]
+    target_label: Option<String>,
     text: String,
     due_at: i64,
     interval_minutes: Option<u32>,
@@ -51,6 +53,8 @@ pub(crate) struct ScheduledMessage {
     id: Uuid,
     revision: u64,
     target: ScheduleTarget,
+    #[serde(default)]
+    target_label: Option<String>,
     text: String,
     interval_minutes: Option<u32>,
     next_due_at: Option<i64>,
@@ -90,9 +94,10 @@ fn valid_text(target: &ScheduleTarget, text: &str) -> bool {
         && !text.trim_start().starts_with("OCP2P-CTRL1:")
         && !text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
+fn valid_label(value: Option<&str>) -> bool { value.is_none_or(|v| !v.trim().is_empty() && v.chars().count()<=128 && v.len()<=512 && !v.chars().any(char::is_control)) }
 fn valid_interval(value: Option<u32>) -> bool { value.is_none_or(|i|(1..=MAX_INTERVAL_MINUTES).contains(&i)) }
 fn checked_draft(draft: &ScheduleDraft, now: i64) -> Result<(), String> {
-    if !valid_target(&draft.target) || !valid_text(&draft.target, &draft.text) || !valid_interval(draft.interval_minutes) {
+    if !valid_target(&draft.target) || !valid_text(&draft.target, &draft.text) || !valid_interval(draft.interval_minutes) || !valid_label(draft.target_label.as_deref()) {
         return Err("Invalid scheduled message target, text or interval.".into());
     }
     // A due time may pass between opening the editor and committing. Reject
@@ -110,7 +115,7 @@ fn validate_queue(q: &Queue) -> Result<(), String> {
     for row in &q.rows {
         let terminal = matches!(row.state, ScheduleState::Cancelled | ScheduleState::Completed);
         if !valid_uuid(row.id) || !ids.insert(row.id) || !(1..=MAX_REVISION).contains(&row.revision)
-            || !valid_target(&row.target) || !valid_text(&row.target, &row.text) || !valid_interval(row.interval_minutes)
+            || !valid_target(&row.target) || !valid_text(&row.target, &row.text) || !valid_interval(row.interval_minutes) || !valid_label(row.target_label.as_deref())
             || !valid_ts(row.created_at) || !valid_ts(row.updated_at)
             || row.next_due_at.is_some_and(|t|!valid_ts(t)) || terminal != row.next_due_at.is_none()
             || row.last_sent_at.is_some_and(|t|!valid_ts(t))
@@ -173,7 +178,7 @@ impl Queue {
         checked_draft(&draft, now)?;
         if self.rows.len() >= MAX_ROWS { return Err("Scheduled message limit reached (100).".into()); }
         let row = ScheduledMessage {
-            id: Uuid::new_v4(), revision: 1, target: draft.target, text: draft.text.trim().to_owned(),
+            id: Uuid::new_v4(), revision: 1, target: draft.target, target_label: draft.target_label.map(|v|v.trim().to_owned()), text: draft.text.trim().to_owned(),
             interval_minutes: draft.interval_minutes, next_due_at: Some(draft.due_at), state: ScheduleState::Active,
             occurrence: None, last_sent_at: None, last_sent_client_id: None, last_sent_claim_id: None,
             last_error: None, created_at: now, updated_at: now,
@@ -188,7 +193,7 @@ impl Queue {
             return Err("Cannot edit a finished or unresolved send. Cancel it and create a new scheduled message if needed.".into());
         }
         bump(row, now)?;
-        row.target = draft.target; row.text = draft.text.trim().to_owned();
+        row.target = draft.target; row.target_label = draft.target_label.map(|v|v.trim().to_owned()); row.text = draft.text.trim().to_owned();
         row.interval_minutes = draft.interval_minutes; row.next_due_at = Some(draft.due_at);
         row.last_error = None; Ok(row.clone())
     }
@@ -348,7 +353,7 @@ mod tests {
     use super::*;
     const T: i64 = 1_800_000_000_000;
     fn draft(due_at:i64, interval_minutes:Option<u32>)->ScheduleDraft {
-        ScheduleDraft{target:ScheduleTarget::Direct{conversation_id:Uuid::new_v4()},text:"synthetic text".into(),due_at,interval_minutes}
+        ScheduleDraft{target:ScheduleTarget::Direct{conversation_id:Uuid::new_v4()},target_label:Some("Synthetic recipient".into()),text:"synthetic text".into(),due_at,interval_minutes}
     }
     fn claim(row:&ScheduledMessage)->(Uuid,Uuid) {
         let o=row.occurrence.as_ref().unwrap(); (o.client_id,o.claim_id.unwrap())
