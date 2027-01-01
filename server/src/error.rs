@@ -9,6 +9,7 @@ pub enum AppError {
     NotFound,
     Conflict,
     PayloadTooLarge,
+    RequestTimeout,
     TooManyRequests,
     RateLimited(u64),
     Internal,
@@ -34,6 +35,7 @@ impl IntoResponse for AppError {
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict => (StatusCode::CONFLICT, "conflict"),
             Self::PayloadTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "file_too_large"),
+            Self::RequestTimeout => (StatusCode::REQUEST_TIMEOUT,"request_timeout"),
             Self::TooManyRequests | Self::RateLimited(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal_server_error"),
         };

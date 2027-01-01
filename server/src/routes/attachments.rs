@@ -27,6 +27,21 @@ use crate::{
 
 const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 const MAX_FILENAME_CHARS: usize = 255;
+const UPLOAD_IDLE:std::time::Duration=std::time::Duration::from_secs(30);
+const UPLOAD_TOTAL:std::time::Duration=std::time::Duration::from_secs(600);
+// Only paths created by this request are tracked. Preserve the final file at
+// the SQL commit boundary: an ambiguous commit error must not delete bytes
+// that PostgreSQL may have successfully referenced.
+#[derive(Default)]
+struct UploadFiles{temp:Option<std::path::PathBuf>,final_path:Option<std::path::PathBuf>}
+impl Drop for UploadFiles{fn drop(&mut self){for path in [&self.temp,&self.final_path].into_iter().flatten(){let _=std::fs::remove_file(path);}}}
+async fn next_upload_chunk<S>(stream:&mut S,overall:tokio::time::Instant,idle:std::time::Duration)->Result<Option<Bytes>,AppError> where S:futures_util::Stream<Item=Result<Bytes,axum::Error>>+Unpin{
+    let deadline=overall.min(tokio::time::Instant::now()+idle);
+    match tokio::time::timeout_at(deadline,stream.next()).await{
+        Ok(Some(Ok(chunk)))=>Ok(Some(chunk)),Ok(None)=>Ok(None),
+        Ok(Some(Err(_)))=>Err(AppError::BadRequest),Err(_)=>Err(AppError::RequestTimeout),
+    }
+}
 
 #[derive(Deserialize)]
 pub struct UploadQuery {
@@ -127,6 +142,7 @@ pub async fn upload(
     if !state.upload_limiter.try_acquire(&user_id.to_string()) {
         return Err(AppError::TooManyRequests);
     }
+    let _permit=state.ordinary_upload_io.clone().try_acquire_owned().map_err(|_|AppError::RateLimited(5))?;
     let filename = sanitize_filename(&query.filename)?;
 
     let is_member: bool = sqlx::query_scalar(
@@ -189,29 +205,22 @@ pub async fn upload(
     let temp_path = state.storage_dir.join(format!(".{storage_key}.part"));
     let final_path = state.storage_dir.join(&storage_key);
 
-    let mut file = File::create(&temp_path).await.map_err(|error| {
+    let mut cleanup=UploadFiles::default();
+    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&temp_path).await.map_err(|error| {
         tracing::error!(error = %error, "attachment temp file creation failed");
         AppError::Internal
     })?;
-
+    cleanup.temp=Some(temp_path.clone());
 
     let mut stream = body.into_data_stream();
     let mut total_size = 0_u64;
     // Keep the first bytes for signature validation after the body is stored.
     let mut head: Vec<u8> = Vec::with_capacity(64);
-    while let Some(chunk) = stream.next().await {
-        let chunk: Bytes = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
-                let _ = fs::remove_file(&temp_path).await;
-                tracing::error!(error = %error, "attachment request body stream failed");
-                return Err(AppError::BadRequest);
-            }
-        };
+    let overall=tokio::time::Instant::now()+UPLOAD_TOTAL;
+    while let Some(chunk) = next_upload_chunk(&mut stream,overall,UPLOAD_IDLE).await? {
         total_size = total_size.saturating_add(chunk.len() as u64);
         if total_size > MAX_FILE_SIZE {
             drop(file);
-            let _ = fs::remove_file(&temp_path).await;
             return Err(AppError::PayloadTooLarge);
         }
         if head.len() < 64 {
@@ -220,7 +229,6 @@ pub async fn upload(
         }
         if let Err(error) = file.write_all(&chunk).await {
             drop(file);
-            let _ = fs::remove_file(&temp_path).await;
             tracing::error!(error = %error, "attachment file write failed");
             return Err(AppError::Internal);
         }
@@ -228,37 +236,34 @@ pub async fn upload(
 
     if total_size == 0 {
         drop(file);
-        let _ = fs::remove_file(&temp_path).await;
         return Err(AppError::BadRequest);
     }
 
     let is_e2ee = headers.get("x-opencord-encrypted").and_then(|value| value.to_str().ok()) == Some("1");
     if !is_e2ee && !declared_mime_matches_content(&mime_type, &head) {
         drop(file);
-        let _ = fs::remove_file(&temp_path).await;
         return Err(AppError::BadRequest);
     }
 
-    if let Err(error) = file.flush().await {
+    if let Err(error) = file.sync_all().await {
         drop(file);
-        let _ = fs::remove_file(&temp_path).await;
         tracing::error!(error = %error, "attachment file flush failed");
         return Err(AppError::Internal);
     }
     drop(file);
 
+    if final_path.try_exists().map_err(|_|AppError::Internal)?{return Err(AppError::Conflict);}
     if let Err(error) = fs::rename(&temp_path, &final_path).await {
-        let _ = fs::remove_file(&temp_path).await;
         tracing::error!(error = %error, "attachment finalization failed");
         return Err(AppError::Internal);
     }
 
+    cleanup.temp=None;cleanup.final_path=Some(final_path.clone());
     let message_id = Uuid::new_v4();
     let message_content = format!("📎 {filename}");
     let mut tx = match state.db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
-            let _ = fs::remove_file(&final_path).await;
             tracing::error!(error = %error, "attachment database transaction failed");
             return Err(AppError::Internal);
         }
@@ -266,11 +271,14 @@ pub async fn upload(
 
     if let Err(error)=sqlx::query("SELECT id FROM conversations WHERE id=$1 FOR UPDATE")
         .bind(query.conversation_id).execute(&mut *tx).await {
-        let _ = fs::remove_file(&final_path).await;
         tracing::error!(%error, "attachment conversation lock failed");
         return Err(AppError::Internal);
     }
-    if let Err(error)=lock_live_session(&mut tx,user_id,session_id).await {let _=fs::remove_file(&final_path).await;return Err(error);}
+    lock_live_session(&mut tx,user_id,session_id).await?;
+    // Membership/friendship may also change while a large body streams.
+    let member:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND user_id=$2)").bind(query.conversation_id).bind(user_id).fetch_one(&mut *tx).await.map_err(|_|AppError::Internal)?;
+    if !member{return Err(AppError::NotFound);}
+    if is_direct{let relationship:Option<String>=sqlx::query_scalar("SELECT f.status FROM conversation_members other JOIN friendships f ON f.user_low=LEAST($1,other.user_id) AND f.user_high=GREATEST($1,other.user_id) WHERE other.conversation_id=$2 AND other.user_id<>$1 FOR SHARE OF f").bind(user_id).bind(query.conversation_id).fetch_optional(&mut *tx).await.map_err(|_|AppError::Internal)?;if relationship.as_deref()!=Some("accepted"){return Err(AppError::Forbidden);}}
     let message_row = match sqlx::query(
         "INSERT INTO messages (id, conversation_id, sender_id, content, created_at) \
          VALUES ($1, $2, $3, $4, clock_timestamp()) RETURNING id, sender_id, content, created_at"
@@ -283,7 +291,6 @@ pub async fn upload(
     .await {
         Ok(row) => row,
         Err(error) => {
-            let _ = fs::remove_file(&final_path).await;
             tracing::error!(error = %error, "attachment message insert failed");
             return Err(AppError::Internal);
         }
@@ -304,7 +311,6 @@ pub async fn upload(
     .await {
         Ok(row) => row,
         Err(error) => {
-            let _ = fs::remove_file(&final_path).await;
             tracing::error!(error = %error, "attachment metadata insert failed");
             return Err(AppError::Internal);
         }
@@ -313,7 +319,6 @@ pub async fn upload(
     // A new attachment is also new chat activity, in the same transaction.
     if let Err(error) = sqlx::query("UPDATE conversation_members SET hidden_at=NULL WHERE conversation_id=$1 AND hidden_at IS NOT NULL")
         .bind(query.conversation_id).execute(&mut *tx).await {
-        let _ = fs::remove_file(&final_path).await;
         tracing::error!(%error, "attachment conversation restore failed");
         return Err(AppError::Internal);
     }
@@ -322,13 +327,12 @@ pub async fn upload(
         .execute(&mut *tx)
         .await
     {
-        let _ = fs::remove_file(&final_path).await;
         tracing::error!(error = %error, "attachment conversation update failed");
         return Err(AppError::Internal);
     }
 
+    cleanup.final_path=None;
     if let Err(error) = tx.commit().await {
-        let _ = fs::remove_file(&final_path).await;
         tracing::error!(error = %error, "attachment transaction commit failed");
         return Err(AppError::Internal);
     }
@@ -681,3 +685,6 @@ mod tests {
         assert!(declared_mime_matches_content("application/octet-stream", b"anything"));
     }
 }
+
+#[cfg(test)]
+mod upload_resource_tests{use super::*;#[tokio::test]async fn idle_and_overall_deadlines_bound_a_stalled_body(){let mut silent=futures_util::stream::pending::<Result<Bytes,axum::Error>>();let now=tokio::time::Instant::now();assert!(matches!(next_upload_chunk(&mut silent,now+std::time::Duration::from_secs(1),std::time::Duration::from_millis(5)).await,Err(AppError::RequestTimeout)));let mut silent=futures_util::stream::pending::<Result<Bytes,axum::Error>>();assert!(matches!(next_upload_chunk(&mut silent,tokio::time::Instant::now()+std::time::Duration::from_millis(5),std::time::Duration::from_secs(1)).await,Err(AppError::RequestTimeout)));let mut normal=futures_util::stream::iter([Ok::<_,axum::Error>(Bytes::from_static(b"fixture"))]);assert_eq!(next_upload_chunk(&mut normal,tokio::time::Instant::now()+std::time::Duration::from_secs(1),std::time::Duration::from_secs(1)).await.unwrap().unwrap(),Bytes::from_static(b"fixture"));}#[test]fn upload_cleanup_only_unlinks_owned_precommit_paths(){let dir=std::env::temp_dir().join(format!("oc-upload-resource-test-{}",Uuid::new_v4()));std::fs::create_dir(&dir).unwrap();let temp=dir.join("temporary");let final_path=dir.join("final");std::fs::write(&temp,b"ciphertext").unwrap();std::fs::write(&final_path,b"ciphertext").unwrap();drop(UploadFiles{temp:Some(temp.clone()),final_path:None});assert!(!temp.exists());assert!(final_path.exists());drop(UploadFiles{temp:None,final_path:Some(final_path.clone())});assert!(!final_path.exists());std::fs::remove_dir(dir).unwrap();}}

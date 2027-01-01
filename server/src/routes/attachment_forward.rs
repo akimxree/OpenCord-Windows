@@ -52,7 +52,7 @@ pub async fn forward(State(state):State<AppState>,headers:HeaderMap,body:Body)->
   if pos<chunk.len(){let bytes=&chunk[pos..];total=total.checked_add(bytes.len()).ok_or(AppError::PayloadTooLarge)?;if total>MAX_CIPHERTEXT{return Err(AppError::PayloadTooLarge);}let n=(4-head.len()).min(bytes.len());head.extend_from_slice(&bytes[..n]);file.as_mut().ok_or(AppError::BadRequest)?.write_all(bytes).await.map_err(|_|AppError::Internal)?;}
  }
  if metadata_len!=Some(metadata_bytes.len())||total<32||head!=b"OCF1"{return Err(AppError::BadRequest);}
- let m=metadata.ok_or(AppError::BadRequest)?;let mut file=file.ok_or(AppError::BadRequest)?;
+ let m=metadata.ok_or(AppError::BadRequest)?;let file=file.ok_or(AppError::BadRequest)?;
  let request_hash=hex::encode(digest.finalize());file.sync_all().await.map_err(|_|AppError::Internal)?;drop(file);
  let mut tx=state.db.begin().await.map_err(|_|AppError::Internal)?;
  // Same deterministic order as any other transaction touching both conversations.

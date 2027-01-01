@@ -25,6 +25,13 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AppError> {
     value.strip_prefix("Bearer ").filter(|v| !v.is_empty()).ok_or(AppError::Unauthorized)
 }
 
+/// Run memory-hard password work off the async runtime. A cancelled HTTP request
+/// cannot release the owned permit while the blocking work is still running.
+async fn password_work<T:Send+'static>(state:&AppState,work:impl FnOnce()->Result<T,AppError>+Send+'static)->Result<T,AppError>{
+    let permit=state.password_cpu.clone().try_acquire_owned().map_err(|_|AppError::RateLimited(2))?;
+    tokio::task::spawn_blocking(move||{let _permit=permit;work()}).await.map_err(|_|AppError::Internal)?
+}
+
 pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<LoginRequest>) -> Result<Json<LoginResponse>, AppError> {
     if input.username.trim().is_empty() || input.password.is_empty() || input.username.len() > 64 || input.password.len() > 1024 { return Err(AppError::BadRequest); }
     let limiter_key = input.username.trim().to_lowercase();
@@ -36,7 +43,8 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, Json(input
         .bind(input.username.trim()).fetch_optional(&state.db).await.map_err(|e| { tracing::error!(error = %e, "login query failed"); AppError::Internal })?;
     let Some(row) = row else { return Err(AppError::Unauthorized); };
     let password_hash: String = row.try_get("password_hash").map_err(|_| AppError::Internal)?;
-    if !verify_password(&input.password, &password_hash) { return Err(AppError::Unauthorized); }
+    let candidate=input.password;let checked_hash=password_hash.clone();
+    if !password_work(&state,move||Ok(verify_password(&candidate,&checked_hash))).await? {return Err(AppError::Unauthorized);}
 
     let user_id: Uuid = row.try_get("id").map_err(|_| AppError::Internal)?;
     // Serialize password recovery/change, fresh login and device revocation.
@@ -81,7 +89,7 @@ pub async fn register(State(state): State<AppState>, headers: HeaderMap, Json(in
     }
     if display_name.is_empty() || display_name.chars().count() > 64 || display_name.chars().any(|ch| ch.is_control()) { return Err(AppError::BadRequest); }
     if !valid_registration_password(&input.password) { return Err(AppError::BadRequest); }
-    let hashed = hash_password(&input.password).map_err(|_| AppError::Internal)?;
+    let password=input.password.clone();let hashed=password_work(&state,move||hash_password(&password).map_err(|_|AppError::Internal)).await?;
     let user_id = Uuid::new_v4();
     let mode = super::selfhost::registration_mode();
     let bootstrap_env = super::selfhost::bootstrap_token();
@@ -284,14 +292,13 @@ pub struct PasswordChange { pub current_password: String, pub new_password: Stri
 pub async fn change_password(State(state): State<AppState>, headers: HeaderMap, Json(input): Json<PasswordChange>) -> Result<StatusCode, AppError> {
     let user_id = crate::routes::messages::authenticated_user(&state, &headers).await?;
     let new_password = input.new_password;
-    if new_password.chars().count() < 8 || new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    if input.current_password.len()>1024 || new_password.chars().count() < 8 || new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
     let stored: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1").bind(user_id).fetch_optional(&state.db).await.map_err(|_| AppError::Internal)?;
     let Some(stored) = stored else { return Err(AppError::Unauthorized); };
     let limiter_key = format!("password:{user_id}");
     if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
-    if !verify_password(&input.current_password, &stored) { return Err(AppError::Unauthorized); }
-    if verify_password(&new_password, &stored) { return Err(AppError::BadRequest); }
-    let hashed = hash_password(&new_password).map_err(|_| AppError::Internal)?;
+    let previous=input.current_password;let checked=stored.clone();
+    let hashed=password_work(&state,move||{if !verify_password(&previous,&checked){return Err(AppError::Unauthorized);}if verify_password(&new_password,&checked){return Err(AppError::BadRequest);}hash_password(&new_password).map_err(|_|AppError::Internal)}).await?;
     let current_hash = hash_session_token(bearer(&headers)?);
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
     let locked_hash: Option<String>=sqlx::query_scalar("SELECT password_hash FROM users WHERE id=$1 FOR UPDATE").bind(user_id).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
@@ -344,7 +351,7 @@ pub struct RecoverRequest { pub username: String, pub code: String, pub new_pass
 
 pub async fn recover(State(state): State<AppState>, Json(input): Json<RecoverRequest>) -> Result<StatusCode, AppError> {
     let username = input.username.trim().to_string();
-    if username.is_empty() || input.new_password.chars().count() < 12 || input.new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
+    if username.is_empty() || username.len()>64 || input.code.len()>128 || input.new_password.chars().count() < 12 || input.new_password.chars().count() > 128 { return Err(AppError::BadRequest); }
     let limiter_key = format!("recover:{}", username.to_lowercase());
     if !state.password_limiter.try_acquire(&limiter_key) { return Err(AppError::TooManyRequests); }
     let mut tx = state.db.begin().await.map_err(|_| AppError::Internal)?;
@@ -354,7 +361,7 @@ pub async fn recover(State(state): State<AppState>, Json(input): Json<RecoverReq
     let code_id: Option<Uuid> = sqlx::query_scalar("UPDATE recovery_codes SET used_at=now() WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL RETURNING id")
         .bind(user_id).bind(&code_hash).fetch_optional(&mut *tx).await.map_err(|_| AppError::Internal)?;
     if code_id.is_none() { return Err(AppError::BadRequest); }
-    let hashed = hash_password(&input.new_password).map_err(|_| AppError::Internal)?;
+    let password=input.new_password;let hashed=password_work(&state,move||hash_password(&password).map_err(|_|AppError::Internal)).await?;
     sqlx::query("UPDATE users SET password_hash=$1 WHERE id=$2").bind(hashed).bind(user_id).execute(&mut *tx).await.map_err(|_| AppError::Internal)?;
     let revoked: Vec<Uuid> = sqlx::query_scalar("UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL RETURNING id")
         .bind(user_id).fetch_all(&mut *tx).await.map_err(|_| AppError::Internal)?;
@@ -389,3 +396,6 @@ mod registration_validation_tests {
         for value in ["short","русскийpassword", "abcdefghijkl\n"] { assert!(!valid_registration_password(value)); }
     }
 }
+#[cfg(test)]
+mod password_worker_tests {use super::*;#[tokio::test]
+async fn cancelled_waiter_keeps_cpu_slot_until_blocking_work_finishes(){let pool=sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://synthetic:synthetic@127.0.0.1/synthetic").unwrap();let mut state=AppState::new(pool);state.password_cpu=std::sync::Arc::new(tokio::sync::Semaphore::new(1));let(started,wait_started)=tokio::sync::oneshot::channel();let(release,wait_release)=std::sync::mpsc::channel();let worker=state.clone();let task=tokio::spawn(async move{password_work(&worker,move||{started.send(()).unwrap();wait_release.recv().unwrap();Ok(7)}).await});wait_started.await.unwrap();task.abort();assert!(matches!(password_work(&state,||Ok(0)).await,Err(AppError::RateLimited(2))));release.send(()).unwrap();tokio::time::timeout(std::time::Duration::from_secs(2),async{loop{if state.password_cpu.available_permits()==1{break;}tokio::time::sleep(std::time::Duration::from_millis(5)).await;}}).await.unwrap();assert_eq!(password_work(&state,||Ok(9)).await.unwrap(),9);}}

@@ -23,6 +23,8 @@ pub struct AppState {
     pub friend_events: broadcast::Sender<FriendEvent>,
     pub login_limiter: Arc<RateLimiter>,
     pub upload_limiter: Arc<RateLimiter>,
+    pub ordinary_upload_io:Arc<tokio::sync::Semaphore>,
+    pub password_cpu:Arc<tokio::sync::Semaphore>,
     /// Bound large protected create/claim bodies including outbound streaming.
     pub protected_io: Arc<tokio::sync::Semaphore>,
     pub forward_io: Arc<tokio::sync::Semaphore>,
@@ -121,6 +123,10 @@ impl AppState {
             friend_events,
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
             upload_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(300))),
+            // Streamed ordinary files are bounded independently of protected and forwarded uploads.
+            ordinary_upload_io:Arc::new(tokio::sync::Semaphore::new(4)),
+            // Argon2 is memory/CPU intensive. Never block Tokio network workers or queue unbounded work.
+            password_cpu:Arc::new(tokio::sync::Semaphore::new(2)),
             protected_io: Arc::new(tokio::sync::Semaphore::new(1)),
             forward_io: Arc::new(tokio::sync::Semaphore::new(1)),
             protected_publish_limiter: Arc::new(RateLimiter::new(6,Duration::from_secs(60))),
