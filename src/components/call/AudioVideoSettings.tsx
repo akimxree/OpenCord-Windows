@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { RefreshCw, Mic, Volume2, Video, ShieldCheck } from 'lucide-react';
+import { RefreshCw, Mic, Volume2, Video, ShieldCheck, Film as FilmIcon } from 'lucide-react';
 import { t, useLocale, getLocale, localizeError } from '../../localization';
 import { invoke } from '@tauri-apps/api/core';
 import { Modal } from '../ui';
+import type { PlaybackKind, PlaybackPreferences } from '../../features/chat/sequentialPlayback';
 
 type Device = { deviceId: string; label: string };
 type DeviceInfo = { id: string; name: string; createdAt: string; lastSeenAt: string; revokedAt?: string | null; current?: boolean; platform?: string | null; publicKey?: string | null };
@@ -10,6 +11,7 @@ type Props = {
   devices: { audioInputs: Device[]; audioOutputs: Device[]; videoInputs: Device[] };
   audioInputId: string; audioOutputId: string; videoInputId: string; remoteVolume: number;
   callSoundsEnabled: boolean; callSoundsVolume: number;
+  playbackPreferences: PlaybackPreferences; onPlaybackPreference: (kind:PlaybackKind, enabled:boolean)=>void;
   audioProcessing: { echoCancellation: boolean; noiseSuppression: boolean; autoGainControl: boolean };
   videoQuality: '480p' | '720p' | '1080p';
   inCall?:boolean; activeMicTrack?:MediaStreamTrack|null;
@@ -175,6 +177,7 @@ const revokeDevice = async (id: string) => {
       </div><div className="av-settings__column">
         <section className="av-settings__section"><h3><Video size={16}/> {t('settings.video')}</h3><div className={`av-settings__preview${isPreviewing ? ' is-active' : ''}`}><video ref={videoRef} autoPlay muted playsInline/>{!isPreviewing && <div className="av-settings__preview-empty"><Video size={24}/><span>{t('settings.cameraPreview')}</span></div>}</div><label>{t('settings.camera')}<select value={p.videoInputId} onChange={e=>void p.onCamera(e.target.value)}><option value="">{t('settings.defaultDevice')}</option>{options(p.devices.videoInputs, t('settings.camera'))}</select></label><label>{t('settings.videoQuality')}<select value={p.videoQuality} onChange={e=>void p.onQuality(e.target.value as Props['videoQuality'])}><option value="480p">{t('settings.qualityLow')}</option><option value="720p">{t('settings.qualityNormal')}</option><option value="1080p">{t('settings.qualityHigh')}</option></select></label>{previewError && <p className="av-settings__error">{previewError}</p>}{!p.inCall&&<button className="av-settings__test" type="button" onClick={()=>isPreviewing ? stopPreview() : void startPreview()}>{isPreviewing ? t('settings.testStop') : t('settings.testStart')}</button>}{p.inCall&&<p className="av-settings__hint">{t('settings.cameraCallHint')}</p>}</section>
         {p.callMedia&&<section className="av-settings__section"><h3><Volume2 size={16}/>{t('call.shareSystemAudio')}</h3><label className="av-settings__switch"><input type="checkbox" checked={p.callMedia.systemAudio} disabled={p.callMedia.sharing||!p.callMedia.connected} onChange={event=>p.callMedia?.onSystemAudio(event.target.checked)}/>{t('call.shareSystemAudio')}</label>{p.callMedia.sharing&&p.callMedia.screenAudioAvailable&&<label className="av-settings__range">{t('call.yourAudioVolume')}<b>{Math.round(p.callMedia.screenAudioVolume*100)}%</b><input type="range" min="0" max="1" step=".01" value={p.callMedia.screenAudioVolume} style={{'--oc-range-progress': String(p.callMedia.screenAudioVolume * 100)+'%'} as CSSProperties} onChange={event=>p.callMedia?.onScreenAudioVolume(Number(event.target.value))}/></label>}{p.callMedia.remoteScreenAudioActive&&<label className="av-settings__range">{t('call.remoteScreenAudio')}<b>{Math.round(p.callMedia.remoteScreenVolume*100)}%</b><input type="range" min="0" max="1" step=".01" value={p.callMedia.remoteScreenVolume} style={{'--oc-range-progress': String(p.callMedia.remoteScreenVolume * 100)+'%'} as CSSProperties} onChange={event=>p.callMedia?.onRemoteScreenVolume(Number(event.target.value))}/></label>}{p.callMedia.sharing&&<small>{t('call.screenQuality',{label:p.callMedia.qualityLabel})}</small>}{p.callMedia.warning&&<p role="status" className="av-settings__hint">{p.callMedia.warning}</p>}</section>}
+        <section className="av-settings__section"><h3><FilmIcon size={16}/> {t('settings.messagePlayback')}</h3><p className="av-settings__hint">{t('settings.messagePlaybackHint')}</p><label className="av-settings__switch"><input type="checkbox" checked={p.playbackPreferences.audio} onChange={e=>p.onPlaybackPreference('audio',e.target.checked)}/> {t('settings.autoplayVoice')}</label><label className="av-settings__switch"><input type="checkbox" checked={p.playbackPreferences.video} onChange={e=>p.onPlaybackPreference('video',e.target.checked)}/> {t('settings.autoplayVideo')}</label></section>
         <div className="av-settings__privacy"><ShieldCheck size={17}/><span>{t('settings.privacy')}</span></div>
       </div></div>
       {notice && <div className="av-dialog__notice" role="status">{notice}<button type="button" className="oc-btn" onClick={() => setNotice('')}>{t('common.close')}</button></div>}

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertCircle, LoaderCircle, Maximize, Minimize, Pause, Play, RotateCw } from 'lucide-react';
 import { useLocale } from '../../localization';
 import './MediaPlayer.css';
+import type { PlaybackBinding } from '../../features/chat/sequentialPlayback';
 
 type Props = {
   src: string;
@@ -11,6 +12,7 @@ type Props = {
   label?: string;
   durationHint?: number;
   onError?: () => void;
+  playback?: PlaybackBinding;
 };
 
 function timeLabel(seconds: number): string {
@@ -21,7 +23,7 @@ function timeLabel(seconds: number): string {
 
 /** One application-owned, keyboard-operable player. Never requests a native
  * WebView controls overlay. Fullscreen falls back to a portal when unavailable. */
-export function MediaPlayer({ src, kind, className = '', label, durationHint, onError }: Props) {
+export function MediaPlayer({ src, kind, className = '', label, durationHint, onError, playback }: Props) {
   const locale = useLocale();
   const copy = locale === 'ru' ? {
     play:'Воспроизвести', pause:'Пауза', seek:'Позиция воспроизведения', full:'На весь экран', exit:'Свернуть видео',
@@ -41,6 +43,7 @@ export function MediaPlayer({ src, kind, className = '', label, durationHint, on
   const [fallbackFull,setFallbackFull]=useState(false);
   const [nativeFull,setNativeFull]=useState(false);
   const name=label||copy[kind];
+  useLayoutEffect(()=>{const node=media.current;return playback&&node?playback.controller.register(playback,node):undefined;},[playback?.controller,playback?.scope,playback?.id,src,fallbackFull]);
 
   useEffect(()=>{
     resume.current=null;
@@ -68,13 +71,15 @@ export function MediaPlayer({ src, kind, className = '', label, durationHint, on
     setPosition(Number.isFinite(node.currentTime)?node.currentTime:0);
   };
   const failure=()=>{
+    if(media.current)playback?.controller.interrupted(media.current);
     setLoading(false);setPlaying(false);setError(true);onError?.();
   };
   const play=async()=>{
     const node=media.current;if(!node)return;
-    if(!node.paused){node.pause();return;}
+    if(!node.paused){playback?.controller.interrupted(node);node.pause();return;}
+    if(playback&&!playback.controller.begin(playback,node))return;
     if(node.ended)node.currentTime=0;
-    try{await node.play();}catch{failure();}
+    try{await node.play();}catch(e){if(media.current===node&&!(e instanceof DOMException&&e.name==='AbortError'))failure();}
   };
   const ready=()=>{
     const node=media.current;if(!node)return;
@@ -83,11 +88,12 @@ export function MediaPlayer({ src, kind, className = '', label, durationHint, on
     if(snapshot){
       resume.current=null;
       try{node.currentTime=snapshot.position;}catch{/* non-seekable source */}
-      if(snapshot.playing)void node.play().catch(failure);
+      if(snapshot.playing&&(!playback||playback.controller.begin(playback,node)))void node.play().catch(failure);
     }
   };
   const seek=(value:number)=>{
     const node=media.current;if(!node||!Number.isFinite(value))return;
+    if(Number.isFinite(node.duration)&&value>=node.duration-.10)playback?.controller.interrupted(node);
     try{node.currentTime=Math.max(0,value);setPosition(node.currentTime);}catch{/* live/unseekable source */}
   };
   const switchFallback=(open:boolean)=>{
@@ -127,8 +133,10 @@ export function MediaPlayer({ src, kind, className = '', label, durationHint, on
   },[fallbackFull]);
   const events={
     onLoadedMetadata:ready,onDurationChange:update,onTimeUpdate:update,onCanPlay:()=>setLoading(false),
+    onSeeking:()=>{const node=media.current;if(node&&Number.isFinite(node.duration)&&node.currentTime>=node.duration-.10)playback?.controller.interrupted(node);},
     onWaiting:()=>setLoading(true),onPlaying:()=>{setPlaying(true);setLoading(false);},
-    onPause:()=>setPlaying(false),onEnded:()=>{setPlaying(false);update();},onError:failure,
+    onPause:()=>{setPlaying(false);const node=media.current;if(node&&!node.ended)playback?.controller.interrupted(node);},
+    onEnded:()=>{setPlaying(false);update();const node=media.current;if(node&&playback)playback.controller.ended(playback,node,!fallbackFull&&!nativeFull);},onError:failure,
   };
   const finite=Number.isFinite(duration)&&duration>0;
   const full=fallbackFull||nativeFull;
