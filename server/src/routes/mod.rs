@@ -24,3 +24,5 @@ pub mod selfhost;
 pub mod conversation_preferences;
 
 pub mod message_lifecycle;
+
+pub mod protected_prekeys;

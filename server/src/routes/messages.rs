@@ -524,7 +524,7 @@ pub async fn send(
 ) -> Result<(StatusCode, Json<MessageDto>), AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let content = input.content.trim();
-    if content.is_empty() || content.chars().count() > 10_000 {
+    if content.is_empty() || content.chars().count() > 10_000 || content.starts_with("ocp061:") {
         return Err(AppError::BadRequest);
     }
 
@@ -673,7 +673,7 @@ pub async fn edit(
 ) -> Result<Json<MessageDto>, AppError> {
     let user_id = authenticated_user(&state, &headers).await?;
     let content = input.content.trim();
-    if content.is_empty() || content.chars().count() > 10_000 { return Err(AppError::BadRequest); }
+    if content.is_empty() || content.chars().count() > 10_000 || content.starts_with("ocp061:") { return Err(AppError::BadRequest); }
     let row = sqlx::query(
         "UPDATE messages SET content=$1, edited_at=now() WHERE id=$2 AND sender_id=$3 AND deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=messages.id) \
          RETURNING conversation_id"
