@@ -30,7 +30,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
-    "test:remote-session-gate": "node tests/remote-session-gate.mjs",
+    "test:remote-session-gate": "node tests/remote-session-gate.mjs && node tests/remote-input-pacing-061.mjs",
     "test:ui": "node tests/ui-sheets.mjs && node tests/ui-v3.mjs && node tests/ui-v4.mjs && node tests/ui-v5.mjs && node tests/ui-v6.mjs && node tests/ui-p2p.mjs && node tests/ui-chats.mjs && node tests/ui-e2ee-sync.mjs && node tests/ui-call-share.mjs",
     "test:ui:sheets": "node tests/ui-sheets.mjs",
     "test:ui:shells": "node tests/ui-v3.mjs",

@@ -47,6 +47,7 @@ import {
 import { CallPanel } from './components/call/CallPanel';
 import { REMOTE_PERMISSIONS, type RemotePermissions, type RemotePhase } from './components/call/RemoteAssist';
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
+import { RemoteInputPacing } from './components/call/remoteInputPacing';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { useArrivalMotion } from './hooks/useArrivalMotion';
 import { useSurfaceEntrance } from './hooks/useSurfaceEntrance';
@@ -654,6 +655,7 @@ export default function App() {
   const remoteSeqRef = useRef(0);
   const remoteInputQueueRef = useRef<Array<Record<string, unknown>>>([]);
   const remoteInputBusyRef = useRef(false);
+  const remoteInputPacingRef=useRef(new RemoteInputPacing());
   const remoteInputEpochRef = useRef(0);
   const remoteSessionGate=useRef(new RemoteSessionGate());
   const remoteNativeGeneration=useRef<number|undefined>(undefined);
@@ -1614,38 +1616,24 @@ export default function App() {
   const drainRemoteInputQueue = async (epoch: number): Promise<void> => {
     if (remoteInputBusyRef.current) return;
     remoteInputBusyRef.current = true;
-    // Pacing: the server allows 1200 remote_input signals per 10 seconds per
-    // sender. Sending pointer moves as fast as the browser produces them
-    // (hundreds per second) used to trip the limiter and kill the session.
-    // ~80 events/s stays well below the limit and still feels smooth.
-    const MIN_SEND_INTERVAL_MS = 16;
-    let consecutiveFailures = 0;
-    let nextSendAt = 0;
+    const pacing=remoteInputPacingRef.current;
     const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
     try {
       while (remoteInputEpochRef.current === epoch && remotePhaseRef.current === 'active-controller') {
         const queue = remoteInputQueueRef.current;
         if (queue.length === 0) break;
-        // While waiting for the limiter window to slide, stale pointer moves
-        // collapse into the newest one; clicks and keys keep their order.
-        while (queue.length > 1 && queue[0].kind === 'mouseMove' && queue[1].kind === 'mouseMove') queue.shift();
-        const wait = nextSendAt - Date.now();
-        if (wait > 0) { await sleep(wait); continue; }
-        const action = queue[0];
-        const seq = remoteSeqRef.current;
-        // Peek before consuming: the sequence number is only advanced after the
-        // signal actually reached the server, so a retry never leaves a gap.
-        const result = await sendRemoteSignalDetailed('remote_input', { seq, action });
-        if (remoteInputEpochRef.current !== epoch || remotePhaseRef.current !== 'active-controller') break;
-        if (!result.ok) {
-          consecutiveFailures += 1;
-          if (result.rateLimited) {
-            // Transient: the server window is full. Back off and retry the same
-            // event with the same seq instead of dropping the remote session.
-            nextSendAt = Date.now() + Math.min(2000, 250 * 2 ** Math.min(3, consecutiveFailures - 1));
-            continue;
-          }
-          if (consecutiveFailures >= 6) {
+        const wait=pacing.wait(epoch,performance.now());
+        if(wait>0){await sleep(wait);continue;}
+        const flight=pacing.begin(epoch,queue[0],performance.now());
+        const seq=remoteSeqRef.current;
+        // Exactly one request remains in flight; failed ACK retries retain
+        // the pinned action and sequence, including held-key/button releases.
+        const result=await sendRemoteSignalDetailed('remote_input',{seq,action:flight.action});
+        if(remoteInputEpochRef.current!==epoch||remotePhaseRef.current!=='active-controller')break;
+        const outcome=pacing.finish(flight,result,performance.now());
+        if(outcome==='retry')continue;
+        if(outcome==='stale')break;
+        if(outcome==='stop'){
             // The transport is definitively gone: close the session on both
             // sides and tell the user why.
             void sendRemoteSignalDetailed('remote_stop', remoteSessionGate.current.payload(voiceCall.call.callId));
@@ -1658,14 +1646,9 @@ export default function App() {
             setRemoteIncoming(null);
             announce(localizeCallError(result.message || 'call.err.remoteUnavailable'));
             break;
-          }
-          nextSendAt = Date.now() + Math.min(2000, 250 * consecutiveFailures);
-          continue;
         }
-        consecutiveFailures = 0;
         queue.shift();
-        remoteSeqRef.current = seq + 1;
-        nextSendAt = Date.now() + MIN_SEND_INTERVAL_MS;
+        remoteSeqRef.current=seq+1;
       }
     } finally {
       remoteInputBusyRef.current = false;
@@ -1677,13 +1660,7 @@ export default function App() {
   const sendRemoteInput = (action: Record<string, unknown>) => {
     if (remotePhaseRef.current !== 'active-controller' || !voiceCall.call.callId || !remoteSessionGate.current.has(voiceCall.call.callId)) return;
     if (!(action.kind === 'key' ? remoteGranted?.keyboard : remoteGranted?.mouse)) return;
-    const queue = remoteInputQueueRef.current;
-    const last = queue.length - 1;
-    // queue[0] may already be in flight (its seq was pinned), so only newer
-    // pending moves are coalesced — never the event that is being sent.
-    const oldestPending = remoteInputBusyRef.current ? 1 : 0;
-    if (action.kind === 'mouseMove' && last >= oldestPending && queue[last].kind === 'mouseMove') queue[last] = action;
-    else queue.push(action);
+    remoteInputPacingRef.current.enqueue(remoteInputQueueRef.current,action,remoteInputEpochRef.current);
     void drainRemoteInputQueue(remoteInputEpochRef.current);
   };
   const openAudit = async () => {
