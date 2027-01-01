@@ -109,11 +109,11 @@ async function footer(page,tag){
  const header=await page.locator('.pc-sidebar-workspace').evaluate(el=>{
    const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height,r.right,r.bottom];};
    const bar=el.closest('.inbox-panel');
-   return{rail:document.querySelectorAll('.rail-brand img').length,duplicates:bar.querySelectorAll('img[src$="opencord-icon.png"]').length,head:rect(el),name:rect(el.querySelector('strong')),subtitle:rect(el.querySelector('small')),dropdown:rect(el.querySelector('svg')),channel:rect(bar.querySelector('.pc-channel-title > span')),search:rect(bar.querySelector('.conversation-search'))};
+   return{rail:document.querySelectorAll('.rail-brand img').length,duplicates:bar.querySelectorAll('img[src$="opencord-icon.png"]').length,head:rect(el),name:rect(el.querySelector('strong')),subtitle:rect(el.querySelector('small')),decorativeDropdown:el.querySelectorAll('svg.lucide-chevron-down').length,channel:rect(bar.querySelector('.pc-channel-title > span')),search:rect(bar.querySelector('.conversation-search'))};
  });
  check(tag+' exactly one upper-left logo remains in the rail',header.rail===1&&header.duplicates===0,header);
- check(tag+' workspace name/subtitle align with channel inset and dropdown stays right',Math.abs(header.name[0]-header.subtitle[0])<.5&&Math.abs(header.name[0]-header.channel[0])<.5&&header.dropdown[4]<header.head[4]&&header.head[2]>header.name[2]&&header.head[3]>=43,header);
- await page.mouse.move(header.dropdown[0]+header.dropdown[2]/2,header.dropdown[1]+header.dropdown[3]/2);await page.waitForTimeout(180);
+ check(tag+' workspace name/subtitle align with channel inset and decorative chevron is gone',Math.abs(header.name[0]-header.subtitle[0])<.5&&Math.abs(header.name[0]-header.channel[0])<.5&&header.decorativeDropdown===0&&header.head[2]>header.name[2]&&header.head[3]>=43,header);
+ await page.mouse.move(header.head[4]-12,header.head[1]+header.head[3]/2);await page.waitForTimeout(180);
  const after=await page.locator('.pc-sidebar-workspace').evaluate(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height,r.right,r.bottom];});
  check(tag+' workspace header does not jump on pointer hover',after.every((v,i)=>Math.abs(v-header.head[i])<.5),{header,after});
  if(await toggle.count()&&await toggle.getAttribute('aria-expanded')==='true'){await page.keyboard.press('Escape');await page.waitForTimeout(300);}
