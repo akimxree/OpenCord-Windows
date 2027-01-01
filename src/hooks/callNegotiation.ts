@@ -91,7 +91,11 @@ export class DirectCallNegotiation {
     remember(this.remoteOffers, key, entry);
     if (pc.signalingState === 'have-local-offer') {
       if (!this.pendingLocal) throw new Error('Call local offer state is inconsistent');
-      if (!this.polite) return false; // glare: the caller keeps its outstanding offer
+      // Older 0.6.0 peers do not implement a polite/impolite role; their
+      // original WebRTC handler applies an incoming offer and auto-rolls
+      // back. Keep our offer in that mixed-generation glare case, so only
+      // the older peer rolls back. New peers use the deterministic role.
+      if (!this.polite || !description.offerId) return false;
       await pc.setLocalDescription({ type: 'rollback' }); live();
       this.pendingLocal = null;
     }

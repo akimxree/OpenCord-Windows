@@ -67,6 +67,21 @@ try {
       check('legacy no-ID duplicate answer is idempotent',await legacy.ag.enqueue(()=>legacy.ag.receiveAnswer(legacy.a,answers[1],live,bind))===false&&legacy.a.signalingState==='stable');
       await read(()=>legacy.a.connectionState==='connected'&&legacy.b.connectionState==='connected');
       check('legacy uncorrelated handshake remains compatible',legacy.a.connectionState==='connected'&&legacy.b.connectionState==='connected');
+      // Actual old implementation has no offer ID, calls setRemoteDescription
+      // even with a local offer, and Chromium auto-rolls back. The new
+      // callee must not also roll back and produce crossed legacy answers.
+      let newOffer;const oldOffer=await legacy.a.createOffer({iceRestart:true});await legacy.a.setLocalDescription(oldOffer);
+      await legacy.bg.enqueue(()=>legacy.bg.makeOffer(legacy.b,true,live,async x=>{newOffer=x;}));
+      check('mixed old/new glare retains new callee offer',await legacy.bg.enqueue(()=>legacy.bg.receiveOffer(legacy.b,{type:oldOffer.type,sdp:oldOffer.sdp},live,bind,async()=>{throw new Error('New callee incorrectly rolled back for legacy offer');}))===false&&legacy.b.signalingState==='have-local-offer');
+      const oldBuffered=[];let oldReady=false;
+      legacy.b.onicecandidate=e=>{if(e.candidate){if(oldReady)void legacy.a.addIceCandidate(e.candidate).catch(e=>errors.push(String(e)));else oldBuffered.push(e.candidate);}};
+      await legacy.a.setRemoteDescription({type:'offer',sdp:newOffer.sdp});
+      oldReady=true;for(const candidate of oldBuffered)await legacy.a.addIceCandidate(candidate);
+      const oldAnswer=await legacy.a.createAnswer();await legacy.a.setLocalDescription(oldAnswer);
+      check('legacy auto-rollback and answer settle mixed glare',await legacy.bg.enqueue(()=>legacy.bg.receiveAnswer(legacy.b,{type:oldAnswer.type,sdp:oldAnswer.sdp},live,bind))===true&&legacy.a.signalingState==='stable'&&legacy.b.signalingState==='stable');
+      await read(()=>legacy.a.connectionState==='connected'&&legacy.b.connectionState==='connected');
+      legacy.channel.send('mixed-glare');await read(()=>legacy.received.includes('mixed-glare'));
+      check('mixed-generation restarted connection transfers data',legacy.a.connectionState==='connected'&&legacy.b.connectionState==='connected');
     }finally{legacy.close();}
     return checks;
   });
