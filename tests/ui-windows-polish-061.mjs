@@ -143,15 +143,33 @@ async function details(page,tag,reduced){
  check(tag+' files/media evenly spaced with symmetric inset',rects.length===2&&rects[1].y-rects[0].bottom>=7&&rects.every(r=>r.iconLeft>=11&&Math.abs(r.iconLeft-r.arrowRight)<=1&&r.padding[0]===r.padding[1])&&Math.abs(rects[0].iconLeft-rects[1].iconLeft)<1,rects);
  if(await panel.getAttribute('role')==='dialog')await page.keyboard.press('Escape');else await toggle.click();await page.waitForTimeout(400);
 }
+// Arm before the actual click: a slow browser-driver round trip may return after the 180ms transition.
+async function armReplyMotion(wrap,open){
+ await wrap.evaluate((e,open)=>{
+  const points=[],events=[];let start=null;
+  const probe=window.__replyMotionProbe={points,events,done:false};
+  const event=ev=>{if(ev.target===e)events.push({type:ev.type,property:ev.propertyName,elapsed:ev.elapsedTime});};
+  for(const name of ['transitionrun','transitionstart','transitionend','transitioncancel'])e.addEventListener(name,event);
+  const sample=()=>{const s=getComputedStyle(e);points.push({h:e.getBoundingClientRect().height,opacity:Number(s.opacity)});};
+  const begin=()=>{if(start===null&&e.classList.contains('is-open')===open){start=performance.now();sample();}};
+  const observer=new MutationObserver(begin);observer.observe(e,{attributes:true,attributeFilter:['class']});
+  const tick=()=>{begin();if(start!==null){sample();if(performance.now()-start>=350){observer.disconnect();for(const name of ['transitionrun','transitionstart','transitionend','transitioncancel'])e.removeEventListener(name,event);probe.done=true;return;}}requestAnimationFrame(tick);};
+  requestAnimationFrame(tick);
+ },open);
+}
+async function replyMotionResult(page){
+ await page.waitForFunction(()=>window.__replyMotionProbe?.done,null,{timeout:5000});
+ return page.evaluate(()=>window.__replyMotionProbe);
+}
 async function replyMotion(page,scope,tag,reduced){
  const zone=scope.locator('.composer-zone'),wrap=zone.locator('.composer-reply-transition'),input=zone.locator('textarea'),row=scope.locator('#message-copy-ordinary .stream-bubble');
  await input.fill('Draft stays');const old=await wrap.evaluate(e=>e.getBoundingClientRect().height);
- await row.click({button:'right'});await page.locator('.message-context-menu [role=menuitem]').filter({has:page.locator('svg.lucide-reply')}).click();
- const points=await wrap.evaluate(async e=>{const out=[],started=performance.now();while(performance.now()-started<350){await new Promise(r=>requestAnimationFrame(r));const s=getComputedStyle(e);out.push({h:e.getBoundingClientRect().height,opacity:Number(s.opacity)});}return out;});
- const last=points.at(-1);check(tag+' reply bar expands smoothly / reduced motion',old<1&&last.h>25&&last.opacity>.98&&(reduced?points.every(p=>p.opacity>.98):points.some(p=>p.h>1&&p.h<last.h-1&&p.opacity<.98)),points);
+ await row.click({button:'right'});await armReplyMotion(wrap,true);await page.locator('.message-context-menu [role=menuitem]').filter({has:page.locator('svg.lucide-reply')}).click();
+ const {points,events}=await replyMotionResult(page);
+ const last=points.at(-1);check(tag+' reply bar expands smoothly / reduced motion',old<1&&last.h>25&&last.opacity>.98&&(reduced?points.every(p=>p.opacity>.98)&&events.length===0:points.some(p=>p.h>1&&p.h<last.h-1&&p.opacity<.98)&&events.some(e=>e.type==='transitionend'&&e.property==='grid-template-rows'&&e.elapsed>=.17&&e.elapsed<=.19)),{points,events});
  check(tag+' reply selection keeps draft and input focused',await input.inputValue()==='Draft stays'&&await input.evaluate(e=>e===document.activeElement));
- await wrap.locator('button').click();const exit=await wrap.evaluate(async e=>{const out=[],started=performance.now();while(performance.now()-started<350){await new Promise(r=>requestAnimationFrame(r));const s=getComputedStyle(e);out.push({h:e.getBoundingClientRect().height,o:Number(s.opacity)});}return out;});
- check(tag+' reply bar collapses cleanly with input focus and no layout residue',exit.at(-1).h<1&&await input.evaluate(e=>e===document.activeElement)&&await input.inputValue()==='Draft stays'&&(reduced?exit.every(p=>p.h<1):exit.some(p=>p.h>1&&p.h<last.h-1)),exit);await input.fill('');
+ await armReplyMotion(wrap,false);await wrap.locator('button').click();const {points:exit,events:exitEvents}=await replyMotionResult(page);
+ check(tag+' reply bar collapses cleanly with input focus and no layout residue',exit.at(-1).h<1&&await input.evaluate(e=>e===document.activeElement)&&await input.inputValue()==='Draft stays'&&(reduced?exit.every(p=>p.h<1)&&exitEvents.length===0:exit.some(p=>p.h>1&&p.h<last.h-1)&&exitEvents.some(e=>e.type==='transitionend'&&e.property==='grid-template-rows'&&e.elapsed>=.17&&e.elapsed<=.19)),{exit,events:exitEvents});await input.fill('');
 }
 try{
  for(const cfg of [{width:1440,height:900,reduced:false,locale:'en'},{width:1284,height:755,reduced:false,locale:'ru'},{width:960,height:640,reduced:false,locale:'en'},{width:800,height:520,reduced:true,locale:'ru'}]){
