@@ -534,6 +534,101 @@ pub(crate) async fn save_p2p_scheduled_json<T:Serialize>(app:&tauri::AppHandle,s
     save_scoped_at(&p2p_scheduled_dir(app)?,slot,&key,max_bytes,value).await
 }
 
+// Dedicated encrypted recorded-media frames. Each IPC/read holds at most one
+// 24KiB block, authenticated by account scope + media UUID + exact index.
+// The generic P2P file assembly and its 2MiB cap are unchanged.
+pub(crate) const P2P_MEDIA_CHUNK:usize=24*1024;
+const P2P_MEDIA_LIMIT:usize=50*1024*1024;
+fn media_digest_hex(value:&str)->String{ring::digest::digest(&ring::digest::SHA256,value.as_bytes()).as_ref().iter().map(|b|format!("{b:02x}")).collect()}
+fn media_slot(slot:&str,id:&str)->Result<String,String>{
+    if !scoped_slot_valid(slot)||!uuid::Uuid::parse_str(id).is_ok_and(|v|!v.is_nil()&&v.to_string()==id){return Err("Invalid media storage slot.".into());}
+    Ok(media_digest_hex(&format!("{slot}|{id}")))
+}
+fn media_frame_slot(scope:&str,index:usize)->String{format!("media-{}.json",media_digest_hex(&format!("{scope}|{index}")))}
+fn media_chunk_len(total:usize,index:usize)->Result<usize,String>{
+    if total==0||total>P2P_MEDIA_LIMIT{return Err("Invalid media size.".into());}
+    let offset=index.checked_mul(P2P_MEDIA_CHUNK).ok_or("Invalid media block.")?;
+    if offset>=total{return Err("Invalid media block.".into());}
+    Ok(P2P_MEDIA_CHUNK.min(total-offset))
+}
+fn media_frame_offset(index:usize)->Result<u64,String>{index.checked_mul(P2P_MEDIA_CHUNK+SCOPED_OVERHEAD).map(|v|v as u64).ok_or("Invalid media offset.".into())}
+fn media_path(dir:&Path,scope:&str)->PathBuf{dir.join(format!("media-{scope}.chunks"))}
+fn media_dir(app:&tauri::AppHandle)->Result<PathBuf,String>{Ok(app.path().app_data_dir().map_err(|_|"Unable to resolve media storage.")?.join("p2p-media"))}
+async fn media_append_at(dir:&Path,scope:&str,key:&[u8],total:usize,index:usize,bytes:&[u8])->Result<(),String>{
+    use tokio::io::AsyncWriteExt;
+    if bytes.len()!=media_chunk_len(total,index)?{return Err("Invalid media block length.".into());}
+    let expected=media_frame_offset(index)?;let path=media_path(dir,scope);
+    tokio::fs::create_dir_all(dir).await.map_err(|_|"Unable to create media storage.")?;
+    let mut file=tokio::fs::OpenOptions::new().create(true).append(true).open(&path).await.map_err(|_|"Unable to open media storage.")?;
+    if file.metadata().await.map_err(|_|"Unable to inspect media storage.")?.len()!=expected{return Err("Unexpected media block sequence.".into());}
+    let protected=seal_scoped(bytes,&media_frame_slot(scope,index),key)?;
+    file.write_all(&protected).await.map_err(|_|"Unable to store media block.")?;
+    // Commit fsyncs the complete encrypted stream before acknowledging it.
+    file.flush().await.map_err(|_|"Unable to flush media block.")?;Ok(())
+}
+async fn media_read_at(dir:&Path,scope:&str,key:&[u8],total:usize,index:usize)->Result<Vec<u8>,String>{
+    use tokio::io::{AsyncReadExt,AsyncSeekExt};
+    let size=media_chunk_len(total,index)?;let mut file=tokio::fs::File::open(media_path(dir,scope)).await.map_err(|_|"Media storage unavailable.")?;
+    file.seek(std::io::SeekFrom::Start(media_frame_offset(index)?)).await.map_err(|_|"Invalid media offset.")?;
+    let mut sealed=vec![0u8;size+SCOPED_OVERHEAD];file.read_exact(&mut sealed).await.map_err(|_|"Incomplete media block.")?;
+    let bytes=open_scoped(&sealed,&media_frame_slot(scope,index),key,size)?;
+    if bytes.len()!=size{return Err("Invalid media block.".into());}Ok(bytes)
+}
+async fn media_commit_at(dir:&Path,scope:&str,key:&[u8],total:usize,expected_hash:&str,mime:&str)->Result<(),String>{
+    let count=total.div_ceil(P2P_MEDIA_CHUNK);
+    let path=media_path(dir,scope);
+    let file=tokio::fs::OpenOptions::new().read(true).write(true).open(&path).await.map_err(|_|"Media storage unavailable.")?;
+    let expected=total.checked_add(count.checked_mul(SCOPED_OVERHEAD).ok_or("Invalid media size.")?).ok_or("Invalid media size.")? as u64;
+    if file.metadata().await.map_err(|_|"Unable to inspect media storage.")?.len()!=expected{return Err("Incomplete or oversized recorded media.".into());}
+    let mut digest=ring::digest::Context::new(&ring::digest::SHA256);
+    for index in 0..count{
+        let bytes=media_read_at(dir,scope,key,total,index).await?;
+        if index==0{
+            let container=mime.split(';').next().unwrap_or("");
+            let ok=match container{"audio/webm"|"video/webm"=>bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]),
+                "audio/mp4"|"video/mp4"=>bytes.get(4..8)==Some(b"ftyp"),"audio/ogg"=>bytes.starts_with(b"OggS"),_=>false};
+            if !ok{return Err("Recorded media container does not match MIME.".into());}
+        }
+        digest.update(&bytes);
+    }
+    let actual:String=digest.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect();
+    if actual!=expected_hash{return Err("Recorded media integrity check failed.".into());}
+    file.sync_all().await.map_err(|_|"Unable to commit encrypted media.")?;Ok(())
+}
+pub(crate) async fn p2p_media_append(app:&tauri::AppHandle,slot:&str,id:&str,total:usize,index:usize,bytes:&[u8])->Result<(),String>{
+    let scope=media_slot(slot,id)?;let key=cache_key()?;media_append_at(&media_dir(app)?,&scope,&key,total,index,bytes).await
+}
+pub(crate) async fn p2p_media_read(app:&tauri::AppHandle,slot:&str,id:&str,total:usize,index:usize)->Result<Vec<u8>,String>{
+    let scope=media_slot(slot,id)?;let key=cache_key()?;media_read_at(&media_dir(app)?,&scope,&key,total,index).await
+}
+pub(crate) async fn p2p_media_commit(app:&tauri::AppHandle,slot:&str,id:&str,total:usize,hash:&str,mime:&str)->Result<(),String>{
+    let scope=media_slot(slot,id)?;let key=cache_key()?;media_commit_at(&media_dir(app)?,&scope,&key,total,hash,mime).await
+}
+pub(crate) async fn p2p_media_delete(app:&tauri::AppHandle,slot:&str,id:&str)->Result<(),String>{
+    let scope=media_slot(slot,id)?;let path=media_path(&media_dir(app)?,&scope);
+    match tokio::fs::remove_file(path).await{Ok(())=>Ok(()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),Err(_)=>Err("Unable to remove encrypted media.".into())}
+}
+#[cfg(test)]
+mod p2p_media_storage_tests{
+    use super::*;
+    #[tokio::test]
+    async fn encrypted_media_stream_over_generic_limit_and_bounds(){
+        let dir=std::env::temp_dir().join(format!("opencord-recorded-fixture-{}",uuid::Uuid::new_v4()));
+        let total:usize=2*1024*1024+777;let scope="synthetic-media";let key=[23u8;32];
+        let count=total.div_ceil(P2P_MEDIA_CHUNK);let mut digest=ring::digest::Context::new(&ring::digest::SHA256);
+        for i in 0..count{let mut b=vec![(i%251) as u8;media_chunk_len(total,i).unwrap()];if i==0{b[..4].copy_from_slice(&[0x1a,0x45,0xdf,0xa3]);}digest.update(&b);media_append_at(&dir,scope,&key,total,i,&b).await.unwrap();}
+        let hash:String=digest.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect();
+        media_commit_at(&dir,scope,&key,total,&hash,"audio/webm").await.unwrap();
+        assert_eq!(media_read_at(&dir,scope,&key,total,count-1).await.unwrap().len(),777%P2P_MEDIA_CHUNK+((2*1024*1024)%P2P_MEDIA_CHUNK));
+        assert!(media_read_at(&dir,scope,&[24u8;32],total,0).await.is_err());
+        assert!(media_commit_at(&dir,scope,&key,total,&"0".repeat(64),"audio/webm").await.is_err());
+        assert!(media_append_at(&dir,scope,&key,total,0,&vec![0;P2P_MEDIA_CHUNK]).await.is_err());
+        assert!(media_chunk_len(P2P_MEDIA_LIMIT+1,0).is_err());assert!(media_chunk_len(P2P_MEDIA_LIMIT,P2P_MEDIA_LIMIT.div_ceil(P2P_MEDIA_CHUNK)-1).is_ok());
+        tokio::fs::remove_file(media_path(&dir,scope)).await.unwrap();tokio::fs::remove_dir(dir).await.unwrap();
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::{decode_cache_key, decode_cached_json};

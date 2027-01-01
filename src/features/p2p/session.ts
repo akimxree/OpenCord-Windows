@@ -4,6 +4,8 @@
 // signaling channel for voice and screen sharing. No OpenCord HTTP or
 // WebSocket API is used.
 import { invoke } from '@tauri-apps/api/core';
+import { RecordedMediaTransport } from './recordedMediaTransport';
+import type { RecordedMediaEntry, RecordedMediaKind } from './protocol';
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
 import {
   P2P_LIMITS, P2P_PERMISSIONS, DEFAULT_ROLES, cleanName, createInvite, decodeInvite, encodeInvite, roomKeyFromInvite, renewHostInvite, validateSavedCommunity,
@@ -31,6 +33,9 @@ export type SessionEvents = {
   onExpired?: (ids:string[])=>void;
   onTtlAccept?: (request:TtlRequest,senderName:string)=>Promise<TtlAcceptance>;
   onTtlLoad?: (roomId:string)=>Promise<TtlEntry[]>;
+  onRecordedMedia?: (entry:RecordedMediaEntry)=>void;
+  onRecordedMediaExpired?: (ids:string[])=>void;
+  onRecordedNative?: (command:string,args:Record<string,unknown>)=>Promise<unknown>;
 };
 
 type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
@@ -85,6 +90,7 @@ export class P2PSession {
   private ttlPending=new Map<string,{request:TtlRequest;link:PeerLink;timer:ReturnType<typeof setTimeout>;resolve:()=>void;reject:(error:Error)=>void}>();
   private scheduledPending=new Map<string,{request:ScheduledCommunityRequest;link:PeerLink;timer:ReturnType<typeof setTimeout>;resolve:()=>void;reject:(error:Error)=>void}>();
   private files = new Map<string, FileAssembly>();
+  private recorded:RecordedMediaTransport|null=null;
   private rosterEpoch = 0;
   private roleDefs: RoleDef[] = DEFAULT_ROLES.map((role) => ({ ...role, permissions: [...role.permissions] }));
   private closed = false;
@@ -104,6 +110,10 @@ export class P2PSession {
     this.inviteRecord = invite;
     this.roomKey = roomKey;
     this.events = events;
+    if(account.id){
+      const peer=(l:PeerLink|null)=>l?.channelOpen&&l.dc&&l.dc.readyState==='open'?{pub:l.pub,account:l.verifiedAccountId??(role==='guest'?this.expectedHostAccountId??'':''),channel:l.dc}:null;
+      this.recorded=new RecordedMediaTransport({identity,roomId:invite.roomId,key:roomKey,account:account.id,host:invite.hostPub,isHost:role==='host',name:myName,live:()=>this.scheduledLive(),hostPeer:()=>this.hostAccountVerified?peer(this.hostLink):null,peers:()=>[...this.peers.values()].map(peer).filter((p):p is NonNullable<typeof p>=>!!p),authorize:(p,send)=>{const l=this.peers.get(p.pub);return !!l&&l.dc===p.channel&&l.channelOpen&&l.verifiedAccountId===p.account&&this.memberAccounts.get(p.pub)===p.account&&!this.banned.has(p.pub)&&this.memberRoles.has(p.pub)&&(!send||this.canPublish(p.pub,'chat'));},persist:()=>this.persist(),memberName:p=>this.peers.get(p.pub)?.name??'Member',onEntry:e=>this.events.onRecordedMedia?.(e),onExpired:ids=>this.events.onRecordedMediaExpired?.(ids),native:events.onRecordedNative});
+    }
     if (role === 'host') {
       this.memberRoles.set(identity.pub, ['owner']);
       if (account.id) this.memberAccounts.set(identity.pub, account.id);
@@ -453,6 +463,7 @@ export class P2PSession {
     if (this.closed || epoch !== this.rosterEpoch) return;
     this.events.onRoster(members, this.roleDefs);
     this.broadcast(JSON.stringify(roster));
+    void this.recorded?.refresh().catch(()=>{});
   }
 
   private broadcast(raw: string): void {
@@ -567,6 +578,7 @@ export class P2PSession {
     let parsed: { t?: string } | null = null;
     try { parsed = JSON.parse(raw) as { t?: string }; } catch { return; }
     if (!parsed) return;
+    if(parsed.t==='recorded-env'){ if(this.recorded&&link.dc)await this.recorded.receive({pub:link.pub,account:link.verifiedAccountId??(this.role==='guest'?this.expectedHostAccountId??'':''),channel:link.dc},raw);return; }
     if (parsed.t === 'roster') {
       if (this.role !== 'guest') return;
       const roster = await verifyRoster(this.identity, this.invite, raw);
@@ -590,6 +602,7 @@ export class P2PSession {
         this.noteRoster(roster.members);
         this.events.onRoster(roster.members, this.roleDefs);
         await this.persist();
+        void this.recorded?.refresh().catch(()=>{});
       } else if (!roster) {
         this.events.onError('Подпись списка участников недействительна.');
       }
@@ -1015,9 +1028,13 @@ export class P2PSession {
       this.events.onRemoved?.(this.invite.roomId);
     } finally { this.close(); }
   }
+  supportsRecordedMedia():boolean{return !!this.recorded&&this.scheduledLive()&&(this.role==='host'||this.hostAccountVerified&&!!this.hostLink?.channelOpen);}
+  async sendRecordedMedia(blob:Blob,kind:RecordedMediaKind,durationMs:number,viewOnce:boolean):Promise<void>{if(!this.recorded||!this.supportsRecordedMedia()||!this.canPublish(this.identity.pub,'chat'))throw Error('Recorded media unavailable.');await this.recorded.send(blob,kind,durationMs,viewOnce);}
+  async openRecordedMedia(mediaId:string):Promise<Blob>{if(!this.recorded||!this.supportsRecordedMedia())throw Error('Recorded media unavailable.');return this.recorded.open(mediaId);}
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.recorded?.close();
     if(this.ttlTimer!==null){clearTimeout(this.ttlTimer);this.ttlTimer=null;}
     this.failScheduledPending();this.clearTtlPending();
     for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }

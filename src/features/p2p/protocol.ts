@@ -146,6 +146,47 @@ export async function verifyTtlEntry(identity:P2PIdentity,roomId:string,hostPub:
   return validTtlEntry(value)&&value.expiresAt>now&&value.ts<=now+120_000&&await identity.verify(hostPub,ttlEntryPayload(roomId,value),value.ttlHostProof);
 }
 
+
+// Recorded-media protocol is intentionally distinct from generic file/chat
+// traffic. Receipts carry metadata only; bytes require a targeted host grant.
+export const RECORDED_CHUNK_BYTES=24*1024;
+export const RECORDED_AUDIO_BYTES=8*1024*1024,RECORDED_VIDEO_BYTES=50*1024*1024;
+export type RecordedMediaKind='audio'|'video';
+export type RecordedMediaRequest={roomId:string;clientId:string;senderPub:string;senderAccountId:string;requestedAt:number;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;sha256:string;signature:string};
+export type RecordedMediaEntry={id:string;roomId:string;from:string;senderAccountId:string;name:string;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;ts:number;expiresAt:number;hostProof:string;sha256:string};
+export type RecordedMediaRecipient={pubKey:string;accountId:string};
+export type RecordedMediaOffer={entry:RecordedMediaEntry;recipients:RecordedMediaRecipient[];claimedAccounts:string[]};
+export type RecordedMediaClaim={roomId:string;mediaId:string;recipientPub:string;recipientAccountId:string;claimId:string;requestedAt:number;signature:string};
+export type RecordedMediaBegin={uploadId:string|null;offer:RecordedMediaOffer|null;chunkBytes:number};
+export type RecordedMediaGrant={streamId:string;entry:RecordedMediaEntry;consumed:boolean;chunkBytes:number};
+export function validRecordedMedia(kind:unknown,mime:unknown,size:unknown,duration:unknown):boolean{
+  if(typeof mime!=='string'||mime.length>128||!(/^[\x20-\x7e]+$/).test(mime)||typeof size!=='number'||!Number.isSafeInteger(size)||size<=0||
+    typeof duration!=='number'||!Number.isSafeInteger(duration)||duration<=0)return false;
+  const container=mime.split(';')[0];
+  return kind==='audio'?size<=RECORDED_AUDIO_BYTES&&duration<=600_000&&['audio/webm','audio/mp4','audio/ogg'].includes(container):
+    kind==='video'&&size<=RECORDED_VIDEO_BYTES&&duration<=90_000&&['video/webm','video/mp4'].includes(container);
+}
+const roomKey=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v);
+const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+export function recordedRequestPayload(r:Omit<RecordedMediaRequest,'signature'>):string{return JSON.stringify(['opencord-p2p-recorded-request-v1',r.roomId,r.clientId,r.senderPub,r.senderAccountId,r.requestedAt,r.kind,r.mime,r.size,r.durationMs,r.viewOnce,r.sha256]);}
+export function recordedOfferPayload(e:RecordedMediaEntry):string{return JSON.stringify(['opencord-p2p-recorded-offer-v1',e.id,e.roomId,e.from,e.senderAccountId,e.name,e.kind,e.mime,e.size,e.durationMs,e.viewOnce,e.ts,e.expiresAt,e.sha256]);}
+export function recordedClaimPayload(c:Omit<RecordedMediaClaim,'signature'>):string{return JSON.stringify(['opencord-p2p-recorded-claim-v1',c.roomId,c.mediaId,c.recipientPub,c.recipientAccountId,c.claimId,c.requestedAt]);}
+export function validRecordedRequest(value:unknown):value is RecordedMediaRequest{
+  if(!value||typeof value!=='object')return false;const r=value as RecordedMediaRequest;
+  return Object.keys(r).length===12&&roomKey(r.roomId)&&validScheduledId(r.clientId)&&pubKey(r.senderPub)&&actor(r.senderAccountId)&&safeEpoch(r.requestedAt)&&validRecordedMedia(r.kind,r.mime,r.size,r.durationMs)&&typeof r.viewOnce==='boolean'&&hash(r.sha256)&&sigKey(r.signature);
+}
+export function validRecordedEntry(value:unknown):value is RecordedMediaEntry{
+  if(!value||typeof value!=='object')return false;const e=value as RecordedMediaEntry;
+  return Object.keys(e).length===14&&validScheduledId(e.id)&&roomKey(e.roomId)&&pubKey(e.from)&&actor(e.senderAccountId)&&typeof e.name==='string'&&e.name.length>0&&e.name.length<=48&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)&&validRecordedMedia(e.kind,e.mime,e.size,e.durationMs)&&typeof e.viewOnce==='boolean'&&safeEpoch(e.ts)&&safeEpoch(e.expiresAt)&&(e.viewOnce?e.expiresAt-e.ts===86_400_000:e.expiresAt===253_402_300_799_999)&&hash(e.sha256)&&sigKey(e.hostProof);
+}
+export function validRecordedClaim(value:unknown):value is RecordedMediaClaim{
+  if(!value||typeof value!=='object')return false;const c=value as RecordedMediaClaim;
+  return Object.keys(c).length===7&&roomKey(c.roomId)&&validScheduledId(c.mediaId)&&pubKey(c.recipientPub)&&actor(c.recipientAccountId)&&validScheduledId(c.claimId)&&safeEpoch(c.requestedAt)&&sigKey(c.signature);
+}
+export async function verifyRecordedEntry(identity:P2PIdentity,roomId:string,hostPub:string,e:unknown,now=Date.now()):Promise<boolean>{
+  return validRecordedEntry(e)&&e.roomId===roomId&&e.expiresAt>now&&e.ts<=now+120_000&&await identity.verify(hostPub,recordedOfferPayload(e),e.hostProof);
+}
+
 export type IncomingFile = { id: string; name: string; mime: string; size: number; url: string };
 
 export type Envelope = { t: 'env'; id: string; pub: string; sealed: string; sig: string };
