@@ -13,6 +13,8 @@ mod e2ee;
 mod updates;
 mod remote_control;
 mod p2p;
+#[cfg(any(windows, test))]
+mod startup_window;
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::header::{AUTHORIZATION, HeaderValue},
@@ -4698,6 +4700,22 @@ pub fn run() {
             if let Ok(dir) = app.path().app_data_dir() { let _ = APP_DATA_DIR.set(dir); }
             // Apply the branded icon at runtime as well; Windows may otherwise keep the default Tauri icon.
             if let Some(window) = app.get_webview_window("main") {
+                // Prefer a spacious desktop window, centered within the actual work area.
+                // Physical sizing takes the taskbar and high-DPI scaling into account.
+                #[cfg(windows)]
+                if let Some(monitor) = window.current_monitor().ok().flatten()
+                    .or_else(|| window.primary_monitor().ok().flatten()) {
+                    let area = monitor.work_area();
+                    if let Some(layout) = startup_window::fit(
+                        area.position.x, area.position.y, area.size.width, area.size.height,
+                        monitor.scale_factor(),
+                    ) {
+                        if window.set_min_size(Some(tauri::PhysicalSize::new(layout.min_width, layout.min_height))).is_ok() {
+                            let _ = window.set_size(tauri::PhysicalSize::new(layout.width, layout.height));
+                            let _ = window.set_position(tauri::PhysicalPosition::new(layout.x, layout.y));
+                        }
+                    }
+                }
                 if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.png")) {
                     let _ = window.set_icon(icon);
                 }
