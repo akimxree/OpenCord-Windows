@@ -634,6 +634,142 @@ mod p2p_media_storage_tests{
 }
 
 
+// Protected private OTPs and scoped TTL content keys must never be restored
+// from an old backup after authenticated consumption. Unlike community
+// storage, this dedicated slot uses strict primary-only reads and atomic
+// replacement; interruption/corruption fails closed rather than rolling back.
+fn protected_slot(file:&str)->bool{
+    scoped_slot_valid(file)&&file.starts_with("protected-")
+}
+fn protected_open(mut raw:zeroize::Zeroizing<Vec<u8>>,slot:&str,key_bytes:&[u8],max_bytes:usize)->Result<zeroize::Zeroizing<Vec<u8>>,String>{
+    use zeroize::Zeroize;
+    if !protected_slot(slot)||raw.len()<SCOPED_OVERHEAD||raw.len()>max_bytes.saturating_add(SCOPED_OVERHEAD)||!raw.starts_with(SCOPED_MAGIC){
+        return Err("Invalid protected vault record.".into());
+    }
+    let key=LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305,key_bytes).map_err(|_|"Invalid protected vault key.")?);
+    let nonce:[u8;12]=raw[4..16].try_into().map_err(|_|"Invalid protected vault nonce.")?;
+    let len=key.open_in_place(Nonce::assume_unique_for_key(nonce),Aad::from(slot.as_bytes()),&mut raw[16..])
+        .map_err(|_|"Protected vault authentication failed.")?.len();
+    raw.copy_within(16..16+len,0);raw[len..].zeroize();raw.truncate(len);
+    Ok(raw)
+}
+async fn protected_read_bytes(path:&Path,slot:&str,key_bytes:&[u8],max_bytes:usize)->Result<Option<zeroize::Zeroizing<Vec<u8>>>,String>{
+    let metadata=match tokio::fs::metadata(path).await{
+        Ok(value)=>value,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+        Err(_)=>return Err("Unable to read protected vault.".into()),
+    };
+    if !metadata.is_file()||metadata.len()>max_bytes.saturating_add(SCOPED_OVERHEAD) as u64{return Err("Protected vault size is invalid.".into());}
+    let raw=zeroize::Zeroizing::new(tokio::fs::read(path).await.map_err(|_|"Unable to read protected vault.")?);
+    protected_open(raw,slot,key_bytes,max_bytes).map(Some)
+}
+async fn load_protected_at<T:DeserializeOwned>(dir:&Path,slot:&str,key_bytes:&[u8],max_bytes:usize)->Result<Option<T>,String>{
+    if !protected_slot(slot){return Err("Invalid protected vault slot.".into());}
+    let path=dir.join(slot);
+    match protected_read_bytes(&path,slot,key_bytes,max_bytes).await?{
+        Some(plain)=>serde_json::from_slice(&plain).map(Some).map_err(|_|"Invalid protected vault JSON.".into()),
+        None=>{
+            // Never recover older .bak/.tmp copies of single-use secrets.
+            if tokio::fs::try_exists(backup_path(&path)).await.map_err(|_|"Unable to inspect protected vault.")?
+                ||tokio::fs::try_exists(temp_path(&path)).await.map_err(|_|"Unable to inspect protected vault.")?{
+                return Err("Protected vault interrupted; no secret was restored.".into());
+            }
+            Ok(None)
+        }
+    }
+}
+async fn remove_if_exists(path:&Path)->Result<(),String>{
+    match tokio::fs::remove_file(path).await{
+        Ok(())=>Ok(()),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(()),
+        Err(_)=>Err("Unable to retire protected vault record.".into()),
+    }
+}
+async fn save_protected_at<T:Serialize>(dir:&Path,slot:&str,key_bytes:&[u8],max_bytes:usize,value:&T)->Result<(),String>{
+    if !protected_slot(slot){return Err("Invalid protected vault slot.".into());}
+    tokio::fs::create_dir_all(dir).await.map_err(|_|"Unable to create protected vault.")?;
+    let path=dir.join(slot);let temp=temp_path(&path);let backup=backup_path(&path);
+    let existing=protected_read_bytes(&path,slot,key_bytes,max_bytes).await?;
+    if existing.is_none()&&(tokio::fs::try_exists(&temp).await.map_err(|_|"Unable to inspect protected vault.")?
+        ||tokio::fs::try_exists(&backup).await.map_err(|_|"Unable to inspect protected vault.")?){
+        return Err("Protected vault interrupted; no secret was overwritten.".into());
+    }
+    drop(existing);
+    // Strictly remove remnants before committing a new primary. No backup
+    // of consumed keys remains available to the loader after success.
+    remove_if_exists(&temp).await?;remove_if_exists(&backup).await?;
+    let mut nonce=[0u8;12];SystemRandom::new().fill(&mut nonce).map_err(|_|"Unable to generate protected vault nonce.")?;
+    let mut sealed=zeroize::Zeroizing::new(Vec::new());sealed.extend(SCOPED_MAGIC);sealed.extend(nonce);
+    serde_json::to_writer(&mut *sealed,value).map_err(|_|"Unable to serialize protected vault.")?;
+    if sealed.len().saturating_sub(16)>max_bytes{return Err("Protected vault exceeds its storage limit.".into());}
+    let key=LessSafeKey::new(UnboundKey::new(&CHACHA20_POLY1305,key_bytes).map_err(|_|"Invalid protected vault key.")?);
+    let tag=key.seal_in_place_separate_tag(Nonce::assume_unique_for_key(nonce),Aad::from(slot.as_bytes()),&mut sealed[16..])
+        .map_err(|_|"Unable to encrypt protected vault.")?;
+    sealed.extend(tag.as_ref());
+    tokio::fs::write(&temp,&sealed[..]).await.map_err(|_|"Unable to write protected vault.")?;
+    let handle=tokio::fs::OpenOptions::new().write(true).open(&temp).await.map_err(|_|"Unable to synchronize protected vault.")?;
+    handle.sync_all().await.map_err(|_|"Unable to synchronize protected vault.")?;drop(handle);
+    // Atomic replacement on the same filesystem; never rename old primary
+    // to a recoverable backup, never delete it first. Fail closed on error.
+    tokio::fs::rename(&temp,&path).await.map_err(|_|"Unable to commit protected vault.")?;
+    #[cfg(unix)]
+    {
+        let handle=std::fs::File::open(dir).map_err(|_|"Unable to synchronize protected vault directory.")?;
+        handle.sync_all().map_err(|_|"Unable to synchronize protected vault directory.")?;
+    }
+    Ok(())
+}
+fn protected_dir(app:&tauri::AppHandle)->Result<PathBuf,String>{
+    Ok(app.path().app_data_dir().map_err(|_|"Unable to resolve protected vault.")?.join("protected"))
+}
+pub(crate) async fn load_protected_json<T:DeserializeOwned>(app:&tauri::AppHandle,slot:&str,max_bytes:usize)->Result<Option<T>,String>{
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key=zeroize::Zeroizing::new(cache_key()?);
+    load_protected_at(&protected_dir(app)?,slot,&key,max_bytes).await
+}
+pub(crate) async fn save_protected_json<T:Serialize>(app:&tauri::AppHandle,slot:&str,max_bytes:usize,value:&T)->Result<(),String>{
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key=zeroize::Zeroizing::new(cache_key()?);
+    save_protected_at(&protected_dir(app)?,slot,&key,max_bytes,value).await
+}
+pub(crate) async fn protected_slot_exists(app:&tauri::AppHandle,slot:&str)->Result<bool,String>{
+    if !protected_slot(slot){return Err("Invalid protected vault slot.".into());}
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let path=protected_dir(app)?.join(slot);
+    if tokio::fs::try_exists(&path).await.map_err(|_|"Unable to inspect protected vault.")?{return Ok(true);}
+    if tokio::fs::try_exists(backup_path(&path)).await.map_err(|_|"Unable to inspect protected vault.")?
+        ||tokio::fs::try_exists(temp_path(&path)).await.map_err(|_|"Unable to inspect protected vault.")?{
+        return Err("Protected vault interrupted; no secret was restored.".into());
+    }
+    Ok(false)
+}pub(crate) async fn remove_protected_json(app:&tauri::AppHandle,slot:&str)->Result<(),String>{
+    if !protected_slot(slot){return Err("Invalid protected vault slot.".into());}
+    let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let path=protected_dir(app)?.join(slot);
+    remove_if_exists(&temp_path(&path)).await?;remove_if_exists(&backup_path(&path)).await?;remove_if_exists(&path).await
+}
+
+#[cfg(test)]
+mod protected_storage_tests{
+    use super::*;
+    #[tokio::test]
+    async fn consumed_key_is_never_restored_from_backup(){
+        let dir=std::env::temp_dir().join(format!("opencord-protected-fixture-{}",uuid::Uuid::new_v4()));
+        let slot="protected-vault-fixture.json";let key=[7u8;32];
+        let old=serde_json::json!({"otp":"synthetic-private"});
+        save_protected_at(&dir,slot,&key,1024,&old).await.unwrap();
+        let old_cipher=tokio::fs::read(dir.join(slot)).await.unwrap();
+        save_protected_at(&dir,slot,&key,1024,&serde_json::json!({"retired":true})).await.unwrap();
+        assert_eq!(load_protected_at::<serde_json::Value>(&dir,slot,&key,1024).await.unwrap().unwrap(),serde_json::json!({"retired":true}));
+        assert!(!tokio::fs::try_exists(backup_path(&dir.join(slot))).await.unwrap());
+        assert!(!tokio::fs::try_exists(temp_path(&dir.join(slot))).await.unwrap());
+        // A stale valid backup can never revive the consumed private OTP.
+        tokio::fs::write(backup_path(&dir.join(slot)),old_cipher).await.unwrap();
+        tokio::fs::write(dir.join(slot),b"broken").await.unwrap();
+        assert!(load_protected_at::<serde_json::Value>(&dir,slot,&key,1024).await.is_err());
+        assert!(save_protected_at(&dir,slot,&key,1024,&serde_json::json!({})).await.is_err());
+        for path in [dir.join(slot),backup_path(&dir.join(slot)),temp_path(&dir.join(slot))]{let _=tokio::fs::remove_file(path).await;}
+        let _=tokio::fs::remove_dir(&dir).await;
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::{decode_cache_key, decode_cached_json};

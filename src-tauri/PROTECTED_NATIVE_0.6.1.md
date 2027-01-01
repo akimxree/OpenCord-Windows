@@ -22,7 +22,7 @@ identity and X25519 identity; protected signed prekeys, one-time prekeys and
 ephemeral ratchet keys are separate, freshly generated and never copied from
 ordinary prekeys. No new cryptographic primitive is implemented.
 
-## Core protocol: version 1 (proposed)
+## Core protocol: version 1
 
 - Public identity tuple: account UUID, installation device_key UUID, canonical
   32-byte Ed25519 signing public key and X25519 identity public key, both
@@ -190,7 +190,7 @@ No fallback when recipient stock is exhausted, including offline recipients.
   If not yet sent and reservation expires or roster changes, explicitly
   discard it and use fresh client UUID, fresh OTPs and newly encrypted payload.
   Server cannot inspect ciphertext for cryptographic validity.
-- GET /devices/protected-prekeys/status: device-bound private metadata only,
+- POST /devices/protected-prekeys/status: device-bound private metadata only,
   known local protected OTP UUID statuses (available/reserved/linked/burned),
   reservation deadline and linked message ID/expiry/terminal state for this
   device. Enables safe local encrypted-private-key pruning; never expose
@@ -226,3 +226,15 @@ independent security audit. It requires review and end-to-end testing before
 production. Do not claim ordinary long-lived Double Ratchet post-compromise
 security for these one-shot protected envelopes; their confidentiality
 depends on authenticated keys, unique OTP use and actual private OTP erasure.
+
+## Native IPC integration
+
+The protected API uses the authenticated owner, current session/origin and exact installation UUID on every request. `protected_capabilities({ownerId})` provisions the separate immutable public OTP pool only after private encrypted persistence; `ready` is true only after actual server stock reconciliation. `GET /messages/conversations/{id}/protected-targets` identifies ready devices; reserve every ready recipient target and ready sender target for TTL, requiring current sender inclusion for TTL and at least one recipient. Excluded/unprovisioned devices receive only unavailable metadata. Captured sender identity is checked against the current authenticated conversation roster and existing ordinary identity pins before any claim; ordinary ratchet state is not changed.
+
+- `protected_text_send({conversationId,content,ttlSeconds,clientId,ownerId})` returns ordinary safe placeholder plus lifecycle metadata (5s–30d). No protected plaintext is stored in ordinary history or outbox.
+- `protected_media_send_bytes` receives raw IPC bytes with `x-opencord-conversation-id`, `x-opencord-owner-id`, `x-opencord-client-id`, `x-opencord-media-kind`, `x-opencord-media-mime`, and `x-opencord-duration-ms` for recordings. Bounds: photo 25 MiB, voice 8 MiB/10 min, video 50 MiB/90 s (small recorder duration tolerance). Supported MIME and magic bytes are checked; encrypted inner frame is u32 BE header length + JSON `{kind,mime,durationMs?}` + raw media. Raw claim response uses that same frame.
+- `protected_message_metadata({conversationId,messageId,ownerId})` returns safe metadata/readiness only; no key, OTP, wire or plaintext. `protected_message_state({messageIds,ownerId})` returns lifecycle reconciliation, not proof of local opening readiness. `protected_text_open` and `protected_media_claim` accept the same identifiers as metadata; both require actual OS capture protection on the main window (Windows display affinity 0x11; Android actual FLAG_SECURE via separate plugin). Metadata is checked before access, and capture/owner again before release. TTL returns `{content,expiresAt}`; one-view first claims account-wide, then authenticates and retires local OTP durably before returning bytes. If interrupted after claim, the content remains consumed.
+- Separate account/origin/device-scoped encrypted vault uses an authenticated storage slot; strict current file only, no old-backup restoration. Private OTPs are erased only on explicit terminal server status or after authenticated opening with successful durable save. TTL content keys may persist only in that dedicated encrypted vault while live; logout/session rotation, expiry/state reconciliation, delete and clear purge cached reads. Physical forensic erasure is not guaranteed. Unopened eligible private OTPs survive ordinary logout so later legitimate login can open still-live messages. Unknown/unmatched server OTP stock fails closed, not re-keyed or silently discarded.
+- Transient upload errors retain the exact encrypted pending wire in a dedicated bounded vault, keyed to client UUID and plaintext digest; retry must use the same content and context. Terminal rejection removes pending ciphertext. This is not a plaintext scheduled/offline protected outbox: the caller must explicitly retry. No ordinary E2EE fallback.
+
+Verification: Windows `cargo test --locked --offline --lib` passed 86/86, including actual filesystem strict-primary storage, protected pending matching, readiness-safe projection, 50 MiB binary media frame, one-view claim/OTP retirement, TTL/cache expiry and ordinary ratchet continuity. The matching backend separately passed actual disposable PostgreSQL lifecycle, OTP reservation and target-readiness tests. Native end-to-end account/device/capture integration remains a required gate. The viewer must still prevent unintended renderer copy/forward/autoplay, dispose volatile plaintext and object URLs, and explain OS capture protection cannot prevent external cameras or modified clients.

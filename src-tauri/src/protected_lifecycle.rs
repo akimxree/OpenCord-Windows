@@ -30,7 +30,8 @@ const MAX_HEADER: usize = 128 * 1024;
 const MAX_TTL_WIRE: usize = 64 * 1024;
 const MAX_MEDIA_WIRE: usize = 72 * 1024 * 1024;
 const MAX_CONTAINER: usize = 52 * 1024 * 1024;
-pub(crate) const MAX_MEDIA_PLAINTEXT: usize = 50 * 1024 * 1024;
+// Authenticated media frame adds bounded metadata to the 50 MiB raw limit.
+pub(crate) const MAX_MEDIA_PLAINTEXT: usize = 50 * 1024 * 1024 + 16 * 1024 + 4;
 const MAX_TEXT_CHARS: usize = 6500;
 const MAX_TARGETS: usize = 64;
 const UNREAD_SECONDS: u32 = 30 * 24 * 3600;
@@ -161,7 +162,7 @@ impl OneTimeSecret {
 pub(crate) fn fresh_x25519_private() -> Result<Zeroizing<[u8; 32]>> {
     Ok(Zeroizing::new(random_array::<32>()?))
 }
-fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
+pub(crate) fn x25519_public(private: &[u8; 32]) -> [u8; 32] {
     *PublicKey::from(&StaticSecret::from(*private)).as_bytes()
 }
 
@@ -513,6 +514,38 @@ pub(crate) struct TtlReadKey {
     device:DevicePublic,
     envelope_digest:[u8;32],
     expires_at_ms:i64,
+}
+// Only the dedicated encrypted protected vault may serialize this scoped
+// record. It contains a content key, never plaintext. No Debug/Clone.
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TtlVaultRecord{
+    key:String,
+    context:Context,
+    device:DevicePublic,
+    envelope_digest:String,
+    pub(crate) expires_at_ms:i64,
+}
+impl Drop for TtlVaultRecord{fn drop(&mut self){self.key.zeroize();}}
+impl TtlReadKey{
+    pub(crate) fn into_vault(self)->TtlVaultRecord{
+        TtlVaultRecord{key:STANDARD.encode(&*self.key),context:self.context,device:self.device,
+            envelope_digest:STANDARD.encode(self.envelope_digest),expires_at_ms:self.expires_at_ms}
+    }
+}
+impl TtlVaultRecord{
+    pub(crate) fn matches(&self,context:&Context,device:&DevicePublic,expires_at_ms:i64)->bool{
+        context.kind==Kind::Ttl&&&self.context==context&&&self.device==device&&self.expires_at_ms==expires_at_ms
+    }
+    pub(crate) fn cleared_by(&self,conversation:Uuid,cutoff_ms:i64)->bool{
+        self.context.conversation_id==conversation && self.expires_at_ms.saturating_sub(i64::from(self.context.duration_seconds)*1000)<=cutoff_ms
+    }
+    pub(crate) fn restore(&self)->Result<TtlReadKey>{
+        self.context.validate()?;self.device.validate()?;
+        if self.context.kind!=Kind::Ttl||self.expires_at_ms<=0{return Err(invalid());}
+        Ok(TtlReadKey{key:Zeroizing::new(decode_fixed::<32>(&self.key)?),context:self.context.clone(),device:self.device.clone(),
+            envelope_digest:decode_fixed::<32>(&self.envelope_digest)?,expires_at_ms:self.expires_at_ms})
+    }
 }
 pub(crate) struct Opened {
     pub plaintext:Zeroizing<Vec<u8>>,
