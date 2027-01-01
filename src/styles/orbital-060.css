@@ -53,7 +53,17 @@ input[type=range],input[type=checkbox],input[type=radio] {accent-color:var(--oc-
 }
 .oc-runtime--desktop > .icon-rail {border-radius:24px!important;background:linear-gradient(180deg,#212b3c 0%,var(--oc-surface) 24%,var(--oc-canvas) 62%,#111b2c 100%)!important;}
 .oc-runtime--desktop .rail-brand {background:var(--oc-canvas)!important;border:1px solid var(--oc-border)!important;box-shadow:none!important;}
+/* A section selection is a color change, not a layout change. Keep the
+   extra chat marker out of the grid in both states; pressing a persistent
+   rail control must not shift or scale its icon. */
 .oc-runtime--desktop > .icon-rail .rail-item {border-radius:999px!important;}
+.oc-runtime--desktop > .icon-rail .rail-item > i:not(.notification-badge) {position:absolute;top:50%;transform:translateY(-50%);pointer-events:none;visibility:hidden;}
+.oc-runtime--desktop > .icon-rail .rail-item--active > i:not(.notification-badge) {visibility:visible;}
+.oc-runtime--desktop > .icon-rail .rail-item > .notification-badge {position:absolute;top:7px;right:7px;left:auto;width:7px;height:7px;border-radius:50%;pointer-events:none;}
+.oc-runtime--desktop > .icon-rail :is(.rail-item,.rail-status):active:not(:disabled) {transform:none;filter:brightness(.92);}
+/* Call controls retain color and brightness feedback without the previous
+   hover lift; the pointer target and glyph stay where the user expects. */
+.oc-runtime--desktop .video-call-dock .call-control:hover:not(:disabled) {transform:none;}
 .oc-runtime--desktop > .icon-rail .rail-item--active {background:var(--oc-action)!important;color:var(--oc-action-text)!important;border-color:transparent!important;box-shadow:0 4px 12px rgba(0,0,0,.24)!important;}
 .oc-runtime--desktop .rail-item--active svg {color:var(--oc-action-text)!important;}
 .oc-runtime--desktop .rail-item--active i {background:var(--oc-blue)!important;}
