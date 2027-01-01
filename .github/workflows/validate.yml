@@ -129,7 +129,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Build modified source version or lockfile metadata' }
           ./scripts/collect_windows_candidate.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'opencord-windows-candidate')
       - name: Upload unsigned candidate (no update manifest)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenCord-Windows-${{ steps.source.outputs.version }}-x64-unsigned-${{ github.sha }}
           path: |
