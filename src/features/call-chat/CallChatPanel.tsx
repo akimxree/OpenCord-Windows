@@ -1,7 +1,7 @@
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
 import { useSurfaceEntrance } from '../../hooks/useSurfaceEntrance';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
-import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
+import { Copy, Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
 import type { Attachment, Message } from '../chat/types';
 import { formatBytes } from '../chat/types';
@@ -26,6 +26,8 @@ export interface CallChatPanelProps {
   renderCommunityMessage?:(message:Message)=>ReactNode;
   onClose: () => void;
   onReply: (message: Message) => void;
+  canCopy?: (message: Message) => boolean;
+  onCopy?: (message: Message) => void;
   onReaction: (message: Message, emoji: string) => void;
   onDownloadAttachment: (attachment: Attachment) => void;
   onPreviewAttachment: (url: string, name: string) => void;
@@ -40,7 +42,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  */
 export function CallChatPanel({
   contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, onOpenProfile, currentUserId, attachmentsByMessage,
-  attachmentPreviews, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
+  attachmentPreviews, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, canCopy, onCopy, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
   const panelEntranceRef=useRef<HTMLElement>(null);
@@ -117,6 +119,7 @@ export function CallChatPanel({
                 {reactionSummary.length > 0 && <div className="message-reactions">{reactionSummary.map(([emoji, data]) => <button type="button" key={emoji} className={`message-reaction${data.mine ? ' message-reaction--mine' : ''}`} onClick={() => onReaction(message, emoji)} title={t('chat.reactionToggle')}>{emoji}<span>{data.count}</span></button>)}</div>}
                 <div className="message-hover-actions">
                   <button type="button" title={t('chat.reply')} aria-label={t('chat.reply')} onClick={() => onReply(message)}><Reply size={12} /></button>
+                  {canCopy?.(message)&&onCopy&&<button type="button" title={t('chat.copyMessage')} aria-label={t('chat.copyMessage')} data-testid="copy-message" onClick={()=>onCopy(message)}><Copy size={12}/></button>}
                   {QUICK_REACTIONS.map((emoji) => <button type="button" key={emoji} title={t('chat.reactionLabel', { emoji })} aria-label={t('chat.reactionLabel', { emoji })} onClick={() => onReaction(message, emoji)}>{emoji}</button>)}
                 </div>
                 <div className="stream-meta">

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { LockKeyhole, Radio, Volume2 } from 'lucide-react';
+import { Copy, LockKeyhole, Radio, Volume2 } from 'lucide-react';
 import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudioOutput';
 import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
-import { getLocale, useLocale } from '../../localization';
+import { getLocale, useLocale, t } from '../../localization';
+import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
 import './p2p.css';
@@ -84,11 +85,11 @@ function RemoteAudio({ stream, muted, outputId, onOutputError }: { stream: Media
 
 type CommunityFriend = { id: string; username: string; displayName: string };
 type CommunityProps = { account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
-  selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void };
+  selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void; onMessageCopyFeedback?: (success:boolean)=>void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged }: CommunityProps) {
+export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onMessageCopyFeedback }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -245,6 +246,12 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const copy=(text:string,what:string)=>{
     if(!text)return;
     navigator.clipboard?.writeText(text).then(()=>setStatus(what+tr(" скопирован."," copied."))).catch(()=>setError(tr("Не удалось скопировать код.","Could not copy the code.")));
+  };
+  const copyMessage=async(entry:ChatEntry)=>{
+    if(copyableUserText(entry.text)===null)return;const scope=scopeRef.current,epoch=sessionEpoch.current;
+    let success=false;try{await copyUserMessage(entry.text);success=true;}catch{/* localized below */}
+    if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId)return;
+    if(onMessageCopyFeedback)onMessageCopyFeedback(success);else if(success)setStatus(t('toast.messageCopied'));else setError(t('toast.messageCopyFailed'));
   };
   function install(session:P2PSession,key:P2PIdentity,scope:number,epoch:number):boolean {
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId){session.close();return false;}
@@ -652,6 +659,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
                 <div className="p2p-msg-text">{entry.text}</div>
               </div>
+              {copyableUserText(entry.text)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
             </div>
           ))}
           {files.map((file) => (
