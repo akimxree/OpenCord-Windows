@@ -24,7 +24,7 @@ function fixture({old,fresh}){
 }
 try{
  const page=await browser.newPage({viewport:{width:1440,height:900}});await page.addInitScript(fixture,{old,fresh});await page.goto(url+'?platform=desktop');await page.locator('.stage-name').filter({hasText:'Alice'}).waitFor();await page.waitForFunction(()=>window.qa.listeners.has('ws-status'));
- const header=page.locator('.stage-presence'),modal=page.locator('.oc-dialog--peer');const openProfile=()=>page.locator('.stage-id-text .plain-icon').click();const closeProfile=()=>modal.locator('.oc-dialog__close').click();
+ const header=page.locator('.stage-presence'),modal=page.locator('.oc-dialog--peer');const openProfile=()=>page.locator('.stage-profile-trigger').click();const closeProfile=()=>modal.locator('.oc-dialog__close').click();
  const card=name=>page.locator('.conversation-card').filter({hasText:name}).first();const event=(status,lastSeenAt)=>page.evaluate(({status,lastSeenAt})=>window.emit('presence-updated',{event:'presence.updated',userId:'alice',status,lastSeenAt}),{status,lastSeenAt});
  const hold=cmd=>page.evaluate(cmd=>window.qa.holds[cmd]=true,cmd);const pending=cmd=>page.waitForFunction(cmd=>!!window.qa.pending[cmd],cmd);const release=cmd=>page.evaluate(cmd=>window.release(cmd),cmd);
  const waitHeader=async visible=>page.waitForFunction(visible=>document.querySelector('.stage-presence')?.innerText.includes('last seen')===visible,visible);

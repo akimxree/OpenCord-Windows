@@ -84,6 +84,17 @@ input[type=range],input[type=checkbox],input[type=radio] {accent-color:var(--oc-
 .oc-runtime--desktop .stage-header,.feature-head {background:linear-gradient(180deg,rgba(130,167,255,.07),transparent),var(--oc-surface)!important;border-color:var(--oc-border)!important;}
 .oc-runtime--desktop .stage-header .stage-action--selected {background:rgba(var(--oc-accent-rgb),.15)!important;color:var(--oc-blue-hover)!important;}
 .oc-runtime--desktop .stage-id-text .stage-name {font-size:15px;}
+/* The complete identity is the profile trigger; the separate chat-details
+   control remains on the right. Keep the avatar ring and long-name clipping. */
+.stage-profile-trigger {padding:0;border:0;background:transparent;text-align:left;color:inherit;cursor:pointer;min-width:0;border-radius:10px;}
+.stage-profile-trigger .stage-id-text {grid-template-columns:minmax(0,1fr);}
+.stage-profile-trigger .stage-presence {grid-column:1;}
+.stage-profile-trigger:active:not(:disabled),.stream-avatar-trigger:active:not(:disabled) {transform:none;}
+.stage-profile-trigger:hover:not(:disabled) .stage-peer-name {color:var(--oc-blue-hover);}
+.stage-profile-trigger:focus-visible {outline:2px solid var(--oc-blue-hover)!important;outline-offset:2px!important;}
+.stream-avatar-trigger {padding:0;border:0;background:transparent;border-radius:50%;line-height:0;cursor:pointer;}
+.stream-avatar-trigger > .oc-avatar {width:100%;height:100%;}
+.stream-avatar-trigger:focus-visible,.oc-workspace.oc-runtime--desktop .conversation-stage .stream-avatar-trigger:focus-visible {outline:2px solid var(--oc-blue-hover)!important;outline-offset:2px!important;}
 .pc-dm-glyph {background:transparent!important;color:var(--oc-blue)!important;}
 .oc-avatar {background:var(--oc-raised)!important;border:1px solid var(--oc-border-strong)!important;color:var(--oc-text-strong)!important;box-shadow:none!important;}
 .oc-avatar__status.oc-status {background:var(--oc-surface)!important;}
@@ -157,20 +168,29 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
 /* Motion: only live message arrivals receive the transient class. Keep all
    layout anchors (rail, header, scroller, composer and call dock) fixed. */
 @keyframes oc-060-arrival {from {opacity:.35;transform:translateY(3px);} to {opacity:1;transform:none;}}
-@keyframes oc-060-surface-fade {from {opacity:.35;} to {opacity:1;}}
-@keyframes oc-060-dialog-in {from {opacity:.35;transform:translateY(3px);} to {opacity:1;transform:none;}}
+@keyframes oc-060-surface-fade {from {opacity:.08;} to {opacity:1;}}
+@keyframes oc-060-panel-enter {from {opacity:.06;transform:translateY(8px);} to {opacity:1;transform:none;}}
+@keyframes oc-060-dialog-in {from {opacity:.06;transform:translateY(8px);} to {opacity:1;transform:none;}}
 @media (prefers-reduced-motion:no-preference) {
   .oc-runtime--desktop .oc-message-arrival {animation:oc-060-arrival 150ms var(--oc-motion);}
-  .oc-runtime--desktop .conversation-stage:not(.conversation-stage--feature) > .stage-scroll,
-  .oc-runtime--desktop .oc-feature-host:not([hidden]),
-  .oc-runtime--desktop .call-stage,
-  .oc-runtime--desktop .call-chat-panel {animation:oc-060-surface-fade 140ms var(--oc-motion);}
-  .oc-runtime--desktop .oc-feature-host .feature-view {animation:none;}
-  .oc-runtime--desktop .friends-panel {animation:oc-060-surface-fade 140ms var(--oc-motion);}
-  .oc-modal-backdrop {animation:oc-060-surface-fade 120ms var(--oc-motion);}
-  .oc-dialog {animation:oc-060-dialog-in 160ms var(--oc-motion);}
+  /* Animate the visible content itself, including a persisted community panel
+     when its host is revealed again. Never translate the call dock/composer. */
+  .oc-runtime--desktop .message-stream[data-entrance="pending"],
+  .oc-runtime--desktop .oc-feature-host[data-entrance="pending"] > .feature-view,
+  .oc-runtime--desktop .oc-feature-host[data-entrance="pending"] > .p2p-overlay > .p2p-panel,
+  .oc-dialog[data-entrance="pending"] {opacity:.06;transform:translateY(8px);animation:none!important;}
+  .oc-runtime--desktop .message-stream[data-entrance="running"],
+  .oc-runtime--desktop .oc-feature-host[data-entrance="running"] > .feature-view,
+  .oc-runtime--desktop .oc-feature-host[data-entrance="running"] > .p2p-overlay > .p2p-panel {animation:oc-060-panel-enter 220ms cubic-bezier(.3,.4,.4,1);}
+  .oc-runtime--desktop :is(.call-stage,.call-chat-panel)[data-entrance="pending"] {opacity:.08;animation:none!important;}
+  .oc-runtime--desktop :is(.call-stage,.call-chat-panel)[data-entrance="running"] {animation:oc-060-surface-fade 220ms cubic-bezier(.3,.4,.4,1);}
+  .oc-runtime--desktop .oc-feature-host:not([data-entrance]) > .feature-view {animation:none;}
+  .oc-runtime--desktop .friends-panel {animation:oc-060-surface-fade 200ms cubic-bezier(.25,.55,.35,1);}
+  .oc-modal-backdrop {animation:oc-060-surface-fade 200ms cubic-bezier(.25,.55,.35,1);}
+  .oc-dialog {animation:none;}
+  .oc-dialog[data-entrance="running"] {animation:oc-060-dialog-in 220ms cubic-bezier(.3,.4,.4,1);}
 }
 @media (prefers-reduced-motion:reduce) {
-  .oc-runtime--desktop :is(.oc-message-arrival,.stage-scroll,.oc-feature-host,.call-stage,.call-chat-panel,.friends-panel),
+  .oc-runtime--desktop :is(.oc-message-arrival,.message-stream,.feature-view,.p2p-panel,.call-stage,.call-chat-panel,.friends-panel),
   .oc-modal-backdrop,.oc-dialog {animation:none!important;}
 }

@@ -1,4 +1,5 @@
 import { MediaPlayer } from '../../components/ui/MediaPlayer';
+import { useSurfaceEntrance } from '../../hooks/useSurfaceEntrance';
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { Download, File, FileImage, Film, Reply, X } from 'lucide-react';
 import { Avatar } from '../../components/ui';
@@ -15,6 +16,7 @@ export interface CallChatPanelProps {
   messagesError: string;
   arrivalIds?: ReadonlySet<string>;
   onArrivalFinish?: (id: string) => void;
+  onOpenProfile?: () => void;
   currentUserId: string;
   attachmentsByMessage: Record<string, Attachment[]>;
   attachmentPreviews: Record<string, string>;
@@ -37,10 +39,12 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, currentUserId, attachmentsByMessage,
+  contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, onOpenProfile, currentUserId, attachmentsByMessage,
   attachmentPreviews, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
+  const panelEntranceRef=useRef<HTMLElement>(null);
+  useSurfaceEntrance(panelEntranceRef,true);
   const nearBottomRef = useRef(true);
   const initialisedRef = useRef(false);
   useEffect(() => {
@@ -60,7 +64,7 @@ export function CallChatPanel({
     return () => cancelAnimationFrame(frame);
   }, [messages.length, scrollRef]);
   return (
-    <aside className="call-chat-panel" style={{ width }} aria-label={t('callChat.aria', { name: contactName })}>
+    <aside ref={panelEntranceRef} className="call-chat-panel" style={{ width }} aria-label={t('callChat.aria', { name: contactName })}>
       <header className="call-chat-header">
         <div className="call-chat-header-title">
           <strong>{t('callChat.title', { name: contactName })}</strong>
@@ -89,7 +93,7 @@ export function CallChatPanel({
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={'message-'+message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
-              {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
+              {!message.mine && (onOpenProfile ? <button type="button" className="stream-avatar stream-avatar-trigger" aria-label={t('profile.viewPeer') + ': ' + contactName} title={t('profile.viewPeer')} aria-haspopup="dialog" onClick={onOpenProfile}><Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" /></button> : <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />)}
               <div className={'stream-message-body' + (arrivalIds?.has(message.id) ? ' oc-message-arrival' : '')}>
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}

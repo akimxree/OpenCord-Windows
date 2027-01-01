@@ -78,7 +78,7 @@ try{
    const g=await badgeGap(page.locator('.stage-name'));check(tag+' header badge next to '+name,g.gap>=-1&&g.gap<=7&&g.badge.right<=g.parent.right+1&&g.name.width>=25,g);
    const m=await measurePresence(page);check(tag+' all visible status text bounded '+name,noOverflow(m),m);
 
-   await page.locator('.verified-mark').waitFor();const checkMark=await page.locator('.verified-mark').evaluate(e=>{const r=e.getBoundingClientRect(),info=e.closest('.stage-id-text').querySelector('.plain-icon').getBoundingClientRect();return {plain:getComputedStyle(e).boxShadow==='none'&&getComputedStyle(e).filter==='none',gap:info.left-r.right};});check(tag+' official role check unlit and separated from info '+name,checkMark.plain&&checkMark.gap>=2,checkMark);
+   await page.locator('.verified-mark').waitFor();const checkMark=await page.locator('.verified-mark').evaluate(e=>{const r=e.getBoundingClientRect(),info=e.closest('.stage-header').querySelector('[aria-controls="oc-details-panel"]').getBoundingClientRect();return {plain:getComputedStyle(e).boxShadow==='none'&&getComputedStyle(e).filter==='none',gap:info.left-r.right};});check(tag+' official role check unlit and separated from chat details '+name,checkMark.plain&&checkMark.gap>=2,checkMark);
    if(output)await page.screenshot({path:output+'/'+tag+'-'+name+'-header.png'});
 
   }

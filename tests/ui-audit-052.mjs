@@ -142,7 +142,7 @@ try{
   await page.locator('.friends-qr-actions button').first().click();await page.locator('.friend-qr').waitFor();await shot(page,label+'-qr');await close(page);
   await page.locator('.friends-qr-actions button').last().click();await page.getByRole('dialog').waitFor();await shot(page,label+'-qr-scan');await close(page);await page.locator('.friends-view .feature-close').click();
   await page.locator('.rail-item').filter({has:page.locator('svg.lucide-bell')}).click();await page.locator('.notifications-view').waitFor();await shot(page,label+'-notifications');await page.locator('.notifications-view .feature-close').click();
-  await page.locator('.stage-id-text .plain-icon').click();await page.getByRole('dialog').waitFor();await shot(page,label+'-peer');await close(page);
+  await page.locator('.stage-profile-trigger').click();await page.getByRole('dialog').waitFor();await shot(page,label+'-peer');await close(page);
   await page.locator('.rail-item').filter({has:page.locator('svg.lucide-shield-check')}).click();await page.getByRole('dialog').waitFor();await shot(page,label+'-security');await close(page);
   await page.locator('.rail-item').filter({has:page.locator('svg.lucide-download')}).click();await page.getByRole('dialog').waitFor();await shot(page,label+'-updates');await close(page);
   await page.locator('.rail-item').filter({has:page.locator('svg.lucide-radio')}).click();await page.locator('.p2p-home').waitFor();await shot(page,label+'-community');await page.locator('.p2p-ghost').first().click();

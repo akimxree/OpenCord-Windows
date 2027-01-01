@@ -287,7 +287,7 @@ async function run() {
     // ------------------------------------------------------------ Peer profile viewer
     {
       const { context, page } = await openApp(browser, { width: 1440, height: 900 });
-      const profileTrigger = page.locator('.stage-id-text .plain-icon');
+      const profileTrigger = page.locator('.stage-profile-trigger');
       assert.ok(await profileTrigger.isVisible());
       await profileTrigger.click();
       await page.waitForSelector('.oc-dialog--peer');
@@ -307,7 +307,7 @@ async function run() {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(250);
       assert.equal(await page.locator('.oc-dialog--peer').count(), 0);
-      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('plain-icon')), true, 'focus returns to the profile trigger');
+      assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('stage-profile-trigger')), true, 'focus returns to the profile trigger');
       pass('PC Peer profile: hero cover, large avatar, localized DND badge, about card and facts', `cover ${Math.round(coverHeight)}px; Escape closes and restores focus`);
       await context.close();
     }
@@ -315,7 +315,7 @@ async function run() {
       const { context, page } = await openApp(browser, { width: 390, height: 844, touch: true, mobile: true, android: true });
       await page.locator('.conversation-card').tap();
       await page.waitForTimeout(450);
-      await page.locator('.stage-id-text .plain-icon').tap();
+      await page.locator('.stage-profile-trigger').tap();
       await page.waitForSelector('.oc-dialog--peer');
       await page.waitForTimeout(350);
       const dialog = page.locator('.oc-dialog--peer');

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { useSurfaceEntrance } from '../../hooks/useSurfaceEntrance';
 
 export type ModalSize = 'sm' | 'md' | 'lg' | 'xl';
 
@@ -64,6 +65,7 @@ export function Modal({
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLElement>(null);
+  useSurfaceEntrance(dialogRef,true);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
