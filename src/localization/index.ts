@@ -108,6 +108,7 @@ const ru = {
   'audit.peer': 'собеседник',
   'auth.signingIn': 'ПОДКЛЮЧАЕМСЯ…',
   'auth.signIn': 'ВОЙТИ В OPENCORD',
+  'auth.deviceBindingRequired': 'Устройство не привязано к этой сессии. Ключи шифрования не удаляйте, требуется безопасное восстановление привязки.',
   'auth.footer': 'СЕССИЯ ХРАНИТСЯ В WINDOWS CREDENTIAL MANAGER',
   'presence.online': 'В сети',
   'presence.busy': 'Не беспокоить',
@@ -681,6 +682,7 @@ const en: Record<MessageKey, string> = {
   'audit.peer': 'peer',
   'auth.signingIn': 'CONNECTING…',
   'auth.signIn': 'SIGN IN TO OPENCORD',
+  'auth.deviceBindingRequired': 'This device is not linked to the session. Do not delete encryption keys; the device link needs safe recovery.',
   'auth.footer': 'SESSION IS STORED IN WINDOWS CREDENTIAL MANAGER',
   'presence.online': 'Online',
   'presence.busy': 'Do not disturb',
@@ -1367,6 +1369,7 @@ const EN_BACKEND_ERRORS: Record<string, string> = {
 };
 
 export function localizeError(raw: string): string {
+  if(raw?.includes('OPENCORD_DEVICE_BINDING_REQUIRED'))return t('auth.deviceBindingRequired');
   if (currentLocale !== 'en' || !raw) return raw;
   if (EN_BACKEND_ERRORS[raw]) return EN_BACKEND_ERRORS[raw];
   const http = raw.match(/^Сервер OpenCord вернул ошибку HTTP (.+)\.$/);

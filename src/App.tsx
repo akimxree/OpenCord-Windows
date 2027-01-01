@@ -185,6 +185,22 @@ export default function App() {
   if(authUserIdRef.current!==(authUser?.id??null)){authUserIdRef.current=authUser?.id??null;authEpochRef.current++;}
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
+  const authBusyRef=useRef(false);
+  const authOperationRef=useRef(0);
+  const initialAuthRestoreRef=useRef<Promise<AuthUser|null>|null>(null);
+  const authRecheckRef=useRef<{owner:string;epoch:number;operation:number;promise:Promise<void>}|null>(null);
+  const renderAuthOwner=authUserIdRef.current,renderAuthEpoch=authEpochRef.current,renderAuthOperation=authOperationRef.current;
+  const revalidateAuthSession=(error:string)=>{
+    // Endpoint-specific 401 must not destroy an account/session. Only an
+    // authoritative native restore returning null for this same session can.
+    if(!/HTTP 401|Сессия истекла|Session expired/i.test(error))return;
+    const owner=renderAuthOwner,epoch=renderAuthEpoch,operation=renderAuthOperation;
+    const valid=()=>Boolean(owner&&authUserIdRef.current===owner&&authEpochRef.current===epoch&&authOperationRef.current===operation&&!authBusyRef.current);
+    if(!valid()||!owner)return;
+    const old=authRecheckRef.current;if(old?.owner===owner&&old.epoch===epoch&&old.operation===operation)return;
+    const promise=invoke<AuthUser|null>('auth_restore').then(user=>{if(valid()&&user===null)setAuthUser(null);}).catch(error=>{if(valid()&&String(error).includes('OPENCORD_DEVICE_BINDING_REQUIRED')){setMessagesError(t('auth.deviceBindingRequired'));setNotice(t('auth.deviceBindingRequired'));}/* Other network/temporary errors preserve session. */}).finally(()=>{if(authRecheckRef.current?.promise===promise)authRecheckRef.current=null;});
+    authRecheckRef.current={owner,epoch,operation,promise};
+  };
   const [authError, setAuthError] = useState('');
   const [authRetryAt, setAuthRetryAt] = useState(0);
   const [authRetrySeconds, setAuthRetrySeconds] = useState(0);
@@ -935,8 +951,9 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    invoke<AuthUser | null>('auth_restore')
-      .then((user) => { if (active) { setAuthUser(user); if (user) setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); } })
+    // StrictMode effect replay must not start a second native restore.
+    const restore=initialAuthRestoreRef.current??=invoke<AuthUser|null>('auth_restore');
+    restore.then((user) => { if (active) { setAuthUser(user); if (user) setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); } })
       .catch((error) => { if (active) setAuthError(String(error)); })
       .finally(() => { if (active) setAuthLoading(false); });
     return () => { active = false; };
@@ -1331,7 +1348,7 @@ export default function App() {
   }, [messagesLoading, messages.length, conversationId, peer?.id, callChatOpen]);
 
   useEffect(() => {
-    if (messagesError.includes('Сессия истекла')) setAuthUser(null);
+    revalidateAuthSession(messagesError);
   }, [messagesError]);
 
   // A message is "read" only while the window is visible and focused. Pending
@@ -1355,49 +1372,55 @@ export default function App() {
 
   const submitLogin = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (authBusy || Date.now() < authRetryAt) return;
+    if (authBusyRef.current || Date.now() < authRetryAt) return;
     if (authMode === 'register' && (!/^[a-z][a-z0-9._-]{2,31}$/.test(username) || !/^[\x20-\x7e]{12,128}$/.test(password))) { setAuthError(t('auth.registerInvalid')); return; }
     if (authMode === 'register' && !displayNameDraft.trim()) { setAuthError(t('auth.displayNameRequired')); return; }
     if (authMode === 'recover' && (!recoveryCode.trim() || password.length < 12)) { setAuthError(t('auth.recoverRequirements')); return; }
+    authBusyRef.current=true;const operation=++authOperationRef.current;
     setAuthBusy(true);
     setAuthError('');
     try {
       if (authMode === 'recover') {
         await invoke('auth_recover', { username, code: recoveryCode, newPassword: password });
+        if(authOperationRef.current!==operation)return;
         setAuthMode('login'); setRecoveryCode(''); setPassword(''); setAuthError(t('auth.recoverDone'));
         return;
       }
       const user = authMode === 'register'
         ? await invoke<AuthUser>('auth_register', { username, password, displayName: displayNameDraft.trim() })
         : await invoke<AuthUser>('auth_login', { username, password });
+      if(authOperationRef.current!==operation)return;
       setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online');
       setPassword(''); setDisplayNameDraft('');
     } catch (error) {
+      if(authOperationRef.current!==operation)return;
       const marker = /^OPENCORD_RATE_LIMIT:(\d+)$/.exec(String(error));
       if (marker) { const seconds = Number(marker[1]); setAuthRetryAt(Date.now() + seconds * 1000); setAuthRetrySeconds(seconds); setAuthError(''); }
       else setAuthError(String(error));
-    } finally { setAuthBusy(false); }
+    } finally { if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);} }
   };
   const signOut = async () => {
+    if(authBusyRef.current)return;authBusyRef.current=true;const operation=++authOperationRef.current;
     void voiceCall.end();
     setAuthBusy(true);
     setAuthError('');
     try {
       if(authUser&&outboxLoadedRef.current)await invoke('local_outbox_save',{entries:outboxRef.current,ownerId:authUser.id});
       await invoke('auth_logout');
+      if(authOperationRef.current!==operation)return;
       setAuthUser(null);
       setPassword('');
       setClipboardImage(null);
       setEmojiPickerOpen(false);
     } catch (error) {
-      setAuthError(String(error));
+      if(authOperationRef.current===operation)setAuthError(String(error));
     } finally {
-      setAuthBusy(false);
+      if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);}
     }
   };
 
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
-  if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" onSubmit={submitLogin}>
+  if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" aria-busy={authBusy} onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
     <h1>{t(('auth.heading.' + authMode + '.lead') as MessageKey)} <em>{t(('auth.heading.' + authMode + '.em') as MessageKey)}</em></h1><p>{t(authMode === 'recover' ? 'auth.recoverSubtitle' : authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
     {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" autoCapitalize={authMode === 'register' ? 'none' : undefined} value={username} onChange={(event) => setUsername(authMode === 'register' ? event.target.value.toLowerCase() : event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={authMode === 'register' ? 32 : 64} /></label>
@@ -1406,10 +1429,10 @@ export default function App() {
     {authRetrySeconds > 0 && <div className="auth-error" role="status">{t('auth.retryAfter', { seconds: authRetrySeconds })}</div>}
     {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
     <button className="auth-submit" type="submit" disabled={authBusy || authRetrySeconds > 0 || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
-    {authMode === 'login' && <button type="button" className="auth-switch" onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
+    {authMode === 'login' && <button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
   </form></main>;
 
-  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); if (text.includes('Сессия истекла') || localized.includes('Session expired')) setAuthUser(null); };
+  const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); revalidateAuthSession(text); };
   const changePresence = async (value: string) => {
     const serverStatus = value === 'busy' ? 'dnd' : value === 'offline' ? 'offline' : 'online';
     try { await invoke('presence_set', { status: serverStatus });
@@ -1742,7 +1765,8 @@ export default function App() {
   const addQrFriend=async(username:string)=>{const account=authUser?.id,epoch=authEpochRef.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch;if(username===authUser?.username){setFriendsError(t('qr.self'));return;}setFriendsLoading(true);setFriendsError('');try{const results=await invoke<FriendUser[]>('friends_search',{query:username});if(!current())return;const exact=results.find(user=>user.username===username);if(!exact)throw Error(t('qr.notFound'));await invoke('friends_request',{userId:exact.id,ownerId:account});if(current()){await loadFriends();announce(t('qr.requestSent'));}}catch(error){if(current())setFriendsError(localizeError(String(error)));}finally{if(current())setFriendsLoading(false);}};
   const openFriendChat = async (userId: string, closeCallChat=false) => {
     if(sending||uploading||sendingClipboardImage||clearBusy){announce(t('media.uploadBusy'));return;}
-    const request=++conversationOpenSeq.current,presenceStarted=presenceClockRef.current;
+    const request=++conversationOpenSeq.current,presenceStarted=presenceClockRef.current,owner=authUserIdRef.current,ownerEpoch=authEpochRef.current,operation=authOperationRef.current;
+    const valid=()=>request===conversationOpenSeq.current&&authUserIdRef.current===owner&&authEpochRef.current===ownerEpoch&&authOperationRef.current===operation;
     if(conversationId)chatDraftsRef.current[conversationId]=draft;
     setFriendsError('');
     // The active call stays pinned; the side chat may show the selected friend.
@@ -1754,11 +1778,12 @@ export default function App() {
     setReplyTarget(null); setEditingMessageId(null); setMessageMenu(null);
     try {
       const conversation = await invoke<DirectConversation>('messages_direct', { userId });
+      if(!valid())return;
       if(conversation?.messages)discoverCommunityControls(conversation.messages);
       if(conversation.peer.id!==userId)throw Error('Conversation identity mismatch');
       const epoch=preferenceEpoch.current;
-      void invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}).then(async preference=>{if(request!==conversationOpenSeq.current||authUserIdRef.current!==authUser?.id||epoch!==preferenceEpoch.current||preferenceBusy.current)return;if(preference.hiddenAt||chatHidden(authUser!.id,conversation.conversationId)){preferenceBusy.current=true;preferenceEpoch.current++;try{const reopened=await invoke<ConversationPreferences>('conversation_unhide',{conversationId:conversation.conversationId});if(authUserIdRef.current!==authUser?.id)return;try{localStorage.removeItem(hiddenChatKey(authUser!.id,conversation.conversationId));}catch{}if(reopened)rememberPreferences(conversation.conversationId,reopened);else rememberPreferences(conversation.conversationId,{...preference,hiddenAt:null});}finally{preferenceBusy.current=false;preferenceEpoch.current++;void loadConversationsRef.current();}}else rememberPreferences(conversation.conversationId,preference);}).catch(()=>{});
-      if(request !== conversationOpenSeq.current||authUserIdRef.current!==authUser?.id)return;
+      void invoke<ConversationPreferences>('conversation_preferences',{conversationId:conversation.conversationId}).then(async preference=>{if(!valid()||epoch!==preferenceEpoch.current||preferenceBusy.current)return;if(preference.hiddenAt||chatHidden(authUser!.id,conversation.conversationId)){preferenceBusy.current=true;preferenceEpoch.current++;try{const reopened=await invoke<ConversationPreferences>('conversation_unhide',{conversationId:conversation.conversationId});if(!valid())return;try{localStorage.removeItem(hiddenChatKey(authUser!.id,conversation.conversationId));}catch{}if(reopened)rememberPreferences(conversation.conversationId,reopened);else rememberPreferences(conversation.conversationId,{...preference,hiddenAt:null});}finally{preferenceBusy.current=false;preferenceEpoch.current++;void loadConversationsRef.current();}}else rememberPreferences(conversation.conversationId,preference);}).catch(()=>{});
+      if(!valid())return;
       setDraft(chatDraftsRef.current[conversation.conversationId]||'');
       conversation.messages = conversation.messages.filter(item => visibleAfterClear(conversation.conversationId,item.createdAt));
       const mapped = conversation.messages.map((item) => ({
@@ -1792,7 +1817,7 @@ export default function App() {
       }
       await Promise.all(mapped.filter((item) => item.text.startsWith('📎 ')).map((item) => loadAttachmentsForMessage(item.id)));
       void loadConversationsRef.current();
-    } catch (error) { if(request===conversationOpenSeq.current)setMessagesError(localizeError(String(error))); } finally {if(request===conversationOpenSeq.current)setMessagesLoading(false);}
+    } catch (error) { if(valid())setMessagesError(localizeError(String(error))); } finally {if(valid())setMessagesLoading(false);}
   };
   const friendAction = async (command: string, userId: string) => {
     setFriendsError('');

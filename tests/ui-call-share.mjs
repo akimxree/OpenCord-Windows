@@ -41,7 +41,7 @@ function mockTauri({ self, peer }) {
     invoke: async (cmd, args = {}) => {
       window.__mockCalls.push({ cmd, args });
       switch (cmd) {
-        case 'auth_restore': return self;
+        case 'auth_restore': return window.__expireSession ? null : (window.__loginAs||self);
         case 'auth_login': return window.__loginAs||self;
         case 'messages_direct': if(window.__expireSession)throw 'Сессия истекла'; return args.userId===third.id?{conversationId:'c-extra',peer:third,messages:[]}:{ conversationId: 'c-call', peer, messages: [] };
         case 'messages_history': if(window.__expireSession)throw 'Сессия истекла'; return [];
