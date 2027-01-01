@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -32,6 +32,7 @@ import { RemoteSessionGate } from './components/call/remoteSessionGate';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { useArrivalMotion } from './hooks/useArrivalMotion';
 import { useSurfaceEntrance } from './hooks/useSurfaceEntrance';
+import { useClampedMenu } from './hooks/useClampedMenu';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { sequenceTracks, usePlaybackPreferences, useSequentialPlayback } from './features/chat/sequentialPlayback';
 import { DeferredRecordedVideo } from './features/chat/DeferredRecordedVideo';
@@ -278,6 +279,7 @@ export default function App() {
   const [dismissedHoverActionsFor, setDismissedHoverActionsFor] = useState<string | null>(null);
   const [messageMenu, setMessageMenu] = useState<{ id: string; x: number; y: number; emojiOpen: boolean } | null>(null);
   const messageMenuElementRef=useRef<HTMLDivElement>(null);
+  const chatMenuElementRef=useRef<HTMLDivElement>(null);
   const [deleteConfirmMessageId, setDeleteConfirmMessageId] = useState<string | null>(null);
   // On narrow windows the details panel is an overlay drawer, so it starts
   // collapsed there and opens via the header toggle instead of covering chat.
@@ -286,12 +288,8 @@ export default function App() {
   // an anchored, dismissible sheet below 960px.
   const [inboxOpen, setInboxOpen] = useState(false);
   const [isAndroidRuntime] = useState(detectAndroidRuntime);
-  useLayoutEffect(()=>{
-    if(!messageMenu||isAndroidRuntime)return;const node=messageMenuElementRef.current;if(!node)return;
-    const x=Math.max(8,Math.min(messageMenu.x,window.innerWidth-node.offsetWidth-8));
-    const y=Math.max(8,Math.min(messageMenu.y,window.innerHeight-node.offsetHeight-8));
-    if(x!==messageMenu.x||y!==messageMenu.y){node.style.left=x+'px';node.style.top=y+'px';setMessageMenu(current=>current?.id===messageMenu.id?{...current,x,y}:current);}
-  },[messageMenu?.id,messageMenu?.x,messageMenu?.y,messageMenu?.emojiOpen,isAndroidRuntime]);
+  useClampedMenu(messageMenuElementRef,messageMenu,!isAndroidRuntime);
+  useClampedMenu(chatMenuElementRef,chatMenu,!isAndroidRuntime);
   const [androidScreen, setAndroidScreen] = useState<'list' | 'chat'>('list');
   const [androidDrawerOpen, setAndroidDrawerOpen] = useState(false);
   const inboxModal = useMediaQuery('(max-width: 959px)');
@@ -508,6 +506,7 @@ export default function App() {
   const callStageEntranceRef=useRef<HTMLDivElement>(null);
   useSurfaceEntrance(messageStreamEntranceRef,!!authUser&&!isAndroidRuntime&&!featureViewOpen&&voiceCall.call.status==='idle');
   useSurfaceEntrance(callStageEntranceRef,!isAndroidRuntime&&voiceCall.call.status!=='idle');
+  useSurfaceEntrance(detailsPanelRef,!!authUser&&!isAndroidRuntime&&infoOpen&&!callChatVisible&&!featureViewOpen);
   const dialogIsActive = Boolean(conversationId && windowFocused && activeView === 'chat' && (!isAndroidRuntime || androidScreen === 'chat') && (voiceCall.call.status === 'idle' || callChatOpen));
   const inboxDrawerOpen = inboxSheetModal && inboxOpen;
   const detailsDrawerOpen = detailsModal && infoOpen && !callChatVisible && !featureViewOpen;
@@ -1912,8 +1911,8 @@ export default function App() {
     if (message.deletedAt) return;
     setMessageMenu({
       id: message.id,
-      x: Math.max(8, Math.min(x, window.innerWidth - 210)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 150)),
+      x: isAndroidRuntime?Math.max(8,Math.min(x,window.innerWidth-210)):x,
+      y: isAndroidRuntime?Math.max(8,Math.min(y,window.innerHeight-150)):y,
       emojiOpen: false,
     });
   };
@@ -2358,7 +2357,7 @@ export default function App() {
             if (inboxSheetModal) setInboxOpen(false);
             if (isAndroidRuntime) { setAndroidScreen('chat'); setAndroidDrawerOpen(false); setPreferencesOpen(false); }
           };
-          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem} onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(item.key!=='current')setChatMenu({id:item.key,peerName:itemName,x:Math.min(event.clientX,window.innerWidth-225),y:Math.min(event.clientY,window.innerHeight-110)});}}>
+          return <button key={item.key} type="button" className={'conversation-card' + (item.isActive ? ' conversation-card--active' : '')} aria-current={item.isActive ? 'page' : undefined} onClick={openItem} onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(item.key!=='current')setChatMenu({id:item.key,peerName:itemName,x:event.clientX,y:event.clientY});}}>
             <div className="conversation-card-avatar"><Avatar src={avatarFor(item.peerId)} name={itemName} size="md" status={tone} showStatus={false} /></div>
             <div className="conversation-card-main"><div className="conversation-card-title"><strong>{itemName}</strong>{conversationPreferences[item.key]?.pinned && <Pin size={12} aria-label={t('chat.pinnedChat')} />}<DevBadge username={item.peer.username} /><time>{item.time}</time></div><p>{item.preview || t('inbox.noMessages')}</p><div className="conversation-card-status"><StatusIndicator status={tone} label={presenceLabel(tone)} />{presenceLabel(tone)}</div></div>
           </button>;
@@ -2377,7 +2376,7 @@ export default function App() {
     </aside>
 
     <section className={`conversation-stage${featureViewOpen ? ' conversation-stage--feature' : ''}`} aria-label={featureViewOpen ? undefined : t('chat.stageAria', { name: peerName })}>
-      {communityMounted && <SurfaceHost active={featureViewOpen && activeView === 'community'}><P2PView key={authUser.id+":"+authEpochRef.current} account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} friends={friendsOverview?.friends??[]} controls={communityReceipts} selectedInviteId={selectedCommunityInvite} onSelectedInviteHandled={messageId=>setSelectedCommunityInvite(current=>current===messageId?null:current)} onControlsChanged={()=>void reloadCommunityControls()} onMessageCopyFeedback={success=>announce(t(success?'toast.messageCopied':'toast.messageCopyFailed'))} onClose={() => setActiveView('chat')} /></SurfaceHost>}
+      {communityMounted && <SurfaceHost active={featureViewOpen && activeView === 'community'}><P2PView visible={featureViewOpen&&activeView==="community"} key={authUser.id+":"+authEpochRef.current} account={{ id: authUser.id, username: authUser.username, displayName: authUser.displayName }} friends={friendsOverview?.friends??[]} controls={communityReceipts} selectedInviteId={selectedCommunityInvite} onSelectedInviteHandled={messageId=>setSelectedCommunityInvite(current=>current===messageId?null:current)} onControlsChanged={()=>void reloadCommunityControls()} onMessageCopyFeedback={success=>announce(t(success?'toast.messageCopied':'toast.messageCopyFailed'))} onClose={() => setActiveView('chat')} /></SurfaceHost>}
       {featureViewOpen && activeView === 'friends' && <SurfaceHost active><FriendsView ownUsername={authUser.username} overview={friendsOverview} query={friendsQuery} results={friendsResults} error={friendsError} loading={friendsLoading} onQuery={setFriendsQuery} onSearch={() => void searchFriends()} onAction={(command, userId) => void friendAction(command, userId)} onQrUsername={username=>void addQrFriend(username)} avatarFor={avatarFor} onClose={() => setActiveView('chat')} /></SurfaceHost>}
       {featureViewOpen && activeView === 'notifications' && <SurfaceHost active><NotificationsView notifications={notifications} notifyMessages={notifyMessages} notifyCalls={notifyCalls} notifySounds={notifySounds} soundPreferences={uiSoundPreferences} onUpdateNotification={updateNotification} onVolume={setUiSoundVolume} onCategory={setUiSoundCategory} onMarkRead={markNotificationsRead} onOpen={(item)=>{setNotifications(items=>items.map(previous=>previous.id===item.id?{...previous,read:true}:previous));if(item.kind==='friend')void openFriends();else if(item.kind==='update')void checkUpdates();else {const chat=conversations?.find(row=>row.conversationId===item.conversationId);if(chat)void openFriendChat(chat.peer.id);}}} onClose={() => setActiveView('chat')} /></SurfaceHost>}
       <header className="stage-header">
@@ -2394,7 +2393,7 @@ export default function App() {
         </div>
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} arrivalIds={arrivalMotion.ids} onArrivalFinish={arrivalMotion.finish} onOpenProfile={peer ? () => void openPeerProfile() : undefined} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} bindPlayback={bindPlayback} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedMessages={renderPinnedMessages()} renderCommunityMessage={renderCommunityMessage} onClose={closeCallChat} onReply={beginReply} canCopy={canCopyMessage} onCopy={message=>void copyMessage(message)} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} arrivalIds={arrivalMotion.ids} onArrivalFinish={arrivalMotion.finish} onOpenProfile={peer ? () => void openPeerProfile() : undefined} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} bindPlayback={bindPlayback} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedMessages={renderPinnedMessages()} renderCommunityMessage={renderCommunityMessage} onClose={closeCallChat} onMessageContextMenu={openMessageMenu} onReply={beginReply} canCopy={canCopyMessage} onCopy={message=>void copyMessage(message)} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div> : <>
         <div className="stage-scroll" ref={scrollRef} aria-live="polite" onAnimationEnd={event=>{if(event.animationName==='oc-060-arrival'&&event.target instanceof HTMLElement){const id=event.target.closest('article')?.id;if(id?.startsWith('message-'))arrivalMotion.finish(id.slice(8));}}} onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
@@ -2454,7 +2453,7 @@ export default function App() {
             <button type="button" role="menuitem" onClick={() => beginReply(selected)}><Reply size={15} /> {t('chat.reply')}</button>
             {!selected.pending && !selected.deletedAt && <button type="button" role="menuitem" onClick={() => void toggleMessagePin(selected.id)}>{conversationId && conversationPreferences[conversationId]?.pinnedMessageIds.includes(selected.id) ? <><PinOff size={15}/>{t('chat.unpinMessage')}</> : <><Pin size={15}/>{t('chat.pinMessage')}</>}</button>}
             {canCopyMessage(selected)&&<button type="button" role="menuitem" data-testid="copy-message-menu" onClick={()=>{setMessageMenu(null);void copyMessage(selected);}}><Copy size={15}/> {t('chat.copyMessage')}</button>}
-            {selected.mine && (attachmentsByMessage[selected.id]?.length ?? 0) === 0 && <button type="button" role="menuitem" onClick={() => { setEditingMessageId(selected.id); setEditingDraft(selected.text); setMessageMenu(null); }}><Pencil size={15} /> {t('chat.edit')}</button>}
+            {selected.mine && !callChatVisible && (attachmentsByMessage[selected.id]?.length ?? 0) === 0 && <button type="button" role="menuitem" onClick={() => { setEditingMessageId(selected.id); setEditingDraft(selected.text); setMessageMenu(null); }}><Pencil size={15} /> {t('chat.edit')}</button>}
             {selected.mine && <button type="button" role="menuitem" className="message-context-delete" onClick={() => { setDeleteConfirmMessageId(selected.id); setMessageMenu(null); }}><Trash2 size={15} /> {t('chat.delete')}</button>}
             <button type="button" role="menuitem" className="message-menu-cancel" onClick={() => setMessageMenu(null)}>{t('common.cancel')}</button>
           </div>
@@ -2463,7 +2462,7 @@ export default function App() {
     })()}
     {recordingKind && <MediaMessageRecorder kind={recordingKind} onClose={()=>setRecordingKind(null)} onSend={sendRecordedMessage}/>}
     {voiceCall.busyInvite && <div className="busy-call-popup" role="status"><Phone size={20}/><div><strong>{t('call.busyIncoming')}</strong><span>{conversations?.find(item => item.peer.id === voiceCall.busyInvite?.peerId)?.peer.displayName || t('peer.privateContact')}</span></div><button type="button" className="plain-icon" aria-label={t('common.close')} onClick={voiceCall.dismissBusyInvite}><X size={16}/></button></div>}
-    {chatMenu&&<div className="message-context-menu chat-context-menu" role="menu" style={{left:chatMenu.x,top:chatMenu.y}} onClick={event=>event.stopPropagation()}><div className="message-menu-actions">{(['me','both'] as const).map(mode=><button type="button" role="menuitem" key={mode} onClick={()=>{setClearConfirm({id:chatMenu.id,peerName:chatMenu.peerName,mode,remove:true});setChatMenu(null);}}><Trash2 size={15}/>{t(mode==='me'?'chat.deleteForMe':'chat.deleteForBoth')}</button>)}</div></div>}
+    {chatMenu&&<div ref={chatMenuElementRef} className="message-context-menu chat-context-menu" role="menu" style={{left:chatMenu.x,top:chatMenu.y}} onClick={event=>event.stopPropagation()}><div className="message-menu-actions">{(['me','both'] as const).map(mode=><button type="button" role="menuitem" key={mode} onClick={()=>{setClearConfirm({id:chatMenu.id,peerName:chatMenu.peerName,mode,remove:true});setChatMenu(null);}}><Trash2 size={15}/>{t(mode==='me'?'chat.deleteForMe':'chat.deleteForBoth')}</button>)}</div></div>}
     {clearConfirm && <Modal title={t(clearConfirm.mode==='both'?'chat.clearBothTitle':'chat.clearHistory')} size="sm" closeLabel={t('common.close')} onClose={()=>!clearBusy&&setClearConfirm(null)} footer={<><button type="button" className="oc-btn" onClick={()=>setClearConfirm(null)} disabled={clearBusy}>{t('common.cancel')}</button>{clearConfirm.mode!=='choose'&&<button type="button" className="oc-btn oc-btn--danger" disabled={clearBusy||(!clearConfirm.remove&&conversationId!==clearConfirm.id)} onClick={()=>void clearConversation()}>{t(clearConfirm.mode==='both'?'chat.clearBothConfirmAction':'common.confirm')}</button>}</>}>
       {clearConfirm.mode==='choose'?<div className="clear-history-options"><p>{t('chat.clearChoose',{name:clearConfirm.peerName})}</p><button type="button" className="oc-btn" onClick={()=>setClearConfirm({...clearConfirm,mode:'me'})}>{t('chat.clearOnlyMe')}</button><button type="button" className="oc-btn oc-btn--danger" onClick={()=>setClearConfirm({...clearConfirm,mode:'both'})}>{t('chat.clearBoth')}</button></div>:<p>{clearConfirm.mode==='both'?t('chat.clearBothWarning',{name:clearConfirm.peerName}):t('chat.clearConfirm')}</p>}
     </Modal>}

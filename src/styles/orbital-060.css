@@ -214,3 +214,33 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
 .recorded-video-deferred .oc-btn {display:flex;align-items:center;gap:6px;white-space:normal;min-width:0;max-width:100%;}
 .recorded-video-deferred small {color:var(--oc-danger);font-size:12px;}
 .media-recorder > p {text-align:center;justify-content:center;}
+/* Explicit, symmetric separation of independently outlined cards. */
+.oc-runtime--desktop .context-panel .shared-stat--action {padding:10px 12px!important;gap:12px;min-height:60px;}
+.oc-runtime--desktop .context-panel .shared-stat--action + .shared-stat--action {margin-top:8px;}
+.oc-runtime--desktop .context-panel .shared-stat--action > span:nth-child(2) {min-width:0;overflow-wrap:anywhere;}
+.oc-runtime--desktop .inbox-footer {gap:8px;padding:10px 4px 4px;box-sizing:border-box;flex:none;}
+.oc-runtime--desktop .inbox-footer .footer-plan {padding:10px 12px;border:1px solid var(--oc-border);border-radius:12px;min-width:0;}
+.oc-runtime--desktop .inbox-footer .footer-plan > span:not(.secure-dot) {min-width:0;overflow-wrap:anywhere;}
+.oc-runtime--desktop .inbox-footer .footer-plan > :is(svg,.secure-dot) {flex:none;}
+.oc-runtime--desktop .inbox-footer .footer-user {padding:12px;gap:12px;box-sizing:border-box;min-width:0;min-height:66px;}
+.oc-runtime--desktop .inbox-footer .footer-user .oc-avatar {flex:none;}
+.oc-runtime--desktop .inbox-footer .footer-user .oc-avatar__status {right:-2px;bottom:-2px;}
+
+/* Fixed menus clamp after actual content measurement, including resize and
+   emoji expansion. Never scale/translate the bounding box while animating. */
+.oc-runtime--desktop .message-context-menu:not(.message-context-menu--sheet),.oc-clamped-menu {
+  box-sizing:border-box;min-width:min(236px,calc(100vw - 16px));max-width:min(320px,calc(100vw - 16px));
+  max-height:calc(100dvh - 16px);min-height:0;overflow:auto;overscroll-behavior:contain;
+  animation:oc-060-surface-fade 140ms ease-out;transform:none;
+}
+.oc-clamped-menu button {white-space:normal;overflow-wrap:anywhere;}
+@keyframes oc-060-details-enter {from{opacity:.08;translate:8px 0;}to{opacity:1;translate:0 0;}}
+@media(prefers-reduced-motion:no-preference) {
+  .oc-runtime--desktop > .context-panel.context-panel--open {transition:none;}
+  .oc-runtime--desktop > .context-panel.context-panel--open[data-entrance="pending"] {opacity:.08;translate:8px 0;animation:none!important;}
+  .oc-runtime--desktop > .context-panel.context-panel--open[data-entrance="running"] {animation:oc-060-details-enter 200ms cubic-bezier(.3,.4,.4,1);}
+}
+@media(prefers-reduced-motion:reduce) {
+  .oc-runtime--desktop > .context-panel.context-panel--open,
+  .oc-runtime--desktop .message-context-menu:not(.message-context-menu--sheet),.oc-clamped-menu {animation:none!important;transition:none!important;translate:none;}
+}

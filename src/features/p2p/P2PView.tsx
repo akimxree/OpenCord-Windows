@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useClampedMenu } from '../../hooks/useClampedMenu';
 import { Copy, LockKeyhole, Radio, Volume2 } from 'lucide-react';
 import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudioOutput';
 import { loadIdentity, type P2PIdentity } from './crypto';
@@ -84,12 +86,12 @@ function RemoteAudio({ stream, muted, outputId, onOutputError }: { stream: Media
 }
 
 type CommunityFriend = { id: string; username: string; displayName: string };
-type CommunityProps = { account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
+type CommunityProps = { visible?:boolean; account: AccountProfile; onClose: () => void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
   selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void; onMessageCopyFeedback?: (success:boolean)=>void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onMessageCopyFeedback }: CommunityProps) {
+export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onMessageCopyFeedback }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -105,6 +107,17 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const [messageMenu,setMessageMenu]=useState<{id:string;x:number;y:number}|null>(null);
+  const menuRef=useRef<HTMLDivElement>(null);
+  useClampedMenu(menuRef,messageMenu,visible);
+  useEffect(()=>{
+    if(!visible){setMessageMenu(null);return;}
+    if(!messageMenu)return;
+    const outside=(event:PointerEvent)=>{if(!menuRef.current?.contains(event.target as Node))setMessageMenu(null);};
+    const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();setMessageMenu(null);}};
+    document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',key);
+    return()=>{document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',key);};
+  },[visible,messageMenu]);
   const [roster, setRoster] = useState<RosterMember[]>([]);
   const [roleDefs, setRoleDefs] = useState<RoleDef[]>([]);
   const [files, setFiles] = useState<IncomingFile[]>([]);
@@ -174,6 +187,7 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   }
 
   function resetRoom(): void {
+    setMessageMenu(null);
     stopRoom();
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
     setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
@@ -653,7 +667,9 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
         <div className="p2p-chat-notice"><LockKeyhole size={13} aria-hidden="true" focusable="false" /><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
           {messages.map((entry) => (
-            <div key={entry.id} className="p2p-msg" data-testid="p2p-message">
+            <div key={entry.id} className="p2p-msg" data-testid="p2p-message" tabIndex={copyableUserText(entry.text)!==null?0:undefined}
+              onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(copyableUserText(entry.text)!==null)setMessageMenu({id:entry.id,x:event.clientX,y:event.clientY});}}
+              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))&&copyableUserText(entry.text)!==null){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();setMessageMenu({id:entry.id,x:r.left,y:r.bottom});}}}>
               <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
@@ -893,6 +909,10 @@ export function P2PView({ account, onClose, friends=EMPTY_FRIENDS, controls=EMPT
   return (
     <div className="p2p-overlay" role="region" aria-label={tr("Сообщество","Community")} data-testid="p2p-overlay">
       <div className="p2p-panel">
+        {visible&&messageMenu&&messages.some(entry=>entry.id===messageMenu.id&&copyableUserText(entry.text)!==null)&&createPortal(
+          <div ref={menuRef} className="message-context-menu p2p-message-menu oc-clamped-menu" style={{left:messageMenu.x,top:messageMenu.y}} role="menu" aria-label={t('chat.messageActions')} onClick={event=>event.stopPropagation()}>
+            <div className="message-menu-actions"><button type="button" role="menuitem" autoFocus onClick={()=>{const entry=messages.find(item=>item.id===messageMenu.id);setMessageMenu(null);if(entry)void copyMessage(entry);}}><Copy size={15}/>{t('chat.copyMessage')}</button></div>
+          </div>,document.body)}
         <header className="p2p-header">
           <div className="p2p-brand">
             <span className="p2p-brand-icon" aria-hidden="true"><Radio size={18} /></span>

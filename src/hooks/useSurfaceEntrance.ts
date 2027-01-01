@@ -15,7 +15,7 @@ export function useSurfaceEntrance(ref: RefObject<HTMLElement | null>, active: b
     };
     const end = (event: AnimationEvent) => {
       if ((event.target === node || (node.classList.contains('oc-feature-host') && event.animationName === 'oc-060-panel-enter'))
-        && ['oc-060-panel-enter', 'oc-060-dialog-in', 'oc-060-surface-fade'].includes(event.animationName)) clear();
+        && ['oc-060-panel-enter', 'oc-060-dialog-in', 'oc-060-surface-fade', 'oc-060-details-enter'].includes(event.animationName)) clear();
     };
     const change = () => { if (reduced.matches) clear(); };
     if (!reduced.matches) {
