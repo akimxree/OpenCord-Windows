@@ -13,7 +13,7 @@ argon2 = "0.5"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 hex = "0.4"
-jsonwebtoken = "10.3"
+jsonwebtoken = { version = "10.3", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 hmac = "0.12"
 sha1 = "0.10"
 futures-util = "0.3"
@@ -34,6 +34,12 @@ tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
+# AWS-LC builds assembly from source on Linux. On Windows x86/x64 use the
+# upstream crate's supported packaged NASM fallback if NASM is not installed.
+[target.'cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64")))'.dependencies]
+aws-lc-rs = { version = "1.15", features = ["prebuilt-nasm"] }
+
 [dev-dependencies]
+aws-lc-rs = "1.15"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

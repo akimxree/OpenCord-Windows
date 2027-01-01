@@ -49,19 +49,30 @@ pub async fn unregister(State(state): State<AppState>, headers: HeaderMap, Json(
 #[derive(serde::Serialize)] struct Claims<'a> { iss:&'a str, scope:&'static str, aud:&'a str, iat:usize, exp:usize }
 #[derive(serde::Deserialize)] struct OAuthReply { access_token:String }
 
-async fn access_token(sa:&ServiceAccount) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+/// Sign the service-account assertion using jsonwebtoken's explicit AWS-LC
+/// provider. Keep signing independent of network I/O for offline QA.
+fn oauth_assertion(sa: &ServiceAccount, now: usize) -> Result<String, jsonwebtoken::errors::Error> {
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(sa.private_key.as_bytes())?;
-    let now = chrono::Utc::now().timestamp() as usize;
-    let jwt = jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256), &Claims { iss:&sa.client_email, scope:"https://www.googleapis.com/auth/firebase.messaging", aud:&sa.token_uri, iat:now, exp:now+3600 }, &key)?;
+    jsonwebtoken::encode(&jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256), &Claims { iss:&sa.client_email, scope:"https://www.googleapis.com/auth/firebase.messaging", aud:&sa.token_uri, iat:now, exp:now+3600 }, &key)
+}
+
+async fn access_token(sa:&ServiceAccount) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let jwt = oauth_assertion(sa, chrono::Utc::now().timestamp() as usize)?;
     let client = reqwest::Client::new();
     let response:OAuthReply = client.post(&sa.token_uri).form(&[("grant_type","urn:ietf:params:oauth:grant-type:jwt-bearer"),("assertion",jwt.as_str())]).send().await?.error_for_status()?.json().await?;
     Ok(response.access_token)
 }
 
+fn is_dnd(preference: Option<&str>) -> bool {
+    // Presence maps both incoming busy and dnd to the canonical DB value dnd.
+    preference == Some("dnd")
+}
+
 pub async fn notify_new_message(state:&AppState, recipient:Uuid, conversation:Uuid, sender_name:&str) {
     let active = state.has_active_dialog(recipient, conversation).await;
-    let busy = sqlx::query_scalar::<_, String>("SELECT status_preference FROM users WHERE id=$1")
-        .bind(recipient).fetch_optional(&state.db).await.ok().flatten().as_deref() == Some("busy");
+    let preference = sqlx::query_scalar::<_, String>("SELECT status_preference FROM users WHERE id=$1")
+        .bind(recipient).fetch_optional(&state.db).await.ok().flatten();
+    let busy = is_dnd(preference.as_deref());
     if !push_allowed(active, busy, true) { return; }
     let path = match std::env::var("GOOGLE_APPLICATION_CREDENTIALS") {
         Ok(path) if !path.trim().is_empty() => path,
@@ -101,7 +112,48 @@ pub async fn notify_new_message(state:&AppState, recipient:Uuid, conversation:Uu
 
 #[cfg(test)]
 mod tests {
-    use super::push_allowed;
+    use super::{is_dnd, oauth_assertion, push_allowed, ServiceAccount};
+    use aws_lc_rs::{encoding::{AsDer, Pkcs8V1Der}, rsa::{KeyPair, KeySize}, signature::KeyPair as _};
+    use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
+
+    #[test]
+    fn fcm_oauth_assertion_signs_with_ephemeral_rsa_key() {
+        // Every invocation creates a new local synthetic key. Nothing is
+        // persisted, logged or sent to a service.
+        let key = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let der = AsDer::<Pkcs8V1Der>::as_der(&key).unwrap();
+        let encoded = STANDARD.encode(der.as_ref());
+        let pem_body = encoded.as_bytes().chunks(64).map(|part| std::str::from_utf8(part).unwrap()).collect::<Vec<_>>().join("\n");
+        let sa = ServiceAccount { client_email:"fixture@example.invalid".into(), private_key:format!("-----BEGIN PRIVATE KEY-----\n{pem_body}\n-----END PRIVATE KEY-----\n"), token_uri:"https://oauth.example.invalid/token".into(), project_id:"fixture-only".into() };
+        let now = 1_700_000_000;
+        let jwt = oauth_assertion(&sa, now).unwrap();
+        let parts: Vec<_> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let header: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(header["alg"], "RS256");
+        assert_eq!(claims["iss"], "fixture@example.invalid");
+        assert_eq!(claims["aud"], "https://oauth.example.invalid/token");
+        assert_eq!(claims["scope"], "https://www.googleapis.com/auth/firebase.messaging");
+        assert_eq!(claims["iat"], now);
+        assert_eq!(claims["exp"], now + 3600);
+        let signature = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+        let signing_input = format!("{}.{}", parts[0], parts[1]);
+        // Independent existing ring verification checks the produced RS256
+        // signature against the generated public key and exact compact input.
+        let verification_key = ring::signature::UnparsedPublicKey::new(&ring::signature::RSA_PKCS1_2048_8192_SHA256, key.public_key().as_ref());
+        verification_key.verify(signing_input.as_bytes(), &signature).unwrap();
+    }
+
+    #[test]
+    fn canonical_dnd_suppresses_push_but_normal_and_invisible_do_not() {
+        assert!(is_dnd(Some("dnd")));
+        assert!(!push_allowed(false, is_dnd(Some("dnd")), true));
+        for preference in [Some("online"), Some("offline"), Some("playing"), None] {
+            assert!(!is_dnd(preference));
+            assert!(push_allowed(false, is_dnd(preference), true));
+        }
+    }
 
     #[test]
     fn push_is_suppressed_for_active_dialog_busy_or_disabled_device() {
