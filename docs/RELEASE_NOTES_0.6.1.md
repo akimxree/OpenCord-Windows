@@ -28,7 +28,7 @@
 - Удалённые сообщения, а также истёкшие и использованные защищённые сообщения скрыты из ленты, внутренние записи об удалении предотвращают их повторное появление. Уже открытый одноразовый просмотр не прерывается только из-за отметки об использовании. Устранён повторный значок того же состояния подключения.
 
 ### Проверка
-Проверки на изолированных тестовых аккаунтах подтвердили обычную зашифрованную переписку, таймеры, одноразовые медиа и обновление приложений с сохранением тестовой истории и ключей. Фактическое соединение WebRTC между Windows и OnePlus не установилось, в том числе через временный TURN; последнее изменение пула ICE проверено автоматически, но ещё не на этих устройствах. Подробнее: [результаты проверки](VALIDATION_0.6.1.md).
+Изолированные тесты подтвердили обычную зашифрованную переписку, таймеры, одноразовые медиа и обновление приложений с сохранением тестовой истории и ключей. Повторная фактическая проверка на Windows и OnePlus в локальной сети подтвердила голосовые и видеозвонки, датчик приближения, демонстрацию обеих сторон, удалённое управление по явному разрешению (замечена задержка ввода) и основные функции P2P-сообществ. Соединения между разными сетями и физическая работа TURN после последнего изменения ICE ещё не подтверждены. Подробнее: [результаты проверки](VALIDATION_0.6.1.md).
 
 ## English
 
@@ -56,4 +56,4 @@ OpenCord 0.6.1 expands message controls and addresses issues found during Window
 - Deleted messages and expired or consumed protected rows are hidden from the timeline, with internal tombstones preventing resurrection. A successfully opened one-view viewer is not closed solely by the consumed marker. Duplicate badges for the same connecting state are removed.
 
 ### Validation
-Isolated tests confirmed encrypted messaging, timers, view-once media and upgrading the QA apps while preserving synthetic history and keys. The physical Windows–OnePlus WebRTC connection did not establish, including with a temporary TURN relay; the last ICE-pool correction has automated coverage but has not been physically retested. See [validation results](VALIDATION_0.6.1.md).
+Isolated tests confirmed encrypted messaging, timers, view-once media and upgrading the QA apps while preserving synthetic history and keys. The physical Windows–OnePlus LAN retest confirmed voice/video calls, proximity, sharing in both directions, explicitly approved remote control (input lag observed), and core P2P community features. Cross-network connectivity and physical TURN operation after the latest ICE change remain unverified. See [validation results](VALIDATION_0.6.1.md).

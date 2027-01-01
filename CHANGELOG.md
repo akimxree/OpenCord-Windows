@@ -7,14 +7,14 @@
 - Отложенные и повторяющиеся сообщения с зашифрованной локальной очередью; множественный выбор, копирование и пересылка обычных сообщений с указанием автора по выбору.
 - Запись голоса до 10 минут, видео до 90 секунд, независимые настройки автовоспроизведения и зум только при наличии аппаратной поддержки. Обновлены звуки приложения, но не системные каналы уведомлений Android.
 - Исправления WebRTC, интерфейса, сохранения идентичности и контролей безопасности, оптимизация таймеров и очередей; локализованы сайты и документация. Повторный значок состояния подключения удалён.
-- [Примечания к версии](docs/RELEASE_NOTES_0.6.1.md) · [Проверки и ограничения](docs/VALIDATION_0.6.1.md). Физическое подключение Windows–OnePlus и связанные функции ещё не подтверждены после исправления ICE; P2P может быть недоступен через VPN, фильтрацию UDP или ограничительную NAT.
+- [Примечания к версии](docs/RELEASE_NOTES_0.6.1.md) · [Проверки и ограничения](docs/VALIDATION_0.6.1.md). Фактические звонки, демонстрация, удалённое управление и основные функции P2P-сообществ подтверждены в локальной сети Windows–OnePlus; соединения между разными сетями и TURN ещё не подтверждены. P2P может быть недоступен через VPN, фильтрацию UDP или ограничительную NAT.
 
 ### English
 - Disappearing text, view-once photos, voice and video, copy/forward restrictions and supported platform capture protection. Hide deleted messages and expired/consumed protected rows while retaining internal tombstones.
 - Scheduled/recurring messages with an encrypted local queue; ordinary message multi-select, copy and forward with optional sender attribution.
 - Voice up to 10 minutes, video up to 90 seconds, independent autoplay options and zoom only when supported by hardware. Updated in-app cues, not Android OS notification channel sounds.
 - WebRTC, interface, identity-preservation and security fixes; optimized timers/queues and localized sites/documentation. Remove a duplicate connecting-state badge.
-- [Release notes](docs/RELEASE_NOTES_0.6.1.md) · [Validation and limitations](docs/VALIDATION_0.6.1.md). Physical connected Windows–OnePlus calls and related features remain unverified after the ICE correction; P2P may be unavailable with VPNs, UDP filtering or restrictive NAT.
+- [Release notes](docs/RELEASE_NOTES_0.6.1.md) · [Validation and limitations](docs/VALIDATION_0.6.1.md). Physical Windows–OnePlus LAN calls, sharing, remote control and core P2P community paths were confirmed; cross-network connectivity and TURN remain unverified. P2P may be unavailable with VPNs, UDP filtering or restrictive NAT.
 
 ## [0.6.0] - 2027-01-01
 
