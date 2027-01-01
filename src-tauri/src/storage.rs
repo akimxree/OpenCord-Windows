@@ -345,6 +345,50 @@ pub async fn save_scoped_json<T: Serialize>(
     save_scoped_at(&app.path().app_data_dir().map_err(|_|"Unable to resolve persistent community storage.")?.join("p2p"), slot, &key, max_bytes, value).await
 }
 
+// Schedule queue uses the same authenticated, recoverable encrypted storage,
+// but has its own persistent directory and per-slot process-shared lock.
+fn schedule_dir(app: &tauri::AppHandle) -> Result<PathBuf,String> {
+    Ok(app.path().app_data_dir().map_err(|_|"Unable to resolve persistent schedule storage.")?.join("schedule"))
+}
+fn lock_schedule_at(dir: &Path, slot: &str) -> Result<std::fs::File,String> {
+    if !scoped_slot_valid(slot) { return Err("Invalid encrypted schedule storage slot.".into()); }
+    std::fs::create_dir_all(dir).map_err(|_|"Unable to create schedule storage.")?;
+    let file = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(dir.join(format!("{slot}.lock"))).map_err(|_|"Unable to open schedule lock.")?;
+    // Do not unlink the lock file: another process could have an open handle
+    // to the old inode. Dropping the handle releases the OS lock on crash.
+    file.try_lock().map_err(|_|"Schedule storage is busy; retry shortly.")?;
+    Ok(file)
+}
+pub(crate) fn lock_schedule_slot(app: &tauri::AppHandle, slot: &str) -> Result<std::fs::File,String> {
+    lock_schedule_at(&schedule_dir(app)?,slot)
+}
+
+// Unlike the general community store, a damaged *present* schedule primary
+// must never roll back to an older backup: the old state might omit a claim
+// whose message was already sent. A missing primary is recoverable during
+// the pre-commit rename window, where the claim was not yet returned.
+async fn load_schedule_at<T: DeserializeOwned>(dir: &Path, slot: &str, key: &[u8], max_bytes: usize) -> Result<Option<T>,String> {
+    if !scoped_slot_valid(slot) { return Err("Invalid encrypted schedule storage slot.".into()); }
+    let path=dir.join(slot);
+    match read_scoped_candidate(&path,slot,key,max_bytes).await {
+        Ok(Some(value)) => Ok(Some(value)),
+        Ok(None) => load_scoped_at(dir,slot,key,max_bytes).await,
+        Err(_) => Err("Encrypted schedule storage is damaged; sending is disabled.".into()),
+    }
+}
+
+pub(crate) async fn load_schedule_json<T: DeserializeOwned>(app: &tauri::AppHandle, slot: &str, max_bytes: usize) -> Result<Option<T>,String> {
+    let _guard = CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key = cache_key()?;
+    load_schedule_at(&schedule_dir(app)?,slot,&key,max_bytes).await
+}
+pub(crate) async fn save_schedule_json<T: Serialize>(app: &tauri::AppHandle, slot: &str, max_bytes: usize, value: &T) -> Result<(),String> {
+    let _guard = CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let key = cache_key()?;
+    save_scoped_at(&schedule_dir(app)?,slot,&key,max_bytes,value).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode_cache_key, decode_cached_json};
@@ -442,5 +486,35 @@ mod scoped_storage_tests {
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"damaged");
         tokio::fs::remove_file(path).await.unwrap();
         tokio::fs::remove_dir(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn schedule_storage_is_encrypted_exclusive_and_recovers_claim() {
+        let dir=std::env::temp_dir().join(format!("opencord-schedule-synthetic-{}",uuid::Uuid::new_v4()));
+        let slot="scheduled-messages-v1-account-a.json";
+        let key=[49u8;32];
+        let lock=lock_schedule_at(&dir,slot).unwrap();
+        assert!(lock_schedule_at(&dir,slot).is_err());
+        let old=json!({"v":1,"rows":[{"text":"private synthetic draft","clientId":"stable occurrence","claimId":"first claim"}]});
+        save_scoped_at(&dir,slot,&key,4096,&old).await.unwrap();
+        let bytes=tokio::fs::read(dir.join(slot)).await.unwrap();
+        assert!(bytes.starts_with(SCOPED_MAGIC));
+        assert!(!bytes.windows(b"private synthetic draft".len()).any(|x|x==b"private synthetic draft"));
+        assert!(open_scoped(&bytes,"scheduled-messages-v1-account-b.json",&key,4096).is_err());
+        assert!(open_scoped(&bytes,slot,&[50u8;32],4096).is_err());
+        // Interrupted replacement: after releasing the old process handle,
+        // reopening reads the previous committed occurrence, not a new ID.
+        tokio::fs::rename(dir.join(slot),backup_path(&dir.join(slot))).await.unwrap();
+        drop(lock);
+        let again=lock_schedule_at(&dir,slot).unwrap();
+        assert_eq!(load_schedule_at(&dir,slot,&key,4096).await.unwrap(),Some(old));
+        tokio::fs::write(dir.join(slot),b"damaged primary").await.unwrap();
+        assert!(load_schedule_at::<serde_json::Value>(&dir,slot,&key,4096).await.is_err());
+        tokio::fs::remove_file(dir.join(slot)).await.unwrap();
+        drop(again);
+        // Exact synthetic test directory, no user data.
+        std::fs::remove_file(backup_path(&dir.join(slot))).unwrap();
+        std::fs::remove_file(dir.join(format!("{slot}.lock"))).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }
