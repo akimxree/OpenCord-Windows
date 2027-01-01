@@ -19,8 +19,8 @@ fn valid_metadata(m:&ForwardMetadata)->bool {m.conversation_id!=m.source_convers
 // preserve the file rather than risk deleting data that PostgreSQL actually committed.
 struct PendingFile { path:std::path::PathBuf, keep:bool }
 impl Drop for PendingFile {fn drop(&mut self){if !self.keep{let _=std::fs::remove_file(&self.path);}}}
-async fn response(state:&AppState,message_id:Uuid,attachment_id:Uuid)->Result<UploadResponse,AppError>{
- let message=fetch_message(&state.db,message_id).await?;
+async fn response(state:&AppState,message_id:Uuid,attachment_id:Uuid,client_id:Uuid)->Result<UploadResponse,AppError>{
+ let mut message=fetch_message(&state.db,message_id).await?;message.client_id=Some(client_id);
  let row=sqlx::query("SELECT id,message_id,original_filename,mime_type,size_bytes,created_at FROM attachments WHERE id=$1 AND message_id=$2").bind(attachment_id).bind(message_id).fetch_optional(&state.db).await.map_err(|_|AppError::Internal)?.ok_or(AppError::Conflict)?;
  Ok(UploadResponse{message,attachment:AttachmentDto{id:row.get("id"),message_id:row.get("message_id"),original_filename:row.get("original_filename"),mime_type:row.get("mime_type"),size_bytes:row.get("size_bytes"),created_at:row.get("created_at")}})
 }
@@ -50,7 +50,7 @@ pub async fn forward(State(state):State<AppState>,headers:HeaderMap,body:Body)->
  if let Some(row)=sqlx::query("SELECT m.id,m.conversation_id,m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) AS visible,b.request_sha256,a.id AS attachment_id FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 LEFT JOIN attachment_forward_bindings b ON b.message_id=m.id LEFT JOIN attachments a ON a.message_id=m.id WHERE m.sender_id=$1 AND m.client_id=$2").bind(user).bind(m.client_id).fetch_optional(&mut *tx).await.map_err(|_|AppError::Internal)?{
   let bound:Option<String>=row.get("request_sha256");let attachment:Option<Uuid>=row.get("attachment_id");let id:Uuid=row.get("id");
   if row.get::<Uuid,_>("conversation_id")!=m.conversation_id||!row.get::<bool,_>("visible")||bound.as_deref()!=Some(request_hash.as_str())||attachment!=Some(m.attachment_id){return Err(AppError::Conflict);}
-  tx.rollback().await.map_err(|_|AppError::Internal)?;return Ok((StatusCode::OK,Json(response(&state,id,m.attachment_id).await?)));
+  tx.rollback().await.map_err(|_|AppError::Internal)?;return Ok((StatusCode::OK,Json(response(&state,id,m.attachment_id,m.client_id).await?)));
  }
  if rows.len()!=2{return Err(AppError::NotFound);}
  let source=sqlx::query("SELECT m.content FROM messages m JOIN attachments a ON a.message_id=m.id JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$1 WHERE m.id=$2 AND m.conversation_id=$3 AND a.id=$4 AND m.deleted_at IS NULL AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at) AND NOT EXISTS(SELECT 1 FROM message_lifecycle l WHERE l.message_id=m.id) AND a.original_filename='encrypted-file' AND a.mime_type='application/octet-stream' FOR UPDATE OF m,a,cm").bind(user).bind(m.source_message_id).bind(m.source_conversation_id).bind(m.source_attachment_id).fetch_optional(&mut *tx).await.map_err(|_|AppError::Internal)?.ok_or(AppError::NotFound)?;
@@ -65,7 +65,7 @@ pub async fn forward(State(state):State<AppState>,headers:HeaderMap,body:Body)->
  let members=sqlx::query_scalar::<_,Uuid>("SELECT user_id FROM conversation_members WHERE conversation_id=$1").bind(m.conversation_id).fetch_all(&mut *tx).await.map_err(|_|AppError::Internal)?;
  for recipient in members.iter().filter(|&&id|id!=user){sqlx::query("INSERT INTO message_receipts(message_id,recipient_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(id).bind(recipient).execute(&mut *tx).await.map_err(|_|AppError::Internal)?;}
  pending.keep=true;tx.commit().await.map_err(|_|AppError::Internal)?;
- let result=response(&state,id,m.attachment_id).await?;
+ let result=response(&state,id,m.attachment_id,m.client_id).await?;
  for recipient in members {let active=state.has_active_dialog(recipient,m.conversation_id).await;let _=state.message_events.send(MessageEvent{recipient_id:recipient,conversation_id:m.conversation_id,message:result.message.clone(),event:"message.created",notify:!active&&recipient!=user});}
  Ok((StatusCode::CREATED,Json(result)))
 }
