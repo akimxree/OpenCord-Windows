@@ -9,6 +9,7 @@ use tauri::{Emitter, Manager};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 mod storage;
+mod attachment_io;
 mod e2ee;
 mod protected_lifecycle;
 mod protected_ipc;
@@ -56,7 +57,7 @@ fn validate_api_base(raw: &str, require_https: bool) -> Result<String, String> {
 // The chosen server is stored as JSON in the app data directory. Environment
 // override (development / tests) wins; otherwise the stored choice; otherwise
 // the compiled default. Changing the server clears the session token and the
-// encrypted local cache so accounts, history and E2EE state never mix.
+// scoped encrypted vault access so accounts and servers do not mix.
 
 static APP_DATA_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 static SERVER_URL_CACHE: OnceLock<Mutex<Option<Option<String>>>> = OnceLock::new();
@@ -124,9 +125,9 @@ async fn server_probe(url: String) -> Result<ServerProbeDto, String> {
         Err(_) => return Ok(ServerProbeDto { ok: false, status: 0, ready: false, message: "Сервер недоступен по этому адресу.".to_string() }),
     };
     let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
+    let body = attachment_io::bounded_response(response,64*1024,||Ok(())).await.unwrap_or_default();
     let ready = status == 200
-        && serde_json::from_str::<serde_json::Value>(&body)
+        && serde_json::from_slice::<serde_json::Value>(&body)
             .map(|value| value.get("status").and_then(|v| v.as_str()) == Some("ready"))
             .unwrap_or(false);
     Ok(ServerProbeDto {
@@ -143,38 +144,109 @@ async fn server_probe(url: String) -> Result<ServerProbeDto, String> {
     })
 }
 
+/// This binding is written only while the previous authenticated origin is
+/// still current. The old encrypted files stay exactly where they are.
+const LEGACY_VAULT_BINDING:&str="legacy-vault-origin.json";
+const LEGACY_VAULT_FILES:&[&str]=&["e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
+#[derive(Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyVaultBinding{origin:String}
+fn canonical_origin(base:&str)->Result<String,String>{
+    validate_api_base(base,false)?;
+    Ok(reqwest::Url::parse(base).map_err(|_|"Invalid vault origin.")?.origin().ascii_serialization())
+}
+fn bound_vault_filename(origin:&str,bound:Option<&str>,file:&str)->Result<String,String>{
+    if !LEGACY_VAULT_FILES.contains(&file){return Err("Invalid encrypted vault name.".into());}
+    let normalized=canonical_origin(origin)?;
+    if let Some(bound)=bound{
+        if canonical_origin(bound)?!=bound{return Err("Invalid encrypted vault binding.".into());}
+        if normalized!=bound{return Ok(format!("{}-{}.json",file.trim_end_matches(".json"),transfer_sha256_hex(normalized.as_bytes())));}
+    }
+    Ok(file.to_string())
+}
+fn legacy_vault_files_present(dir:&std::path::Path)->Result<bool,String>{
+    for file in LEGACY_VAULT_FILES{
+        for suffix in ["",".bak",".tmp"]{
+            if dir.join(format!("{file}{suffix}")).try_exists().map_err(|_|"Unable to verify preserved vault files.")?{return Ok(true);}
+        }
+    }
+    Ok(false)
+}
+async fn legacy_binding(app:&tauri::AppHandle)->Result<Option<LegacyVaultBinding>,String>{
+    let binding=storage::load_json::<LegacyVaultBinding>(app,LEGACY_VAULT_BINDING).await?;
+    if let Some(binding)=binding.as_ref(){if canonical_origin(&binding.origin)?!=binding.origin{return Err("Invalid encrypted vault binding.".into());}}
+    Ok(binding)
+}
+async fn ordinary_vault_file(app:&tauri::AppHandle,file:&str)->Result<String,String>{
+    let base=api_base()?;
+    let binding=legacy_binding(app).await?;
+    if api_base()?!=base{return Err("Current server changed.".into());}
+    // An unbound pre-upgrade vault is the current profile's existing store.
+    // Once a switch is requested, its authenticated marker must establish its
+    // old origin before we allow a new server to be selected.
+    bound_vault_filename(&base,binding.as_ref().map(|b|b.origin.as_str()),file)
+}
+fn choose_legacy_origin(previous:&str,verified:Option<&str>,has_legacy:bool)->Result<String,String>{
+    let previous=canonical_origin(previous)?;
+    if has_legacy&&verified!=Some(previous.as_str()){return Err("Не удалось подтвердить исходный сервер зашифрованной истории. Сервер не изменён; не очищайте кэш и не переустанавливайте OpenCord.".into());}
+    Ok(previous)
+}
+async fn bind_legacy_vault_before_switch(app:&tauri::AppHandle,previous:&str)->Result<(),String>{
+    if legacy_binding(app).await?.is_some(){return Ok(());}
+    let dir=app.path().app_data_dir().map_err(|_|"Unable to inspect preserved vault.")?.join("cache");
+    let existing=legacy_vault_files_present(&dir)?;
+    // A truly fresh installation has nothing to bind: creating a critical
+    // marker before the first identity exists would look like missing-key state.
+    if !existing{return Ok(());}
+    let scope=storage::load_json::<AccountCacheSession>(app,CACHE_SESSION_MARKER).await?;
+    let origin=choose_legacy_origin(previous,scope.as_ref().map(|s|s.origin.as_str()),existing)?;
+    storage::save_json(app,LEGACY_VAULT_BINDING,&LegacyVaultBinding{origin}).await
+}
+
 #[tauri::command]
 async fn server_config_set(app: tauri::AppHandle, url: String) -> Result<ServerConfigDto, String> {
-    let base = validate_api_base(&url, true)?;
-    let probe = server_probe(base.clone()).await?;
-    if !probe.ready {
-        return Err(probe.message);
+    let base=validate_api_base(&url,true)?;
+    if std::env::var("OPENCORD_API_BASE").ok().is_some_and(|value|!value.trim().is_empty()){return Err("Server is fixed by the current environment.".into());}
+    let probe=server_probe(base.clone()).await?;
+    if !probe.ready{return Err(probe.message);}
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    let previous=api_base()?;
+    if canonical_origin(&previous)?!=canonical_origin(&base)?{
+        if recovery_intent(&app).await?.is_some(){return Err("Complete or cancel device recovery before changing server.".into());}
+        // Flush dirty state while it is still on the previous origin. Then
+        // bind any old files before allowing the new origin to become current.
+        flush_e2ee_sessions(&app).await?;
+        bind_legacy_vault_before_switch(&app,&previous).await?;
+        match token_entry()?.delete_credential(){Ok(())|Err(keyring::Error::NoEntry)=>{},Err(_)=>return Err("Unable to clear old server credential; server unchanged.".into())}
+        forget_session_token();sessions_cache_clear();decrypted_plaintext_clear();roster_cache_clear();history_cache_clear();
     }
-    let previous = api_base().ok();
-    if previous.as_deref() != Some(base.as_str()) {
-        // Never reuse a session token or local history across servers: drop
-        // both the on-disk cache and every process-local copy that mirrors it.
-        forget_session_token();
-        clear_device_signing_key_cache();
-        clear_device_identity_cache();
-        sessions_cache_clear();
-        decrypted_plaintext_clear();
-        roster_cache_clear();
-        history_cache_clear();
-        if let Ok(entry) = token_entry() { let _ = entry.delete_credential(); }
-        if let Ok(dir) = app.path().app_data_dir() { let _ = tokio::fs::remove_dir_all(dir.join("cache")).await; }
-    }
-    let path = server_config_path().ok_or_else(|| "Каталог данных приложения недоступен.".to_string())?;
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(|_| "Не удалось сохранить адрес сервера.".to_string())?;
-    }
-    let temp = path.with_extension("json.tmp");
-    tokio::fs::write(&temp, serde_json::json!({ "url": base }).to_string()).await.map_err(|_| "Не удалось сохранить адрес сервера.".to_string())?;
-    tokio::fs::rename(&temp, &path).await.map_err(|_| "Не удалось сохранить адрес сервера.".to_string())?;
-    if let Some(cache) = SERVER_URL_CACHE.get() {
-        if let Ok(mut guard) = cache.lock() { *guard = Some(Some(base)); }
-    }
+    let path=server_config_path().ok_or("Server configuration unavailable.")?;
+    if let Some(parent)=path.parent(){tokio::fs::create_dir_all(parent).await.map_err(|_|"Unable to save server configuration.")?;}
+    let temp=path.with_extension("json.tmp");
+    tokio::fs::write(&temp,serde_json::json!({"url":base}).to_string()).await.map_err(|_|"Unable to save server configuration.")?;
+    tokio::fs::rename(&temp,&path).await.map_err(|_|"Unable to save server configuration.")?;
+    let cache=SERVER_URL_CACHE.get_or_init(||Mutex::new(None));
+    *cache.lock().map_err(|_|"Server configuration unavailable.")?=Some(Some(base));
     server_config_dto()
+}
+
+#[cfg(test)]
+mod legacy_vault_origin_tests{
+    use super::*;
+    #[test]
+    fn exact_origin_binding_preserves_legacy_and_never_falls_back_for_new_server(){
+        let a="https://a.example";let b="https://b.example";
+        assert_eq!(choose_legacy_origin(a,Some(a),true).unwrap(),a);
+        assert!(choose_legacy_origin(a,None,true).is_err());
+        assert!(choose_legacy_origin(a,Some(b),true).is_err());
+        assert_eq!(choose_legacy_origin(a,None,false).unwrap(),a);
+        for file in LEGACY_VAULT_FILES{
+            let original=bound_vault_filename(a,Some(a),file).unwrap();let next=bound_vault_filename(b,Some(a),file).unwrap();
+            assert_eq!(original,*file);assert_ne!(original,next);
+            assert_eq!(bound_vault_filename(a,Some(a),file).unwrap(),original);
+            assert!(storage::critical_file(&next));
+        }
+    }
 }
 
 /// Shared HTTP client with a bounded TCP/TLS connect timeout. Individual
@@ -2628,7 +2700,7 @@ async fn load_e2ee_sessions(app: &tauri::AppHandle) -> Result<Vec<E2eeSessionRec
     if let Ok(cache) = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(sessions) = cache.as_ref() { return Ok(sessions.clone()); }
     }
-    let loaded = storage::load_json::<Vec<E2eeSessionRecord>>(app, "e2ee-sessions.json").await?.unwrap_or_default();
+    let loaded = storage::load_json::<Vec<E2eeSessionRecord>>(app,&ordinary_vault_file(app,"e2ee-sessions.json").await?).await?.unwrap_or_default();
     if let Ok(mut cache) = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock() {
         *cache = Some(loaded.clone());
     }
@@ -2655,7 +2727,7 @@ async fn flush_e2ee_sessions(app: &tauri::AppHandle) -> Result<(), String> {
     if E2EE_SESSIONS_DIRTY.swap(false, Ordering::SeqCst) {
         let sessions = E2EE_SESSIONS_CACHE.get_or_init(|| Mutex::new(None)).lock().ok()
             .and_then(|cache| cache.clone()).unwrap_or_default();
-        if let Err(error) = storage::save_json(app, "e2ee-sessions.json", &sessions).await {
+        if let Err(error) = async {let file=ordinary_vault_file(app,"e2ee-sessions.json").await?;storage::save_json(app,&file,&sessions).await}.await {
             E2EE_SESSIONS_DIRTY.store(true, Ordering::SeqCst);
             sessions_result = Err(error);
         }
@@ -3261,7 +3333,7 @@ async fn load_decrypted_plaintext(app: &tauri::AppHandle) -> Result<Vec<Decrypte
     if let Ok(cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_ref() { return Ok(items.clone()); }
     }
-    let loaded = storage::load_json::<Vec<DecryptedPlaintextRecord>>(app, "decrypted-messages.json").await?.unwrap_or_default();
+    let loaded = storage::load_json::<Vec<DecryptedPlaintextRecord>>(app,&ordinary_vault_file(app,"decrypted-messages.json").await?).await?.unwrap_or_default();
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         *cache = Some(loaded.clone());
     }
@@ -3280,9 +3352,9 @@ fn find_plaintext_in_items(items: &[DecryptedPlaintextRecord], conversation_id: 
         .map(|item| item.content.clone())
 }
 
-fn find_plaintext_by_id_in_items(items: &[DecryptedPlaintextRecord], message_id: &str) -> Option<String> {
+fn find_plaintext_by_id_in_items(items: &[DecryptedPlaintextRecord], conversation_id:&str, message_id: &str) -> Option<String> {
     items.iter().rev()
-        .find(|item| item.message_id == message_id && is_usable_plaintext(&item.content))
+        .find(|item| item.conversation_id==conversation_id && item.message_id == message_id && is_usable_plaintext(&item.content))
         .map(|item| item.content.clone())
 }
 
@@ -3331,11 +3403,11 @@ async fn cached_plaintext_record(app: &tauri::AppHandle, conversation_id: &str, 
     find_plaintext_in_items(items, conversation_id, message_id, edited_at)
 }
 
-async fn cached_plaintext_by_id(app: &tauri::AppHandle, message_id: &str) -> Option<String> {
+async fn cached_plaintext_by_id(app: &tauri::AppHandle, conversation_id:&str,message_id: &str) -> Option<String> {
     if load_decrypted_plaintext(app).await.is_err() { return None; }
     let cache = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock().ok()?;
     let items = cache.as_ref()?;
-    find_plaintext_by_id_in_items(items, message_id)
+    find_plaintext_by_id_in_items(items,conversation_id,message_id)
 }
 
 async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &str, message: &MessageDto) {
@@ -3356,7 +3428,7 @@ async fn flush_decrypted_plaintext(app: &tauri::AppHandle) -> Result<(), String>
     if !DECRYPTED_PLAINTEXT_DIRTY.swap(false, Ordering::SeqCst) { return Ok(()); }
     let items = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock().ok()
         .and_then(|cache| cache.clone()).unwrap_or_default();
-    if let Err(error) = storage::save_json(app, "decrypted-messages.json", &items).await {
+    if let Err(error) = async {let file=ordinary_vault_file(app,"decrypted-messages.json").await?;storage::save_json(app,&file,&items).await}.await {
         DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst);
         return Err(error);
     }
@@ -3915,7 +3987,7 @@ async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, me
     // Multi-device (OCMDE1:) replies are a copy of an already consumed ciphertext;
     // their key was spent, so use the decrypted local history cache.
     if reply.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || reply.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX) {
-        if let Some(text) = cached_reply_text(app, message.reply_to_message_id.as_deref()).await {
+        if let Some(text) = cached_reply_text(app,conversation_id,message.reply_to_message_id.as_deref()).await {
             message.reply_to_content = Some(text);
             return Ok(());
         }
@@ -3944,7 +4016,7 @@ async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, me
     }
     // Double Ratchet reply previews are a copy of an already consumed ciphertext;
     // the plaintext is available in the encrypted local history cache.
-    if let Some(text) = cached_reply_text(app, message.reply_to_message_id.as_deref()).await {
+    if let Some(text) = cached_reply_text(app,conversation_id,message.reply_to_message_id.as_deref()).await {
         message.reply_to_content = Some(text);
         return Ok(());
     }
@@ -3953,12 +4025,13 @@ async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, me
 }
 
 /// Plaintext of an earlier message from the encrypted local history cache.
-async fn cached_reply_text(app: &tauri::AppHandle, reply_id: Option<&str>) -> Option<String> {
+async fn cached_reply_text(app: &tauri::AppHandle, conversation_id:&str,reply_id: Option<&str>) -> Option<String> {
     let reply_id = reply_id?;
-    if let Some(text) = cached_plaintext_by_id(app, reply_id).await {
+    if let Some(text) = cached_plaintext_by_id(app,conversation_id,reply_id).await {
         return Some(forward_reply_text(text));
     }
     let cache = history_cache_get(app).await.ok()??;
+    if cache.conversation_id!=conversation_id{return None;}
     let original = cache.messages.iter().find(|item| item.id == reply_id)?;
     if original.content.is_empty() || original.content.starts_with(e2ee::ENVELOPE_PREFIX) || original.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || original.content.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX) {
         return None;
@@ -4536,7 +4609,7 @@ struct E2eeAttachmentKey { attachment_id: String, key: String, #[serde(default)]
 struct AttachmentMarker { text: String, key: String, attachment_id: String, #[serde(default)] filename: String, #[serde(default)] mime_type: String, #[serde(default)] forwarded:Option<ForwardedMetadata> }
 
 async fn load_attachment_keys(app: &tauri::AppHandle) -> Result<Vec<E2eeAttachmentKey>, String> {
-    Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app, "e2ee-attachment-keys.json").await?.unwrap_or_default())
+    Ok(storage::load_json::<Vec<E2eeAttachmentKey>>(app,&ordinary_vault_file(app,"e2ee-attachment-keys.json").await?).await?.unwrap_or_default())
 }
 
 async fn lookup_attachment_key(app: &tauri::AppHandle, attachment_id: &str) -> Result<Option<[u8; 32]>, String> {
@@ -4552,7 +4625,7 @@ async fn store_attachment_key(app: &tauri::AppHandle, attachment_id: &str, key: 
     let mut keys = load_attachment_keys(app).await?;
     keys.retain(|item| item.attachment_id != attachment_id);
     keys.push(E2eeAttachmentKey { attachment_id: attachment_id.to_string(), key: base64::engine::general_purpose::STANDARD.encode(key), filename: filename.to_string(), mime_type: mime_type.to_string() });
-    storage::save_json(app, "e2ee-attachment-keys.json", &keys).await
+    storage::save_json(app,&ordinary_vault_file(app,"e2ee-attachment-keys.json").await?, &keys).await
 }
 
 fn encrypt_attachment_bytes(bytes: &[u8]) -> Result<(Vec<u8>, [u8; 32]), String> {
@@ -4584,7 +4657,7 @@ async fn finalize_decrypted_text(app: &tauri::AppHandle, text: String) -> String
     marker.text
 }
 
-async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, mime_type: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult) -> Result<AttachmentUploadResult, String> {
+async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: &str, filename: &str, mime_type: &str, attachment_id: &str, key: &[u8; 32], uploaded: AttachmentUploadResult,scope:&AccountCacheSession,api_base:&str,token:&str) -> Result<AttachmentUploadResult, String> {
     use base64::Engine;
     let marker = format!("{}{}", ATTACH_MARKER_PREFIX, serde_json::json!({
         "text": format!("📎 {filename}"),
@@ -4593,19 +4666,21 @@ async fn finalize_encrypted_attachment(app: &tauri::AppHandle, conversation_id: 
         "filename": filename,
         "mimeType": mime_type,
     }));
-    let api_base = api_base()?;
-    let token = read_session_token()?;
+    verify_cache_session(scope)?;if !scope.matches(api_base,token){return Err("Current account changed.".into());}if uploaded.message.sender_id!=scope.user_id{return Err("Attachment account mismatch.".into());}
     let identity = device_identity(app).await?;
     let encrypted = encrypt_outgoing_text(app, conversation_id, &api_base, &token, &identity, &marker).await?;
     flush_e2ee_sessions(app).await?;
+    verify_cache_session(scope)?;
     let response = http_client().put(format!("{api_base}/messages/{}", uploaded.message.id))
         .bearer_auth(&token).header("x-opencord-fanout", "self")
         .json(&EditMessageBody { content: &encrypted }).send().await
         .map_err(|_| "Не удалось сохранить E2EE-метаданные вложения.".to_string())?;
     if !response.status().is_success() { return Err(api_error(response.status())); }
     let mut message: MessageDto = response.json().await.map_err(|_| "Сервер вернул некорректный ответ после E2EE-вложения.".to_string())?;
-    decrypt_message_content(app, conversation_id, &mut message).await?;
+    verify_cache_session(scope)?;
+    decrypt_message_content_scoped(app,conversation_id,&mut message,scope).await?;
     flush_e2ee_sessions(app).await?;
+    verify_cache_session(scope)?;
     Ok(AttachmentUploadResult { message, attachment: uploaded.attachment })
 }
 
@@ -4714,10 +4789,13 @@ struct AttachmentUploadResult {
 
 #[tauri::command]
 async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> Result<Option<AttachmentUploadResult>, String> {
+    let scope=current_cache_session(None)?;let origin=api_base()?;let token=read_session_token()?;verify_cache_session(&scope)?;
     let Some(path) = rfd::FileDialog::new().set_title("Выберите файл для OpenCord").pick_file() else {
         return Ok(None);
     };
-    let metadata = tokio::fs::metadata(&path).await
+    verify_cache_session(&scope)?;
+    let file=tokio::fs::File::open(&path).await.map_err(|_|"Unable to read selected file.")?;
+    let metadata = file.metadata().await
         .map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
     const MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
     if metadata.len() == 0 { return Err("Пустые файлы нельзя отправлять.".to_string()); }
@@ -4726,11 +4804,14 @@ async fn attachments_upload(app: tauri::AppHandle, conversation_id: String) -> R
     let filename = path.file_name().and_then(|name| name.to_str())
         .ok_or_else(|| "Не удалось определить имя файла.".to_string())?.to_string();
     let mime_type = mime_guess::from_path(&path).first_or_octet_stream().to_string();
-    let plain = tokio::fs::read(&path).await.map_err(|_| "Не удалось прочитать выбранный файл.".to_string())?;
-    let (encrypted, key) = encrypt_attachment_bytes(&plain)?;
-    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
+    use tokio::io::AsyncReadExt;
+    let mut plain=zeroize::Zeroizing::new(Vec::new());
+    file.take(MAX_FILE_SIZE-63).read_to_end(&mut plain).await.map_err(|_|"Unable to read selected file.")?;
+    if plain.len() as u64!=metadata.len()||plain.len() as u64>MAX_FILE_SIZE-64{return Err("Selected file changed while reading.".into());}
+    verify_cache_session(&scope)?;let (encrypted,key)=attachment_io::encode_upload(plain)?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted,true,&scope,&origin,&token).await?;
     let attachment_id = uploaded.attachment.id.clone();
-    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await.map(Some)
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key,uploaded,&scope,&origin,&token).await.map(Some)
 }
 
 /// Uploads a streaming body through the existing authenticated attachment
@@ -4742,11 +4823,10 @@ async fn upload_attachment_body(
     mime_type: String,
     total: u64,
     encrypted: bool,
-    body: reqwest::Body,
+    body:reqwest::Body,scope:&AccountCacheSession,api_base:&str,token:&str,
 ) -> Result<AttachmentUploadResult, String> {
-    let api_base = api_base()?;
-    let token = read_session_token()?;
-    let response = http_client()
+    verify_cache_session(scope)?;if !scope.matches(api_base,token){return Err("Current account changed.".into());}
+    let response=http_client()
         .post(format!("{api_base}/attachments"))
         .query(&[("conversation_id", conversation_id), ("filename", filename)])
         .bearer_auth(token)
@@ -4762,8 +4842,10 @@ async fn upload_attachment_body(
         }
         return Err(api_error(response.status()));
     }
+    verify_cache_session(scope)?;
     let uploaded: AttachmentUploadResponse = response.json().await
         .map_err(|_| "Сервер вернул некорректный ответ при загрузке.".to_string())?;
+    verify_cache_session(scope)?;
     let _ = app.emit("attachment-upload-progress", 100u8);
     Ok(AttachmentUploadResult { message: uploaded.message, attachment: uploaded.attachment })
 }
@@ -4776,23 +4858,20 @@ async fn upload_attachment_data(
     filename: String,
     mime_type: String,
     file_bytes: Vec<u8>,
-    encrypted: bool,
+    encrypted:bool,scope:&AccountCacheSession,origin:&str,token:&str,
 ) -> Result<AttachmentUploadResult, String> {
-    let total = file_bytes.len();
-    let chunk_size = 64 * 1024;
-    let chunks = futures_util::stream::unfold((file_bytes, 0usize, app.clone()), move |(data, offset, app_handle)| async move {
-        if offset >= data.len() {
-            return None;
-        }
-        let end = (offset + chunk_size).min(data.len());
-        let next = offset + chunk_size;
-        let percent = ((end * 100) / total) as u8;
-        let _ = app_handle.emit("attachment-upload-progress", percent);
-        let chunk = bytes::Bytes::copy_from_slice(&data[offset..end]);
-        Some((Ok::<bytes::Bytes, std::io::Error>(chunk), (data, next, app_handle)))
+    verify_cache_session(scope)?;
+    let total=file_bytes.len();let session=scope.clone();
+    let chunks=futures_util::stream::unfold((bytes::Bytes::from(file_bytes),0usize,0u8,app.clone(),session),move |(data,offset,previous,app_handle,scope)|async move{
+        if offset>=total{return None;}
+        if verify_cache_session(&scope).is_err(){return Some((Err(std::io::Error::other("Current account changed.")),(data,usize::MAX,previous,app_handle,scope)));}
+        let (end,progress)=attachment_io::upload_step(total,offset,previous)?;
+        if let Some(percent)=progress{let _=app_handle.emit("attachment-upload-progress",percent);}
+        let chunk=data.slice(offset..end);
+        Some((Ok::<bytes::Bytes,std::io::Error>(chunk),(data,end,progress.unwrap_or(previous),app_handle,scope)))
     });
     let body = reqwest::Body::wrap_stream(chunks);
-    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, encrypted, body).await
+    upload_attachment_body(app, conversation_id, filename, mime_type, total as u64, encrypted,body,scope,origin,token).await
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 25 * 1024 * 1024;
@@ -4846,6 +4925,7 @@ async fn attachments_upload_clipboard(
     data_base64: String,
 ) -> Result<AttachmentUploadResult, String> {
     use base64::Engine;
+    let scope=current_cache_session(None)?;let origin=api_base()?;let token=read_session_token()?;verify_cache_session(&scope)?;
     let mime_type = mime_type.to_ascii_lowercase();
     let extension = clipboard_image_extension(&mime_type)?;
     // Reject obviously oversized payloads before allocating the decoded buffer
@@ -4866,28 +4946,29 @@ async fn attachments_upload_clipboard(
         return Err("Содержимое файла не соответствует заявленному формату изображения.".to_string());
     }
     let filename = sanitize_clipboard_filename(&filename, extension);
-    let (encrypted, key) = encrypt_attachment_bytes(&bytes)?;
-    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted, true).await?;
+    verify_cache_session(&scope)?;let (encrypted,key)=attachment_io::encode_upload(zeroize::Zeroizing::new(bytes))?;
+    let uploaded = upload_attachment_data(app.clone(), conversation_id.clone(), "encrypted-file".to_string(), "application/octet-stream".to_string(), encrypted,true,&scope,&origin,&token).await?;
     let attachment_id = uploaded.attachment.id.clone();
-    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key, uploaded).await
+    finalize_encrypted_attachment(&app, &conversation_id, &filename, &mime_type, &attachment_id, &key,uploaded,&scope,&origin,&token).await
 }
 
 fn recorded_upload_format(mime_type:&str)->Result<(&'static str,usize),String>{
     match mime_type { "audio/webm"=>Ok(("voice",8*1024*1024)),"video/webm"=>Ok(("video-message",50*1024*1024)),_=>Err("Unsupported recording format.".into()) }
 }
 async fn upload_recorded_bytes(app:tauri::AppHandle,conversation_id:String,mime_type:String,bytes:&[u8],scope:AccountCacheSession)->Result<AttachmentUploadResult,String>{
+    let origin=api_base()?;let token=read_session_token()?;verify_cache_session(&scope)?;
     let (prefix,_)=recorded_upload_format(&mime_type)?;
     if !valid_resource_id(&conversation_id){return Err("Invalid conversation id.".into());}
     let filename=format!("{prefix}-{}.webm",uuid::Uuid::new_v4());
     validate_recorded_media_size(&filename,&mime_type,bytes.len() as u64)?;
     if !recorded_media_magic(bytes,&mime_type){return Err("Invalid WebM recording.".into());}
     verify_cache_session(&scope)?;
-    let (encrypted,key)=encrypt_attachment_bytes(bytes)?;
+    let (encrypted,key)=attachment_io::encode_upload(zeroize::Zeroizing::new(bytes.to_vec()))?;
     verify_cache_session(&scope)?;
-    let uploaded=upload_attachment_data(app.clone(),conversation_id.clone(),"encrypted-file".into(),"application/octet-stream".into(),encrypted,true).await?;
+    let uploaded=upload_attachment_data(app.clone(),conversation_id.clone(),"encrypted-file".into(),"application/octet-stream".into(),encrypted,true,&scope,&origin,&token).await?;
     verify_cache_session(&scope)?;
     let attachment_id=uploaded.attachment.id.clone();
-    let mut result=finalize_encrypted_attachment(&app,&conversation_id,&filename,&mime_type,&attachment_id,&key,uploaded).await?;
+    let mut result=finalize_encrypted_attachment(&app,&conversation_id,&filename,&mime_type,&attachment_id,&key,uploaded,&scope,&origin,&token).await?;
     verify_cache_session(&scope)?;
     result.attachment.original_filename=filename;
     result.attachment.mime_type=mime_type;
@@ -5025,9 +5106,11 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
     if !(mime_type.starts_with("image/") || mime_type.starts_with("video/") || mime_type.starts_with("audio/")) {
         return Err("Предпросмотр доступен только для изображений и видео.".to_string());
     }
+    let id=uuid::Uuid::parse_str(&attachment_id).map_err(|_|"Invalid attachment ID.")?;
     let token = read_session_token()?;
+    let _slot=attachment_io::preview_slot().await?;verify_cache_session(&scope)?;
     let response = http_client()
-        .get(format!("{api_base}/attachments/{attachment_id}"))
+        .get(format!("{api_base}/attachments/{id}"))
         .bearer_auth(token)
         .send().await
         .map_err(|_| "Не удалось загрузить предпросмотр.".to_string())?;
@@ -5037,83 +5120,31 @@ async fn attachments_preview(app: tauri::AppHandle, attachment_id: String, mime_
     if response.content_length().unwrap_or(PREVIEW_LIMIT + 1) > PREVIEW_LIMIT {
         return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
     }
-    let bytes = response.bytes().await
-        .map_err(|_| "Не удалось прочитать файл для предпросмотра.".to_string())?;
-    let bytes = if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
-        decrypt_attachment_bytes(&key, &bytes)?
-    } else {
-        // An OpenCord-encrypted attachment without its key must never be
-        // handed to the UI as if it were the image: that showed garbled
-        // content and could later get cached as a "preview".
-        if bytes.starts_with(ATTACH_FILE_MAGIC) {
-            return Err(ATTACHMENT_KEY_MISSING_ERROR.to_string());
-        }
-        bytes.to_vec()
-    };
-    if bytes.len() as u64 > PREVIEW_LIMIT {
-        return Err("Файл слишком большой для встроенного предпросмотра (лимит 20 MiB).".to_string());
-    }
+    let bytes=attachment_io::bounded_response(response,PREVIEW_LIMIT as usize,||verify_cache_session(&scope)).await?;
+    let key=lookup_attachment_key(&app,&attachment_id).await?;
     verify_cache_session(&scope)?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let bytes=attachment_io::decode_download(bytes,key.as_ref(),ATTACHMENT_KEY_MISSING_ERROR)?;
+    verify_cache_session(&scope)?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(bytes.as_slice());
     Ok(format!("data:{mime_type};base64,{encoded}"))
 }
 
 #[tauri::command]
-async fn attachments_download(app: tauri::AppHandle, attachment_id: String, filename: String,owner_id:Option<String>) -> Result<bool, String> {
+async fn attachments_download(app:tauri::AppHandle,attachment_id:String,filename:String,owner_id:Option<String>)->Result<bool,String>{
     let scope=current_cache_session(owner_id.as_deref())?;
-    let api_base = api_base()?;
-    let token=read_session_token()?;
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("Сохранить вложение")
-        .set_file_name(&filename)
-        .save_file() else {
-            return Ok(false);
-        };
+    let origin=api_base()?;let token=read_session_token()?;verify_cache_session(&scope)?;
+    let _slot=attachment_io::download_slot()?;
+    let id=uuid::Uuid::parse_str(&attachment_id).map_err(|_|"Invalid attachment ID.")?;
+    let Some(path)=rfd::FileDialog::new().set_title("Сохранить вложение").set_file_name(&filename).save_file() else{return Ok(false);};
     verify_cache_session(&scope)?;
-    let response = http_client()
-        .get(format!("{api_base}/attachments/{attachment_id}"))
-        .bearer_auth(token)
-        .send().await
-        .map_err(|_| "Не удалось скачать файл. Проверьте соединение.".to_string())?;
-    verify_cache_session(&scope)?;
-    if !response.status().is_success() {
-        return Err(api_error(response.status()));
-    }
-    if let Some(key) = lookup_attachment_key(&app, &attachment_id).await? {
-        let bytes = response.bytes().await.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
-        let plain = decrypt_attachment_bytes(&key, &bytes)?;
-        verify_cache_session(&scope)?;
-        tokio::fs::write(&path, &plain).await.map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
-        return Ok(true);
-    }
-    // Stream the response to disk with a bounded buffer instead of loading the
-    // entire attachment into RAM via response.bytes().
-    let mut file = tokio::fs::File::create(&path).await
-        .map_err(|_| "Не удалось сохранить файл в выбранное место.".to_string())?;
-    let mut stream = response.bytes_stream();
-    let mut first = true;
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| "Не удалось получить содержимое файла.".to_string())?;
-        if first {
-            first = false;
-            if chunk.starts_with(ATTACH_FILE_MAGIC) {
-                drop(file);
-                let _ = tokio::fs::remove_file(&path).await;
-                return Err(ATTACHMENT_KEY_MISSING_ERROR.to_string());
-            }
-        }
-        if let Err(error) = file.write_all(&chunk).await {
-            drop(file);
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(format!("Не удалось сохранить файл в выбранное место: {error}"));
-        }
-    }
-    if file.flush().await.is_err() {
-        drop(file);
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err("Не удалось сохранить файл в выбранное место.".to_string());
-    }
-    Ok(true)
+    let response=http_client().get(format!("{origin}/attachments/{id}")).bearer_auth(&token).send().await.map_err(|_|"Unable to download attachment.")?;
+    verify_cache_session(&scope)?;if !response.status().is_success(){return Err(api_error(response.status()));}
+    let bytes=attachment_io::bounded_response(response,attachment_io::MAX_DOWNLOAD_BYTES,||verify_cache_session(&scope)).await?;
+    let key=lookup_attachment_key(&app,&attachment_id).await?;verify_cache_session(&scope)?;
+    let bytes=attachment_io::decode_download(bytes,key.as_ref(),ATTACHMENT_KEY_MISSING_ERROR)?;
+    let pending=attachment_io::PendingDestination::prepare(&path,&bytes).await?;
+    let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
+    verify_cache_session(&scope)?;pending.commit().await?;Ok(true)
 }
 
 
@@ -5735,10 +5766,12 @@ mod plaintext_vault_tests {
     }
 
     #[test]
-    fn reply_preview_lookup_is_not_bound_to_a_conversation() {
-        let items = vec![record("m-1", "c-1", "Ответ", None)];
-        assert_eq!(find_plaintext_by_id_in_items(&items, "m-1").as_deref(), Some("Ответ"));
-        assert_eq!(find_plaintext_by_id_in_items(&items, "m-9"), None);
+    fn reply_preview_lookup_is_bound_to_exact_conversation() {
+        let items = vec![record("m-1", "c-1", "Ответ", None),record("m-1","c-other","Other synthetic reply",None)];
+        assert_eq!(find_plaintext_by_id_in_items(&items,"c-1","m-1").as_deref(), Some("Ответ"));
+        assert_eq!(find_plaintext_by_id_in_items(&items,"c-1","m-9"), None);
+        assert_eq!(find_plaintext_by_id_in_items(&items,"c-other","m-1").as_deref(),Some("Other synthetic reply"));
+        assert_eq!(find_plaintext_by_id_in_items(&items,"c-third","m-1"),None);
     }
 
     #[test]

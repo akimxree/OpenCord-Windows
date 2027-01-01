@@ -18,10 +18,14 @@ static CACHE_WRITE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 // The ratchet, signing identity, prekeys and decrypted-file/message keys are
 // not disposable caches. An unreadable record is not an empty installation.
-const CRITICAL_CACHE_FILES:&[&str]=&["device-recovery-intent.json","device-signing-key.json","device-prekeys.json","e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
+const CRITICAL_CACHE_FILES:&[&str]=&["legacy-vault-origin.json","device-recovery-intent.json","device-signing-key.json","device-prekeys.json","e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
 const PRESERVE_ERROR:&str="Защищённое локальное хранилище недоступно. Данные и ключи сохранены; не очищайте кэш и не переустанавливайте OpenCord.";
 static CACHE_ROOT:OnceLock<PathBuf>=OnceLock::new();
-fn critical_file(file:&str)->bool{CRITICAL_CACHE_FILES.contains(&file)}
+pub(crate) fn critical_file(file:&str)->bool{
+    CRITICAL_CACHE_FILES.contains(&file)||["e2ee-sessions-","decrypted-messages-","e2ee-attachment-keys-"].iter().any(|prefix|{
+        file.strip_prefix(prefix).and_then(|v|v.strip_suffix(".json")).is_some_and(|hex|hex.len()==64&&hex.bytes().all(|b|b.is_ascii_hexdigit()))
+    })
+}
 pub(crate) fn protected_state_exists(root:&Path)->Result<bool,String>{
     for file in CRITICAL_CACHE_FILES {
         let path=root.join("cache").join(file);
@@ -964,3 +968,29 @@ pub async fn forward_slot_prepare<T:Serialize>(app:&tauri::AppHandle,slot:&str,v
  save_scoped_at(&dir,slot,&key,512*1024,value).await
 }
 pub async fn forward_slot_clear(app:&tauri::AppHandle,slot:&str)->Result<(),String>{let _guard=CACHE_WRITE_LOCK.get_or_init(||tokio::sync::Mutex::new(())).lock().await;let path=forward_dir(app)?.join(slot);let blob=forward_blob_path(app,slot)?;for candidate in [&path,&backup_path(&path),&temp_path(&path),&blob,&temp_path(&blob)]{match tokio::fs::remove_file(candidate).await{Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(_)=>return Err("Unable to clean completed forward storage.".into())}}Ok(())}
+
+#[cfg(test)]
+mod origin_vault_preservation_regression{
+    use super::*;
+    #[tokio::test]
+    async fn switch_round_trip_retains_original_files_and_same_id_does_not_read_other_origin(){
+        let dir=std::env::temp_dir().join(format!("oc-vault-origin-test-{}",uuid::Uuid::new_v4()));
+        let key=[39u8;32];let a="https://a.example";let b="https://b.example";
+        let a_file=crate::bound_vault_filename(a,Some(a),"decrypted-messages.json").unwrap();
+        let b_file=crate::bound_vault_filename(b,Some(a),"decrypted-messages.json").unwrap();
+        let old=serde_json::json!([{"messageId":"same","conversationId":"same","content":"synthetic-a"}]);
+        let new=serde_json::json!([{"messageId":"same","conversationId":"same","content":"synthetic-b"}]);
+        save_critical_at(&dir,&a_file,&key,&old).await.unwrap();
+        save_critical_at(&dir,"device-signing-key.json",&key,&serde_json::json!({"synthetic":true})).await.unwrap();
+        let stored=tokio::fs::read(dir.join(&a_file)).await.unwrap();
+        let identity=tokio::fs::read(dir.join("device-signing-key.json")).await.unwrap();
+        assert!(load_critical_at::<serde_json::Value>(&dir,&b_file,&key).await.unwrap().is_none());
+        save_critical_at(&dir,&b_file,&key,&new).await.unwrap();
+        assert_eq!(load_critical_at::<serde_json::Value>(&dir,&b_file,&key).await.unwrap(),Some(new));
+        assert_eq!(load_critical_at::<serde_json::Value>(&dir,&a_file,&key).await.unwrap(),Some(old));
+        assert_eq!(tokio::fs::read(dir.join(&a_file)).await.unwrap(),stored);
+        assert_eq!(tokio::fs::read(dir.join("device-signing-key.json")).await.unwrap(),identity);
+        for file in [a_file,b_file,"device-signing-key.json".into()]{tokio::fs::remove_file(dir.join(file)).await.unwrap();}
+        tokio::fs::remove_dir(dir).await.unwrap();
+    }
+}
