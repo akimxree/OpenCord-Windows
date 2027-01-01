@@ -124,9 +124,10 @@
   align-items: center;
   gap: 10px;
   padding: 0 2px 11px;
+  min-height: 44px;
+  box-sizing: border-box;
   border-bottom: 1px solid rgba(255, 255, 255, .07);
 }
-.pc-sidebar-logo { width: 32px; height: 32px; flex: none; border-radius: 9px; }
 .pc-sidebar-workspace > div { display: grid; flex: 1; min-width: 0; gap: 1px; }
 .pc-sidebar-workspace strong { color: var(--oc-text); font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
 .pc-sidebar-workspace small { overflow: hidden; color: var(--oc-muted); font-size: 9px; font-weight: 600; letter-spacing: .09em; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }

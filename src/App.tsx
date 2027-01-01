@@ -2338,7 +2338,6 @@ export default function App() {
       {inboxSheetModal && <div className="oc-sheet-grip oc-sheet-grip--inbox" aria-hidden="true" title={t('sheet.dragToClose')} {...inboxDrag} />}
       {!isAndroidRuntime && <div className="pc-sidebar-head">
         <div className="pc-sidebar-workspace">
-          <img className="pc-sidebar-logo" src="/opencord-icon.png" alt="" />
           <div><strong>OpenCord</strong><small>{t('inbox.privateWorkspace')}</small></div>
           <ChevronDown size={15} aria-hidden="true" />
         </div>

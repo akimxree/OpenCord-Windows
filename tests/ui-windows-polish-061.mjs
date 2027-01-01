@@ -103,6 +103,16 @@ async function footer(page,tag){
  check(tag+' explicit footer connection/profile gap',d.card.y-d.plan.bottom>=7,d);
  check(tag+' profile, connection and avatar inside border',d.card.x>=d.parent.x+4&&d.card.right<=d.parent.right-4&&d.card.bottom<=d.parent.bottom-3&&d.avatar.x-d.card.x>=8+d.outline&&d.avatar.y-d.card.y>=7&&d.avatar.bottom<d.card.bottom-6,d);
  check(tag+' status badge stays within profile border',d.status&&d.status.x>=d.card.x+4&&d.status.right<=d.card.right-4&&d.status.bottom<=d.card.bottom-4,d);
+ const header=await page.locator('.pc-sidebar-workspace').evaluate(el=>{
+   const rect=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height,r.right,r.bottom];};
+   const bar=el.closest('.inbox-panel');
+   return{rail:document.querySelectorAll('.rail-brand img').length,duplicates:bar.querySelectorAll('img[src$="opencord-icon.png"]').length,head:rect(el),name:rect(el.querySelector('strong')),subtitle:rect(el.querySelector('small')),dropdown:rect(el.querySelector('svg')),channel:rect(bar.querySelector('.pc-channel-title > span')),search:rect(bar.querySelector('.conversation-search'))};
+ });
+ check(tag+' exactly one upper-left logo remains in the rail',header.rail===1&&header.duplicates===0,header);
+ check(tag+' workspace name/subtitle align with channel inset and dropdown stays right',Math.abs(header.name[0]-header.subtitle[0])<.5&&Math.abs(header.name[0]-header.channel[0])<.5&&header.dropdown[4]<header.head[4]&&header.head[2]>header.name[2]&&header.head[3]>=43,header);
+ await page.mouse.move(header.dropdown[0]+header.dropdown[2]/2,header.dropdown[1]+header.dropdown[3]/2);await page.waitForTimeout(180);
+ const after=await page.locator('.pc-sidebar-workspace').evaluate(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height,r.right,r.bottom];});
+ check(tag+' workspace header does not jump on pointer hover',after.every((v,i)=>Math.abs(v-header.head[i])<.5),{header,after});
  if(await toggle.count()&&await toggle.getAttribute('aria-expanded')==='true'){await page.keyboard.press('Escape');await page.waitForTimeout(300);}
 }
 async function details(page,tag,reduced){
