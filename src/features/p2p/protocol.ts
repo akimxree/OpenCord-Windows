@@ -56,7 +56,7 @@ export type Invite = {
 export type RosterMember = { pub: string; name: string; username?: string; accountId?: string; roles: string[]; muted?: boolean; inVoice?: boolean; sharing?: boolean };
 export type Roster = { t: 'roster'; roomId: string; epoch: number; members: RosterMember[]; roleDefs?: RoleDef[]; sig: string };
 
-export type ChatEntry = { id: string; from: string; name: string; ts: number; text: string };
+export type ChatEntry = { id: string; from: string; name: string; ts: number; text: string; expiresAt?:number; ttlSeconds?:number; senderAccountId?:string; ttlHostProof?:string };
 /** Only locally authenticated/encrypted records may enter restore(); never
  * deserialize a bearer invitation as this type. */
 export type SavedHostState = {
@@ -77,6 +77,7 @@ export type SavedCommunity = {
   invite: Invite;
   updatedAt: number;
   history: ChatEntry[];
+  ttlPrunedAt?:number;
   hostAccountId?: string;
   /** Present only after authenticated encrypted direct-message answer. */
   hostAccountVerified?: true;
@@ -113,6 +114,36 @@ export function validScheduledEntry(value:unknown,clientId:string):value is Chat
   return Object.keys(e).length===5&&e.id===SCHEDULED_SUFFIX+clientId&&typeof e.from==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(e.from)
     &&typeof e.name==='string'&&e.name.length>0&&e.name.length<=P2P_LIMITS.maxName&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)
     &&safeEpoch(e.ts)&&validScheduledText(e.text);
+}
+
+
+export const TTL_PREFIX='ttl:';
+export const TTL_MIN_SECONDS=5, TTL_MAX_SECONDS=2_592_000;
+export type TtlRequest={roomId:string;senderPub:string;senderAccountId:string;clientId:string;requestedAt:number;ttlSeconds:number;text:string;signature:string};
+export type TtlEntry=ChatEntry&{expiresAt:number;ttlSeconds:number;senderAccountId:string;ttlHostProof:string};
+export type TtlAcceptance={entry:TtlEntry;fresh:boolean};
+export const validTtlSeconds=(n:unknown):n is number=>typeof n==='number'&&Number.isInteger(n)&&n>=TTL_MIN_SECONDS&&n<=TTL_MAX_SECONDS;
+export const isTtlEntry=(e:ChatEntry):boolean=>e.id.startsWith(TTL_PREFIX)||e.expiresAt!==undefined||e.ttlSeconds!==undefined||e.ttlHostProof!==undefined;
+export function ttlRequestPayload(r:Omit<TtlRequest,'signature'>):string{return JSON.stringify(['opencord-p2p-ttl-request-v1',r.roomId,r.senderPub,r.senderAccountId,r.clientId,r.requestedAt,r.ttlSeconds,r.text]);}
+export function ttlEntryPayload(roomId:string,e:TtlEntry):string{return JSON.stringify(['opencord-p2p-ttl-accepted-v1',roomId,e.id,e.from,e.senderAccountId,e.name,e.ts,e.expiresAt,e.ttlSeconds,e.text]);}
+const pubKey=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(v);
+const sigKey=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9+/]{86}==$/.test(v);
+const actor=(v:unknown):v is string=>typeof v==='string'&&v.length>0&&v.length<=128&&!/[\s\u0000-\u001f\u007f-\u009f]/.test(v);
+export function validTtlRequest(value:unknown):value is TtlRequest{
+  if(!value||typeof value!=='object')return false;
+  const r=value as TtlRequest;
+  return Object.keys(r).length===8&&typeof r.roomId==='string'&&/^[a-f0-9]{24}$/.test(r.roomId)&&pubKey(r.senderPub)&&actor(r.senderAccountId)&&validScheduledId(r.clientId)
+    &&safeEpoch(r.requestedAt)&&validTtlSeconds(r.ttlSeconds)&&validScheduledText(r.text)&&sigKey(r.signature);
+}
+export function validTtlEntry(value:unknown):value is TtlEntry{
+  if(!value||typeof value!=='object')return false;
+  const e=value as TtlEntry;
+  return Object.keys(e).length===9&&typeof e.id==='string'&&e.id.startsWith(TTL_PREFIX)&&validScheduledId(e.id.slice(TTL_PREFIX.length))&&pubKey(e.from)
+    &&typeof e.name==='string'&&e.name.length>0&&e.name.length<=P2P_LIMITS.maxName&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)&&safeEpoch(e.ts)
+    &&validScheduledText(e.text)&&safeEpoch(e.expiresAt)&&validTtlSeconds(e.ttlSeconds)&&e.expiresAt===e.ts+e.ttlSeconds*1000&&actor(e.senderAccountId)&&sigKey(e.ttlHostProof);
+}
+export async function verifyTtlEntry(identity:P2PIdentity,roomId:string,hostPub:string,value:unknown,now=Date.now()):Promise<boolean>{
+  return validTtlEntry(value)&&value.expiresAt>now&&value.ts<=now+120_000&&await identity.verify(hostPub,ttlEntryPayload(roomId,value),value.ttlHostProof);
 }
 
 export type IncomingFile = { id: string; name: string; mime: string; size: number; url: string };
@@ -273,7 +304,10 @@ export async function validateSavedCommunity(value: unknown, identity: P2PIdenti
     if (!roster || !host || !guest || guest.accountId !== accountId || (record.hostAccountId !== undefined && host.accountId !== record.hostAccountId))
       throw new Error('Saved community membership is not verified.');
   }
-  return record;
+  const cutoff=Math.max(Date.now(),safeEpoch(record.ttlPrunedAt)?record.ttlPrunedAt!:0);
+  const history:ChatEntry[]=[];let ttlSeen=record.ttlPrunedAt!==undefined;
+  for(const entry of record.history){if(!isTtlEntry(entry)){history.push(entry);continue;}ttlSeen=true;if(await verifyTtlEntry(identity,invite.roomId,invite.hostPub,entry,cutoff))history.push(entry);}
+  return {...record,history,...(ttlSeen?{ttlPrunedAt:cutoff}:{})};
 }
 export async function roomKeyFromInvite(invite: Invite): Promise<CryptoKey> {
   const digest = await crypto.subtle.digest('SHA-256', utf8('opencord-p2p-room-v1|' + invite.secret) as BufferSource);

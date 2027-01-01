@@ -8,6 +8,8 @@ use super::{current_cache_session, verify_cache_session, storage, AccountCacheSe
 
 #[path = "p2p_schedule.rs"]
 pub(crate) mod scheduling;
+#[path = "p2p_ttl.rs"]
+pub(crate) mod disappearing;
 
 const KEY_BYTES_LIMIT: usize = 1024;
 const MAX_PAYLOAD: usize = 512 * 1024;
@@ -217,29 +219,36 @@ pub(crate) async fn p2p_rooms_load(app:AppHandle,account_id:String)->Result<Vec<
     let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     let scope=checked_scope(&account_id)?;
     let slot=scope_slot(&scope,"p2p-rooms-v1")?;
-    let rooms=storage::load_scoped_json::<Vec<Value>>(&app,&slot,MAX_ROOM_BYTES).await?.unwrap_or_default();
+    let mut rooms=storage::load_scoped_json::<Vec<Value>>(&app,&slot,MAX_ROOM_BYTES).await?.unwrap_or_default();
+    let previous=rooms.clone();
+    let pruned=disappearing::prune_room_history(&mut rooms,&previous,now_millis());
     if !rooms.is_empty() {
         let pubkey=public_key(&identity_for_scope(&app,&scope).await?);
         validate_rooms(&rooms,&scope.user_id,&pubkey)?;
     }
     verify_cache_session(&scope)?;
+    if pruned{storage::save_scoped_json(&app,&slot,MAX_ROOM_BYTES,&rooms).await?;}
+    for room in &rooms{disappearing::purge_host_ledger(&app,&scope,room).await?;}
+    verify_cache_session(&scope)?;
     Ok(rooms)
 }
 
 #[tauri::command]
-pub(crate) async fn p2p_rooms_save(app:AppHandle,account_id:String,rooms:Vec<Value>)->Result<(),String> {
+pub(crate) async fn p2p_rooms_save(app:AppHandle,account_id:String,mut rooms:Vec<Value>)->Result<(),String> {
     if rooms.len()>MAX_ROOMS{return Err("Saved P2P community limit reached.".into());}
     let _guard=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;
     let scope=checked_scope(&account_id)?;
     let slot=scope_slot(&scope,"p2p-rooms-v1")?;
     let pubkey=public_key(&identity_for_scope(&app,&scope).await?);
     // Never overwrite unreadable/wrong-owner previous data.
-    if let Some(existing)=storage::load_scoped_json::<Vec<Value>>(&app,&slot,MAX_ROOM_BYTES).await?{
-        validate_rooms(&existing,&scope.user_id,&pubkey)?;
-    }
+    let mut existing=storage::load_scoped_json::<Vec<Value>>(&app,&slot,MAX_ROOM_BYTES).await?.unwrap_or_default();
+    let previous=existing.clone();disappearing::prune_room_history(&mut existing,&previous,now_millis());
+    validate_rooms(&existing,&scope.user_id,&pubkey)?;
+    disappearing::prune_room_history(&mut rooms,&existing,now_millis());
     validate_rooms(&rooms,&scope.user_id,&pubkey)?;
     verify_cache_session(&scope)?;
     storage::save_scoped_json(&app,&slot,MAX_ROOM_BYTES,&rooms).await?;
+    for room in &rooms{disappearing::purge_host_ledger(&app,&scope,room).await?;}
     verify_cache_session(&scope)
 }
 

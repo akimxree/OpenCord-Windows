@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useClampedMenu } from '../../hooks/useClampedMenu';
-import { Copy, LockKeyhole, Radio, Volume2, CalendarClock } from 'lucide-react';
+import { Copy, LockKeyhole, Radio, Volume2, CalendarClock, Timer } from 'lucide-react';
 import { useCommunityAudioOutput, type SinkAudioElement } from './communityAudioOutput';
 import { loadIdentity, type P2PIdentity } from './crypto';
-import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
+import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, isTtlEntry,validTtlEntry,validTtlSeconds,TTL_MIN_SECONDS,TTL_MAX_SECONDS, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { getLocale, useLocale, t } from '../../localization';
@@ -125,6 +125,16 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
   const [roleDefs, setRoleDefs] = useState<RoleDef[]>([]);
   const [files, setFiles] = useState<IncomingFile[]>([]);
   const [draft, setDraft] = useState('');
+
+  const [ttlSeconds,setTtlSeconds]=useState<number|null>(null);
+  const [ttlPanel,setTtlPanel]=useState(false);
+  const [ttlValue,setTtlValue]=useState('60');
+  const [ttlClock,setTtlClock]=useState(Date.now());
+  const [ttlSending,setTtlSending]=useState(false);
+  const ttlSendingRef=useRef(false);
+  const ttlAttempt=useRef<{roomId:string;text:string;ttl:number;clientId:string;requestedAt:number}|null>(null);
+  const resetTtl=()=>{setTtlSeconds(null);setTtlPanel(false);ttlAttempt.current=null;ttlSendingRef.current=false;setTtlSending(false);};
+
   const [busy, setBusy] = useState(false);
   const [media, setMedia] = useState<MediaSnapshot | null>(null);
   const [micInput,setMicInput]=useState('');const micInputRef=useRef('');
@@ -194,7 +204,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     stopRoom();
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
     setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setMedia(null);
-    setDraft(''); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
+    setDraft(''); resetTtl(); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
   }
 
   useEffect(() => {
@@ -233,6 +243,26 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     });
   }
 
+
+  const hasTtl=messages.some(isTtlEntry)||rooms.some(room=>room.history.some(isTtlEntry));
+  useEffect(()=>{
+    if(!hasTtl)return;
+    const tick=()=>{
+      const now=Date.now();setTtlClock(old=>Math.max(old,now));
+      setMessages(items=>items.filter(e=>!isTtlEntry(e)||(validTtlEntry(e)&&e.expiresAt>now)));
+      const scope=scopeRef.current;
+      if(roomsRef.current.some(room=>room.history.some(e=>isTtlEntry(e)&&(!validTtlEntry(e)||e.expiresAt<=now)))){
+        void updateRegistry(scope,current=>current.map(room=>{
+          const cutoff=Math.max(now,room.ttlPrunedAt??0);
+          const history=room.history.filter(e=>!isTtlEntry(e)||(validTtlEntry(e)&&e.expiresAt>cutoff));
+          return history.length===room.history.length?room:{...room,history,ttlPrunedAt:cutoff};
+        })).catch(()=>{});
+      }
+    };
+    tick();const timer=window.setInterval(tick,1000);document.addEventListener('visibilitychange',tick);
+    return()=>{window.clearInterval(timer);document.removeEventListener('visibilitychange',tick);};
+  },[hasTtl,accountId]);
+
   useEffect(() => { if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight; }, [messages]);
 
   function events(scope:number,epoch:number):SessionEvents {
@@ -240,6 +270,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     return {
       onStatus: (text) => {if(live()){setStatus(text);const online=sessionRef.current?.isConnected()??false;setConnected(online);if(!online){const manager=mediaRef.current;if(manager?.isInVoice()||manager?.isVoicePending()||manager?.isMicSwitchPending())manager.leaveVoice();if(manager?.isSharing()||manager?.isScreenPending())manager.stopScreen();manager?.closePeerConnections();}}},
       onMessage: (entry) => {if(live())setMessages(current=>current.some(item=>item.id===entry.id)?current:[...current,entry].slice(-P2P_LIMITS.maxHistory));},
+      onExpired: ids=>{if(live()){const removed=new Set(ids);setMessages(current=>current.filter(e=>!removed.has(e.id)));}},
       onRoster: (members,roles) => {
         if(!live())return;
         setRoster(members);setRoleDefs(roles);setConnected(sessionRef.current?.isConnected()??false);
@@ -265,7 +296,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     navigator.clipboard?.writeText(text).then(()=>setStatus(what+tr(" скопирован."," copied."))).catch(()=>setError(tr("Не удалось скопировать код.","Could not copy the code.")));
   };
   const copyMessage=async(entry:ChatEntry)=>{
-    if(copyableUserText(entry.text)===null)return;const scope=scopeRef.current,epoch=sessionEpoch.current;
+    if(isTtlEntry(entry)||copyableUserText(entry.text)===null)return;const scope=scopeRef.current,epoch=sessionEpoch.current;
     let success=false;try{await copyUserMessage(entry.text);success=true;}catch{/* localized below */}
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId)return;
     if(onMessageCopyFeedback)onMessageCopyFeedback(success);else if(success)setStatus(t('toast.messageCopied'));else setError(t('toast.messageCopyFailed'));
@@ -593,12 +624,25 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     const session = sessionRef.current;
     if (!session || !draft.trim() || myMuted || !myPerm('chat')) return;
     setError('');
-    try { await session.sendText(draft); setDraft(''); } catch (err) { fail(err); }
+    if(ttlSendingRef.current)return;
+    const currentText=draft.trim();
+    if(ttlSeconds!==null){
+      let attempt=ttlAttempt.current;
+      if(!attempt||attempt.roomId!==session.invite.roomId||attempt.text!==currentText||attempt.ttl!==ttlSeconds){
+        attempt={roomId:session.invite.roomId,text:currentText,ttl:ttlSeconds,clientId:crypto.randomUUID(),requestedAt:Date.now()};
+        ttlAttempt.current=attempt;
+      }
+      ttlSendingRef.current=true;setTtlSending(true);
+      try{await session.sendDisappearingText(currentText,ttlSeconds,attempt.clientId,attempt.requestedAt);
+        if(sessionRef.current===session&&ttlAttempt.current===attempt){setDraft('');resetTtl();}
+      }catch(err){if(sessionRef.current===session&&ttlAttempt.current===attempt)fail(err);}
+      finally{if(sessionRef.current===session){ttlSendingRef.current=false;setTtlSending(false);}}
+    }else try { await session.sendText(draft); if(sessionRef.current===session)setDraft(''); } catch (err) { fail(err); }
   };
 
   const sendFile = async (file: File | null) => {
     const session = sessionRef.current;
-    if (!session || !file || myMuted || !myPerm('chat')) return;
+    if (!session || !file || ttlSeconds!==null || ttlSendingRef.current || myMuted || !myPerm('chat')) return;
     setError('');
     try { await session.sendFile(file); setStatus(tr("Файл «","File “") + file.name + tr("» отправлен.","” sent.")); } catch (err) { fail(err); }
   };
@@ -632,7 +676,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
     return()=>onScheduleEndpoint(null);
   },[activeRoomId,connected,canChat,accountId,onScheduleEndpoint]);
   const openCommunitySchedule=()=>{
-    const session=sessionRef.current;if(!onScheduleRequest||!session||!connected||!canChat)return;
+    const session=sessionRef.current;if(!onScheduleRequest||!session||!connected||!canChat||ttlSeconds!==null||ttlSendingRef.current)return;
     const saved=draft,epoch=sessionEpoch.current,owner=activeAccount.current;
     onScheduleRequest(session.invite.roomId,session.invite.title,saved,()=>{if(sessionEpoch.current===epoch&&activeAccount.current===owner)setDraft(value=>value===saved?'':value);});
   };
@@ -684,16 +728,16 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
       <div className="p2p-log" ref={logRef} data-testid="p2p-log">
         <div className="p2p-chat-notice"><LockKeyhole size={13} aria-hidden="true" focusable="false" /><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
-          {messages.map((entry) => (
-            <div key={entry.id} className="p2p-msg" data-testid="p2p-message" tabIndex={copyableUserText(entry.text)!==null?0:undefined}
-              onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(copyableUserText(entry.text)!==null)setMessageMenu({id:entry.id,x:event.clientX,y:event.clientY});}}
-              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))&&copyableUserText(entry.text)!==null){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();setMessageMenu({id:entry.id,x:r.left,y:r.bottom});}}}>
+          {messages.filter(entry=>!isTtlEntry(entry)||(validTtlEntry(entry)&&entry.expiresAt>Math.max(ttlClock,Date.now()))).map((entry) => (
+            <div key={entry.id} className={"p2p-msg"+(isTtlEntry(entry)?" is-ttl":"")} data-testid="p2p-message" tabIndex={!isTtlEntry(entry)&&copyableUserText(entry.text)!==null?0:undefined}
+              onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(!isTtlEntry(entry)&&copyableUserText(entry.text)!==null)setMessageMenu({id:entry.id,x:event.clientX,y:event.clientY});}}
+              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))&&!isTtlEntry(entry)&&copyableUserText(entry.text)!==null){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();setMessageMenu({id:entry.id,x:r.left,y:r.bottom});}}}>
               <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
-                <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span></div>
+                <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span>{validTtlEntry(entry)&&<span className="p2p-ttl-badge" title={tr("Исчезающее сообщение","Disappearing message")}><Timer size={12}/>{Math.max(1,Math.ceil((entry.expiresAt-Math.max(ttlClock,Date.now()))/1000))}{tr(" с","s")}</span>}</div>
                 <div className="p2p-msg-text">{entry.text}</div>
               </div>
-              {copyableUserText(entry.text)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
+              {!isTtlEntry(entry)&&copyableUserText(entry.text)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
             </div>
           ))}
           {files.map((file) => (
@@ -707,11 +751,19 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
           ))}
         </div>
       </div>
+
+      {ttlPanel&&<div className="p2p-ttl-panel" role="group" aria-label={tr("Исчезающее сообщение","Disappearing message")}>
+        <strong><Timer size={15}/>{tr("Исчезающее сообщение","Disappearing message")}</strong>
+        <div className="p2p-ttl-presets">{[5,30,60,3600,86400,604800,2592000].map(seconds=><button type="button" key={seconds} className={Number(ttlValue)===seconds?'is-selected':''} disabled={ttlSending} onClick={()=>setTtlValue(String(seconds))}>{seconds<60?seconds+tr(" с","s"):seconds<3600?seconds/60+tr(" мин","m"):seconds<86400?seconds/3600+tr(" ч","h"):seconds/86400+tr(" д","d")}</button>)}</div>
+        <label>{tr("Время, секунд","Time, seconds")}<input type="number" min={TTL_MIN_SECONDS} max={TTL_MAX_SECONDS} step={1} value={ttlValue} disabled={ttlSending} onChange={event=>setTtlValue(event.target.value)} aria-label={tr("Время исчезновения, секунд","Disappearance time, seconds")}/></label>
+        <small>{tr("Сообщение исчезнет из истории совместимых клиентов. Получатель может сохранить копию.","The message disappears from compatible clients’ history. Recipients can still save a copy.")}</small>
+        <div className="p2p-ttl-actions"><button type="button" disabled={ttlSending} onClick={()=>{setTtlSeconds(null);setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Без таймера","No timer")}</button><button type="button" className="is-selected" disabled={ttlSending||!validTtlSeconds(Number(ttlValue))} onClick={()=>{setTtlSeconds(Number(ttlValue));setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Установить","Apply")}</button></div>
+      </div>}
       <form className="p2p-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
-        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
-        <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected} />
-        {onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
-        <button type="submit" disabled={!draft.trim() || !canChat || !connected}>{tr("Отправить","Send")}</button>
+        <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected || ttlSeconds!==null || ttlSending} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
+        <input value={draft} onChange={(event) => {setDraft(event.target.value);if(!ttlSendingRef.current)ttlAttempt.current=null;}} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected || ttlSending} />
+        <button type="button" className={"p2p-ttl-tool"+(ttlSeconds!==null?" is-active":"")} aria-label={tr("Таймер исчезновения","Disappearing message timer")} title={tr("Таймер исчезновения","Disappearing message timer")} aria-expanded={ttlPanel} aria-pressed={ttlSeconds!==null} disabled={!canChat||!connected||ttlSending} onClick={()=>{setTtlPanel(value=>!value);if(ttlSeconds!==null)setTtlValue(String(ttlSeconds));}}><Timer size={17}/></button>{onScheduleRequest&&<button type="button" className="p2p-schedule-tool" aria-label={tr("Запланировать сообщение","Schedule a message")} title={tr("Запланировать сообщение","Schedule a message")} disabled={!canChat||!connected||ttlSeconds!==null||ttlSending} onClick={openCommunitySchedule}><CalendarClock size={17}/></button>}
+        <button type="submit" disabled={!draft.trim() || !canChat || !connected || ttlSending}>{tr("Отправить","Send")}</button>
       </form>
     </section>
   );
@@ -928,7 +980,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
   return (
     <div className="p2p-overlay" role="region" aria-label={tr("Сообщество","Community")} data-testid="p2p-overlay">
       <div className="p2p-panel">
-        {visible&&messageMenu&&messages.some(entry=>entry.id===messageMenu.id&&copyableUserText(entry.text)!==null)&&createPortal(
+        {visible&&messageMenu&&messages.some(entry=>entry.id===messageMenu.id&&!isTtlEntry(entry)&&copyableUserText(entry.text)!==null)&&createPortal(
           <div ref={menuRef} className="message-context-menu p2p-message-menu oc-clamped-menu" style={{left:messageMenu.x,top:messageMenu.y}} role="menu" aria-label={t('chat.messageActions')} onClick={event=>event.stopPropagation()}>
             <div className="message-menu-actions"><button type="button" role="menuitem" autoFocus onClick={()=>{const entry=messages.find(item=>item.id===messageMenu.id);setMessageMenu(null);if(entry)void copyMessage(entry);}}><Copy size={15}/>{t('chat.copyMessage')}</button></div>
           </div>,document.body)}

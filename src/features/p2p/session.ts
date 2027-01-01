@@ -10,6 +10,7 @@ import {
   createOfferCode, createAnswerCode, verifyOfferCode, verifyAnswerCode, sealEnvelope, verifyEnvelope,
   signRoster, verifyRoster, validScheduledId, scheduledPayload, validScheduledText, validScheduledRequest, validScheduledEntry, SCHEDULED_SUFFIX,
   type ScheduledCommunityRequest, type ScheduledCommunityAcceptance,
+  type TtlRequest,type TtlEntry,type TtlAcceptance,TTL_PREFIX,isTtlEntry,validTtlSeconds,validTtlRequest,validTtlEntry,verifyTtlEntry,ttlRequestPayload,
   type Invite, type OfferCode, type RosterMember, type ChatEntry, type IncomingFile, type RoleDef, type P2PPermission, type SavedCommunity, type Roster,
 } from './protocol';
 
@@ -27,6 +28,9 @@ export type SessionEvents = {
   onRemoved?: (roomId: string) => void;
   onScheduledAccept?: (request:ScheduledCommunityRequest,senderName:string)=>Promise<ScheduledCommunityAcceptance>;
   onScheduledLoad?: (roomId:string)=>Promise<ChatEntry[]>;
+  onExpired?: (ids:string[])=>void;
+  onTtlAccept?: (request:TtlRequest,senderName:string)=>Promise<TtlAcceptance>;
+  onTtlLoad?: (roomId:string)=>Promise<TtlEntry[]>;
 };
 
 type InitialAdmissionAuthorization = { inviteCodes: string[]; answeredOfferCodes: string[] };
@@ -76,6 +80,9 @@ export class P2PSession {
   private readonly voiceState = new Map<string, VoiceFlags>();
   private hostLink: PeerLink | null = null;
   private history: ChatEntry[] = [];
+  private ttlFloor=0;private ttlWallStart=Date.now();private ttlMonoStart=performance.now();private ttlTouched=false;
+  private ttlTimer:ReturnType<typeof setTimeout>|null=null;
+  private ttlPending=new Map<string,{request:TtlRequest;link:PeerLink;timer:ReturnType<typeof setTimeout>;resolve:()=>void;reject:(error:Error)=>void}>();
   private scheduledPending=new Map<string,{request:ScheduledCommunityRequest;link:PeerLink;timer:ReturnType<typeof setTimeout>;resolve:()=>void;reject:(error:Error)=>void}>();
   private files = new Map<string, FileAssembly>();
   private rosterEpoch = 0;
@@ -122,6 +129,7 @@ export class P2PSession {
       const record = await validateSavedCommunity(saved, identity, account.id ?? '');
       if (record.role !== 'guest' || record.hostAccountVerified || record.roomId !== invite.roomId || record.invite.hostPub !== invite.hostPub || record.invite.secret !== invite.secret) throw new Error('Saved community identity mismatch.');
       session.history = record.history.map(entry => ({ ...entry }));
+    session.ttlFloor=record.ttlPrunedAt??0;session.ttlWallStart=Math.max(Date.now(),session.ttlFloor);session.ttlMonoStart=performance.now();session.ttlTouched=record.ttlPrunedAt!==undefined||record.history.some(isTtlEntry);session.pruneTtl();
       session.guestRosterProof = record.guestRosterProof;
       if (record.guestRosterProof) session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
       for (const entry of session.history) events.onMessage({ ...entry });
@@ -139,6 +147,7 @@ export class P2PSession {
     const invite = record.role === 'host' ? await renewHostInvite(identity, record.invite, myName) : record.invite;
     const session = new P2PSession(record.role, identity, account, myName, invite, await roomKeyFromInvite(invite), events);
     session.history = record.history.map(entry => ({ ...entry }));
+    session.ttlFloor=record.ttlPrunedAt??0;session.ttlWallStart=Math.max(Date.now(),session.ttlFloor);session.ttlMonoStart=performance.now();session.ttlTouched=record.ttlPrunedAt!==undefined||record.history.some(isTtlEntry);session.pruneTtl();
     if (record.role === 'host' && record.hostState) {
       session.roleDefs = record.hostState.roleDefs.map(role => ({ ...role, permissions: [...role.permissions] }));
       session.memberRoles.clear();
@@ -149,6 +158,7 @@ export class P2PSession {
       session.rosterEpoch = record.hostState.rosterEpoch;
       session.legacyOfferCompatible = false;
       await session.loadScheduledHistory();
+      await session.loadTtlHistory(true);
     } else if (record.guestRosterProof) {
       session.guestRosterProof = record.guestRosterProof;
       session.rosterEpoch = (JSON.parse(record.guestRosterProof) as Roster).epoch;
@@ -208,7 +218,7 @@ export class P2PSession {
       if(this.closed||this.kicked||!this.isCurrentLink(link))return;
       if(link.pc.connectionState==='failed'||link.pc.connectionState==='closed'){
         if(this.role==='host')this.retireHostLink(link);
-        else{link.channelOpen=false;this.failScheduledPending();this.events.onStatus('Соединение с владельцем потеряно.');}
+        else{link.channelOpen=false;this.failScheduledPending();this.clearTtlPending();this.events.onStatus('Соединение с владельцем потеряно.');}
         this.events.onError('WebRTC-соединение не установлено. Проверьте сеть и повторите подключение.');
       }
     };
@@ -216,11 +226,13 @@ export class P2PSession {
   getSavedCommunity(): SavedCommunity | null {
     if (this.closed || this.kicked || this.deleting || !this.account.id) return null;
     if (this.role === 'guest' && !this.guestRosterProof) return null;
+    this.pruneTtl();
     const saved: SavedCommunity = {
       v: 1, accountId: this.account.id, devicePub: this.identity.pub,
       roomId: this.invite.roomId, title: this.invite.title, role: this.role,
       invite: { ...this.invite }, updatedAt: Date.now(),
       history: this.history.map(entry => ({ ...entry })),
+      ...(this.ttlTouched?{ttlPrunedAt:this.ttlFloor}:{}),
       hostAccountId: this.role === 'host' ? this.account.id : this.hostAccountVerified ? this.expectedHostAccountId : undefined,
     };
     if (this.role === 'host') saved.hostState = {
@@ -293,7 +305,7 @@ export class P2PSession {
         if(wasActive)this.events.onStatus('Участник '+link.name+' отключился.');
         else this.events.onError('Канал подключения закрыт. Участник может повторить подключение.');
       } else if (!this.kicked) {
-        this.failScheduledPending();
+        this.failScheduledPending();this.clearTtlPending();
         this.events.onStatus('Соединение с владельцем сообщества закрыто.');
         this.events.onError('Соединение закрыто. Повторите подключение.');
       }
@@ -597,6 +609,8 @@ export class P2PSession {
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
       const inner=verified.inner;
+      if(inner.t==='ttl-request'){if(validTtlRequest(inner.request))try{await this.acceptTtl(inner.request,link);}catch{/* no ack for failed/unsafe acceptance */}return;}
+      if(inner.t==='ttl-accepted')return;
       if(inner.t==='scheduled-request'){if(validScheduledRequest(inner.request))try{await this.acceptScheduled(inner.request,link);}catch{/* no ack for failed/unsafe acceptance */}return;}
       if(inner.t==='scheduled-accepted')return;
       if(inner.t==='admin'||(inner.t==='rtc'&&inner.kind==='state')){await this.handleInner(inner);return;}
@@ -621,6 +635,8 @@ export class P2PSession {
       if (sender !== this.invite.hostPub && !this.rosterHas(sender)) return;
       if (this.seen.has(verified.envelope.id)) return;
       this.seen.add(verified.envelope.id);
+      if(verified.inner.t==='ttl-accepted'){if(sender===this.invite.hostPub)await this.receiveTtlAcceptance(verified.inner,link);return;}
+      if(verified.inner.t==='ttl-request')return;
       if(verified.inner.t==='scheduled-accepted'){if(sender===this.invite.hostPub)await this.receiveScheduledAcceptance(verified.inner,link);return;}
       if(verified.inner.t==='scheduled-request')return;
       await this.handleInner(verified.inner);
@@ -671,7 +687,7 @@ export class P2PSession {
       return;
     }
     if (inner.t === 'chat') {
-      if(typeof inner.id==='string'&&inner.id.startsWith(SCHEDULED_SUFFIX))return false;
+      if(typeof inner.id==='string'&&(inner.id.startsWith(SCHEDULED_SUFFIX)||inner.id.startsWith(TTL_PREFIX)))return false;
       if (!this.canPublish(from,'chat')) return;
       const text = String(inner.text ?? '').slice(0, P2P_LIMITS.maxText);
       if (!text) return;
@@ -852,6 +868,100 @@ export class P2PSession {
   }
 
 
+
+  private ttlNow():number{return Math.max(Date.now(),this.ttlWallStart+Math.max(0,performance.now()-this.ttlMonoStart),this.ttlFloor);}
+  private clearTtlPending():void{
+    for(const pending of this.ttlPending.values()){clearTimeout(pending.timer);pending.reject(new Error('Disappearing message delivery is unconfirmed.'));}
+    this.ttlPending.clear();
+  }
+  private pruneTtl():void{
+    this.ttlFloor=Math.floor(this.ttlNow());
+    const expired=this.history.filter(e=>isTtlEntry(e)&&(!validTtlEntry(e)||e.expiresAt<=this.ttlFloor)).map(e=>e.id);
+    if(expired.length){const ids=new Set(expired);this.history=this.history.filter(e=>!ids.has(e.id));this.events.onExpired?.(expired);}
+    if(this.ttlTimer!==null){clearTimeout(this.ttlTimer);this.ttlTimer=null;}
+    if(this.closed||this.kicked||this.deleting)return;
+    const soonest=this.history.reduce((min,e)=>validTtlEntry(e)?Math.min(min,e.expiresAt):min,Infinity);
+    if(Number.isFinite(soonest)){
+      this.ttlTimer=setTimeout(()=>{
+        this.ttlTimer=null;this.pruneTtl();void this.persist();
+        if(this.role==='host')void this.loadTtlHistory(false);
+      },Math.max(1,Math.min(60_000,soonest-this.ttlFloor)));
+    }
+  }
+  private async loadTtlHistory(merge:boolean):Promise<void>{
+    try{
+      const latest=this.events.onTtlLoad?await this.events.onTtlLoad(this.invite.roomId):
+        await invoke<TtlEntry[]>('p2p_ttl_load',{accountId:this.account.id,roomId:this.invite.roomId});
+      if(!merge||!this.scheduledLive()||!Array.isArray(latest)||latest.length>P2P_LIMITS.maxHistory)return;
+      const merged=new Map(this.history.map(e=>[e.id,e]));
+      for(const entry of latest)if(await verifyTtlEntry(this.identity,this.invite.roomId,this.invite.hostPub,entry,this.ttlNow())&&this.scheduledLive())merged.set(entry.id,entry);
+      if(!this.scheduledLive())return;
+      this.history=[...merged.values()].sort((a,b)=>a.ts-b.ts).slice(-P2P_LIMITS.maxHistory);
+      this.ttlTouched=this.ttlTouched||this.history.some(isTtlEntry);this.pruneTtl();
+    }catch{/* ordinary community chat does not depend on TTL ledger support */}
+  }
+  private rememberTtl(entry:TtlEntry):void{
+    this.ttlTouched=true;this.pruneTtl();
+    if(!this.scheduledLive()||entry.expiresAt<=this.ttlNow()||this.history.some(e=>e.id===entry.id))return;
+    this.history.push({...entry});if(this.history.length>P2P_LIMITS.maxHistory)this.history=this.history.slice(-P2P_LIMITS.maxHistory);
+    this.events.onMessage({...entry});this.pruneTtl();void this.persist();
+  }
+  private async acceptTtl(request:TtlRequest,link?:PeerLink):Promise<void>{
+    if(this.role!=='host'||!this.scheduledLive()||!validTtlRequest(request)||request.roomId!==this.invite.roomId)throw new Error('Disappearing message cannot send now.');
+    const sender=request.senderPub;
+    const authorized=()=>this.scheduledLive()&&this.canPublish(sender,'chat')&&!this.banned.has(sender)&&
+      (link?this.isCurrentLink(link)&&this.peers.get(sender)===link&&link.channelOpen&&link.pub===sender&&
+        link.verifiedAccountId===request.senderAccountId&&this.memberAccounts.get(sender)===request.senderAccountId:
+        sender===this.identity.pub&&request.senderAccountId===this.account.id);
+    if(!authorized()||!(await this.identity.verify(sender,ttlRequestPayload(request),request.signature))||!authorized())throw new Error('Disappearing message sender not authorized.');
+    let accepted:TtlAcceptance;
+    try{
+      accepted=this.events.onTtlAccept?await this.events.onTtlAccept(request,link?.name??this.myName):
+        await invoke<TtlAcceptance>('p2p_ttl_accept',{accountId:this.account.id,request,senderName:link?.name??this.myName});
+      const e=accepted?.entry;
+      if(!accepted||typeof accepted.fresh!=='boolean'||!validTtlEntry(e)||e.id!==TTL_PREFIX+request.clientId||e.from!==sender||
+          e.senderAccountId!==request.senderAccountId||e.text!==request.text||e.ttlSeconds!==request.ttlSeconds||
+          !(await verifyTtlEntry(this.identity,this.invite.roomId,this.identity.pub,e,this.ttlNow())))throw new Error('Invalid disappearing acceptance.');
+    }catch{throw new Error('Disappearing message delivery is unconfirmed.');}
+    if(!this.scheduledLive()||accepted.entry.expiresAt<=this.ttlNow())throw new Error('Disappearing message expired.');
+    if(accepted.fresh)this.rememberTtl(accepted.entry);
+    const envelope=await sealEnvelope(this.identity,this.roomKey,{t:'ttl-accepted',roomId:this.invite.roomId,clientId:request.clientId,requestedAt:request.requestedAt,entry:accepted.entry,from:this.identity.pub});
+    if(!this.scheduledLive()||accepted.entry.expiresAt<=this.ttlNow())throw new Error('Disappearing message expired.');
+    if(accepted.fresh)this.broadcast(JSON.stringify(envelope));
+    else if(link&&this.isCurrentLink(link)&&link.channelOpen&&link.dc)try{link.dc.send(JSON.stringify(envelope));}catch{/* same ID retry */}
+  }
+  private async receiveTtlAcceptance(inner:Record<string,unknown>,link:PeerLink):Promise<void>{
+    if(this.role!=='guest'||!this.scheduledLive()||!this.hostAccountVerified||this.hostLink!==link||!link.channelOpen||
+      inner.from!==this.invite.hostPub||inner.roomId!==this.invite.roomId||!validScheduledId(inner.clientId)||!Number.isSafeInteger(inner.requestedAt)||
+      !validTtlEntry(inner.entry)||inner.entry.id!==TTL_PREFIX+inner.clientId||
+      !(await verifyTtlEntry(this.identity,this.invite.roomId,this.invite.hostPub,inner.entry,this.ttlNow()))||
+      !this.scheduledLive()||this.hostLink!==link||!link.channelOpen)return;
+    const entry=inner.entry,pending=this.ttlPending.get(inner.clientId);
+    if(entry.from===this.identity.pub){
+      if(entry.senderAccountId!==this.account.id||!pending||pending.link!==link||pending.request.requestedAt!==inner.requestedAt||
+        pending.request.text!==entry.text||pending.request.ttlSeconds!==entry.ttlSeconds)return;
+      this.ttlPending.delete(inner.clientId);clearTimeout(pending.timer);this.rememberTtl(entry);pending.resolve();
+    }else this.rememberTtl(entry);
+  }
+  async sendDisappearingText(text:string,ttlSeconds:number,clientId:string=crypto.randomUUID(),requestedAt:number=Date.now()):Promise<void>{
+    if(!this.scheduledLive()||!this.isConnected()||!this.canPublish(this.identity.pub,'chat')||!validScheduledId(clientId)||
+      !validTtlSeconds(ttlSeconds)||!Number.isSafeInteger(requestedAt)||requestedAt<0||!validScheduledText(text.trim()))throw new Error('Disappearing message cannot send now.');
+    if(this.role==='guest'&&(!this.hostAccountVerified||!this.hostLink?.channelOpen||!this.hostLink.dc))throw new Error('Authenticated community owner is unavailable.');
+    const body={roomId:this.invite.roomId,senderPub:this.identity.pub,senderAccountId:this.account.id!,clientId,requestedAt,ttlSeconds,text:text.trim()};
+    const request:TtlRequest={...body,signature:await this.identity.sign(ttlRequestPayload(body))};
+    if(!this.scheduledLive()||!this.isConnected()||!this.canPublish(this.identity.pub,'chat'))throw new Error('Disappearing message cannot send now.');
+    if(this.role==='host'){await this.acceptTtl(request);return;}
+    const link=this.hostLink;
+    if(!link?.dc||!link.channelOpen||!this.hostAccountVerified||this.ttlPending.has(clientId)||this.ttlPending.size>=16)throw new Error('Disappearing message cannot send now.');
+    const envelope=await sealEnvelope(this.identity,this.roomKey,{t:'ttl-request',request,from:this.identity.pub});
+    if(!this.scheduledLive()||this.hostLink!==link||!link.channelOpen||link.dc.readyState!=='open'||this.ttlPending.has(clientId))throw new Error('Disappearing message cannot send now.');
+    await new Promise<void>((resolve,reject)=>{
+      const timer=setTimeout(()=>{if(this.ttlPending.get(clientId)?.timer===timer)this.ttlPending.delete(clientId);reject(new Error('Disappearing message delivery is unconfirmed.'));},12_000);
+      this.ttlPending.set(clientId,{request,link,timer,resolve,reject});
+      try{link.dc!.send(JSON.stringify(envelope));}catch{clearTimeout(timer);this.ttlPending.delete(clientId);reject(new Error('Disappearing message delivery is unconfirmed.'));}
+    });
+  }
+
   async sendText(text: string): Promise<void> {
     if (this.closed || this.kicked || !this.isConnected()) throw new Error("Community is not connected.");
     if (!this.canPublish(this.identity.pub,'chat')) throw new Error('Community role or mute does not permit chat.');
@@ -908,7 +1018,8 @@ export class P2PSession {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.failScheduledPending();
+    if(this.ttlTimer!==null){clearTimeout(this.ttlTimer);this.ttlTimer=null;}
+    this.failScheduledPending();this.clearTtlPending();
     for (const peer of this.peers.values()) { try { peer.dc?.close(); peer.pc.close(); } catch { /* already closed */ } }
     for (const pending of this.pending.values()) { try { pending.pc.close(); } catch { /* already closed */ } }
     if (this.hostLink) { try { this.hostLink.dc?.close(); this.hostLink.pc.close(); } catch { /* already closed */ } }
