@@ -59,7 +59,7 @@ import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
 import { FriendsView } from './components/views/FriendsView';
 import { NotificationsView } from './components/views/NotificationsView';
 import { LanguageSwitch } from './localization/LanguageSwitch';
-import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, isE2eeUndecryptableText, type MessageKey } from './localization';
+import { t, useLocale, getLocale, localizeError, localizeCallError, e2eeDisplayText, isE2eeUndecryptableText, communityControlCaptionKey, type MessageKey } from './localization';
 import {
   disposeUiSounds, loadUiSoundPreferences, playUiSound, saveUiSoundPreferences, unlockUiSounds,
   type UiSoundCategory, type UiSoundEvent, type UiSoundPreferences,
@@ -1225,7 +1225,8 @@ export default function App() {
         if (shouldNotify) {
           const senderName = belongsToCurrent ? (currentPeer?.displayName || currentPeer?.username || t('toast.newMessage')) : t('toast.newMessage');
           const preview = payload.message.messageLifecycle?'[Protected message]':validControl(payload.message.communityControl)?communityControlLabel(payload.message.communityControl.kind,getLocale()):payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : e2eeDisplayText(payload.message.content);
-          const previewLabel:InboxNotification['previewLabel']=payload.message.messageLifecycle?{key:'chat.protectedMessage'}:validControl(payload.message.communityControl)?{key:('community.control.'+payload.message.communityControl.kind) as MessageKey}:payload.message.content.startsWith('📎 ')?{key:'inbox.attachSent'}:undefined;
+          const legacyControlKey=communityControlCaptionKey(payload.message.content);
+          const previewLabel:InboxNotification['previewLabel']=payload.message.messageLifecycle?{key:'chat.protectedMessage'}:validControl(payload.message.communityControl)?{key:('community.control.'+payload.message.communityControl.kind) as MessageKey}:legacyControlKey?{key:legacyControlKey}:payload.message.content.startsWith('📎 ')?{key:'inbox.attachSent'}:undefined;
           setNotifications((current) => [{
             id: payload.message.id,
             conversationId: payload.conversationId || conversationIdRef.current || '',

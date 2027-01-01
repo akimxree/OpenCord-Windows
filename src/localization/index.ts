@@ -36,6 +36,8 @@ const ru = {
   'community.control.offer': "Запрос подключения к сообществу",
   'community.control.answer': "Ответ подключения к сообществу",
   'community.control.delete': "Уведомление об удалении сообщества",
+  'community.control.message': 'Служебное сообщение сообщества',
+  'community.control.unavailable': 'Служебное сообщение сообщества недоступно',
   'camera.zoom': 'Приближение',
   'camera.zoomFailed': 'Не удалось изменить приближение камеры.',
   'gallery.title':'Вложения чата',
@@ -664,6 +666,8 @@ const en: Record<MessageKey, string> = {
   'community.control.offer': "Community connection request",
   'community.control.answer': "Community connection response",
   'community.control.delete': "Community deletion notice",
+  'community.control.message': 'Community control message',
+  'community.control.unavailable': 'Community control unavailable',
   'camera.zoom': 'Zoom',
   'camera.zoomFailed': 'Unable to change camera zoom.',
   'gallery.title':'Chat attachments',
@@ -1327,7 +1331,21 @@ export function isE2eeReplyPlaceholderText(text: string): boolean {
 }
 
 /** Caption for an E2EE placeholder string; other text is returned unchanged. */
+/** Exact native reserved captions are presentation-only. Never create an action
+ * or modify stored text without the separately authenticated control receipt. */
+export function communityControlCaptionKey(text:string):MessageKey|undefined {
+  switch(text){
+    case '[Community invitation]':return 'community.control.invite';
+    case '[Community connection request]':return 'community.control.offer';
+    case '[Community connection response]':return 'community.control.answer';
+    case '[Community deletion notice]':return 'community.control.delete';
+    case '[Community control message]':return 'community.control.message';
+    case '[Community control unavailable]':return 'community.control.unavailable';
+    default:return undefined;
+  }
+}
 export function e2eeDisplayText(text: string): string {
+  const caption=communityControlCaptionKey(text);if(caption)return t(caption);
   if (isE2eeUndecryptableText(text)) return t('chat.undecryptable');
   if (isE2eeReplyPlaceholderText(text)) return t('chat.encryptedReply');
   return text;
