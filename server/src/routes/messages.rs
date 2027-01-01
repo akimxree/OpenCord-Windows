@@ -103,6 +103,15 @@ pub(crate) async fn authenticated_user(state: &AppState, headers: &HeaderMap) ->
     .ok_or(AppError::Unauthorized)
 }
 
+/// Ordinary uploads can outlive their initial bearer check. Revalidate and
+/// lock the exact session at the commit boundary; no device requirement is
+/// added for legacy ordinary clients.
+pub(crate) async fn lock_live_session(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,user:Uuid,session:Uuid)->Result<(),AppError>{
+    let live=sqlx::query_scalar::<_,Uuid>("SELECT id FROM sessions WHERE id=$1 AND user_id=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp() FOR SHARE")
+        .bind(session).bind(user).fetch_optional(&mut **tx).await.map_err(|_|AppError::Internal)?;
+    if live.is_some(){Ok(())}else{Err(AppError::Unauthorized)}
+}
+
 /// Complete message projection including resolved reply preview. Every message
 /// returned to a client (history, send, edit, delete, live events) must use
 /// this projection so reply fields never disappear between code paths.

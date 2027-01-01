@@ -55,7 +55,8 @@ pub async fn connect(
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
     tracing::info!(%user_id, %session_id, "WebSocket authentication successful");
-    ws.on_upgrade(move |socket| handle_socket(socket, state, user_id, session_id)).into_response()
+    // Clients only send control/heartbeat frames here; signaling and messages use HTTP.
+    ws.max_message_size(64*1024).max_frame_size(64*1024).on_upgrade(move |socket| handle_socket(socket, state, user_id, session_id)).into_response()
 }
 
 // A revoked socket may still be alive until the next heartbeat; never deliver
@@ -63,6 +64,16 @@ pub async fn connect(
 async fn session_is_active(state:&AppState, session_id:Uuid)->bool {
     sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM sessions WHERE id=$1 AND revoked_at IS NULL AND expires_at>now())")
         .bind(session_id).fetch_one(&state.db).await.unwrap_or(false)
+}
+
+/// Ordinary message revisions are authoritative at delivery time. A stale queued
+/// ciphertext must never reappear after deletion, nor overwrite a newer edit.
+async fn current_queued_message(state:&AppState,user:Uuid,session:Uuid,conversation:Uuid,mut message:crate::routes::messages::MessageDto)->Option<crate::routes::messages::MessageDto>{
+    let row=sqlx::query("SELECT m.content,m.edited_at,m.deleted_at FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id AND cm.user_id=$2 JOIN sessions s ON s.id=$3 AND s.user_id=$2 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() WHERE m.conversation_id=$1 AND m.id=$4 AND (cm.cleared_at IS NULL OR m.created_at>cm.cleared_at)")
+        .bind(conversation).bind(user).bind(session).bind(message.id).fetch_optional(&state.db).await.ok()??;
+    message.content=row.try_get("content").ok()?;message.edited_at=row.try_get("edited_at").ok()?;message.deleted_at=row.try_get("deleted_at").ok()?;
+    if message.deleted_at.is_some(){message.reply_to_content=None;}
+    Some(message)
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, session_id: Uuid) {
@@ -183,16 +194,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
             event = events.recv() => {
                 match event {
                     Ok(event) if event.recipient_id == user_id => {
-                        if !session_is_active(&state,session_id).await { break; }
-                        // A queued message may precede a concurrent history clear.
-                        // Never re-send its body to a member who cleared it.
-                        let visible=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=$1 AND cm.user_id=$2 AND (cm.cleared_at IS NULL OR $3>cm.cleared_at))")
-                            .bind(event.conversation_id).bind(user_id).bind(event.message.created_at).fetch_one(&state.db).await.unwrap_or(false);
-                        if !visible { continue; }
+                        // A queued body may precede a clear, edit or deletion. Read the current
+                        // authorized revision and active session in one query (not two round trips).
+                        let Some(mut message)=current_queued_message(&state,user_id,session_id,event.conversation_id,event.message).await else {continue;};
                         let active_elsewhere = state.has_active_dialog(user_id, event.conversation_id).await;
-                        let mut message=event.message;
                         if message.message_lifecycle.is_some() && super::message_lifecycle::hydrate(&state.db,std::slice::from_mut(&mut message)).await.is_err() {continue;}
-                        let terminal=message.message_lifecycle.is_some() && message.deleted_at.is_some();
+                        let terminal=message.deleted_at.is_some();
                         let payload = IncomingEvent {
                             event: if terminal {"message.deleted"}else{event.event},
                             conversation_id: event.conversation_id,
@@ -234,3 +241,16 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, user_id: Uuid, se
         tracing::error!(%user_id, error = %error, "failed to unregister presence connection");
     }
 }
+
+#[cfg(test)]
+mod queued_revision_tests {use super::*;
+#[sqlx::test(migrations="./migrations")]
+#[ignore="requires disposable isolated PostgreSQL with CREATE DATABASE privilege"]
+async fn queued_ordinary_revision_never_replays_deleted_or_edited_body(pool:sqlx::PgPool){
+ let db:String=sqlx::query_scalar("SELECT current_database()").fetch_one(&pool).await.unwrap();assert!(db.starts_with("_sqlx_test_"));let a=Uuid::new_v4();let b=Uuid::new_v4();let conversation=Uuid::new_v4();let session=Uuid::new_v4();let message=Uuid::new_v4();
+ for (id,name) in [(a,"queued_sender"),(b,"queued_recipient")]{sqlx::query("INSERT INTO users(id,username,display_name,password_hash,status_preference) VALUES($1,$2,$2,'synthetic-only','dnd')").bind(id).bind(name).execute(&pool).await.unwrap();}
+ sqlx::query("INSERT INTO conversations(id,type) VALUES($1,'direct')").bind(conversation).execute(&pool).await.unwrap();sqlx::query("INSERT INTO conversation_members(conversation_id,user_id) VALUES($1,$2),($1,$3)").bind(conversation).bind(a).bind(b).execute(&pool).await.unwrap();sqlx::query("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,now()+interval '1 hour')").bind(session).bind(b).bind(crate::auth::hash_session_token("synthetic-queued-token")).execute(&pool).await.unwrap();sqlx::query("INSERT INTO messages(id,conversation_id,sender_id,content) VALUES($1,$2,$3,'OCMDE2:synthetic-old')").bind(message).bind(conversation).bind(a).execute(&pool).await.unwrap();
+ let state=AppState::new(pool.clone());let old=crate::routes::messages::fetch_message(&pool,message).await.unwrap();sqlx::query("UPDATE messages SET content='OCMDE2:synthetic-new',edited_at=now() WHERE id=$1").bind(message).execute(&pool).await.unwrap();let current=current_queued_message(&state,b,session,conversation,old.clone()).await.unwrap();assert_eq!(current.content,"OCMDE2:synthetic-new");assert!(current.edited_at.is_some());
+ sqlx::query("UPDATE messages SET content='synthetic-deleted',deleted_at=now() WHERE id=$1").bind(message).execute(&pool).await.unwrap();let terminal=current_queued_message(&state,b,session,conversation,old.clone()).await.unwrap();assert_eq!(terminal.content,"synthetic-deleted");assert!(terminal.deleted_at.is_some());assert!(terminal.reply_to_content.is_none());
+ sqlx::query("UPDATE sessions SET revoked_at=now() WHERE id=$1").bind(session).execute(&pool).await.unwrap();assert!(current_queued_message(&state,b,session,conversation,old.clone()).await.is_none());sqlx::query("UPDATE sessions SET revoked_at=NULL WHERE id=$1").bind(session).execute(&pool).await.unwrap();sqlx::query("UPDATE conversation_members SET cleared_at=now() WHERE conversation_id=$1 AND user_id=$2").bind(conversation).bind(b).execute(&pool).await.unwrap();assert!(current_queued_message(&state,b,session,conversation,old).await.is_none());
+}}
