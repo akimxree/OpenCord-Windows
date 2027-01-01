@@ -29,6 +29,7 @@ import { CallPanel } from './components/call/CallPanel';
 import { REMOTE_PERMISSIONS, type RemotePermissions, type RemotePhase } from './components/call/RemoteAssist';
 import { RemoteSessionGate } from './components/call/remoteSessionGate';
 import { useVoiceCall } from './hooks/useVoiceCall';
+import { useArrivalMotion } from './hooks/useArrivalMotion';
 import { AudioVideoSettings } from './components/call/AudioVideoSettings';
 import { CallChatPanel } from './features/call-chat/CallChatPanel';
 import { useMediaQuery, useSheetDrag, useSheetFocus } from './hooks/useSheet';
@@ -475,6 +476,9 @@ export default function App() {
   const callChatVisible = callChatOpen && voiceCall.call.status !== 'idle';
   const featureViewOpen = activeView !== 'chat' && voiceCall.call.status === 'idle';
   const androidSurface = voiceCall.call.status !== 'idle' ? 'chat' : activeView !== 'chat' ? activeView : androidScreen;
+  const arrivalScope = authUser?.id && conversationId && !featureViewOpen && (!isAndroidRuntime || androidSurface === 'chat') && (voiceCall.call.status === 'idle' || callChatOpen)
+    ? authUser.id + '|' + conversationId + '|' + (voiceCall.call.status === 'idle' ? 'direct' : 'call') : null;
+  const arrivalMotion = useArrivalMotion(arrivalScope, conversationId);
   const dialogIsActive = Boolean(conversationId && windowFocused && activeView === 'chat' && (!isAndroidRuntime || androidScreen === 'chat') && (voiceCall.call.status === 'idle' || callChatOpen));
   const inboxDrawerOpen = inboxSheetModal && inboxOpen;
   const detailsDrawerOpen = detailsModal && infoOpen && !callChatVisible && !featureViewOpen;
@@ -1186,6 +1190,9 @@ export default function App() {
           announce(t('inbox.newMessage', { name: senderName }));
         }
         if (!belongsToCurrent) return;
+        // A pending outbox row has already animated when it was first sent.
+        const pendingAck = payload.message.senderId === authUser.id && outboxRef.current.some(entry => entry.conversationId === conversationIdRef.current && entry.content === payload.message.content && (entry.replyToMessageId ?? null) === (payload.message.replyToMessageId ?? null));
+        if (!pendingAck) arrivalMotion.mark(payload.message.id, conversationIdRef.current);
         setMessages((current) => [...current, {
           id: payload.message.id,
           text: payload.message.content,
@@ -1804,7 +1811,9 @@ export default function App() {
     try {
       const sent = await invoke<ApiMessage>('messages_send', { conversationId, content: text, replyToMessageId: replyId, clientId, ownerId:account });
       if(!current())return;
+      const alreadyArrived = messageIdsRef.current.has(sent.id);
       messageIdsRef.current.add(sent.id);
+      if (!alreadyArrived && conversationIdRef.current === conversationId) arrivalMotion.mark(sent.id, conversationId);
       setMessages((items) => items.some((item) => item.id === sent.id) ? items : [...items, {
         id: sent.id,
         text: sent.content,
@@ -1832,6 +1841,7 @@ export default function App() {
         outboxRef.current = next;
         setOutbox(next);
         messageIdsRef.current.add(clientId);
+        if (conversationIdRef.current === conversationId) arrivalMotion.mark(clientId, conversationId);
         setMessages((current) => mergeOutboxMessages(current, [entry]));
         setDraft(''); setReplyTarget(null); pendingSendRef.current = null;
       } else {
@@ -1969,6 +1979,7 @@ export default function App() {
     const item = result.message;
     if (!messageIdsRef.current.has(item.id)) {
       messageIdsRef.current.add(item.id);
+      arrivalMotion.mark(item.id, conversationIdRef.current);
       setMessages((current) => [...current, {
         id: item.id,
         text: item.content,
@@ -2341,15 +2352,15 @@ export default function App() {
         </div>
         {callChatOpen && <>
           <div className={`call-chat-resizer${callChatResizing ? ' is-dragging' : ''}`} role="separator" aria-label={t('chat.resizeChat')} aria-orientation="vertical" aria-valuemin={280} aria-valuemax={620} aria-valuenow={callChatWidth} tabIndex={0} onPointerDown={beginCallChatResize} onKeyDown={onCallChatResizeKeyDown} />
-          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedMessages={renderPinnedMessages()} renderCommunityMessage={renderCommunityMessage} onClose={closeCallChat} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
+          <CallChatPanel avatarUrl={peerAvatarUrl} contactName={peerName} width={callChatWidth} messages={messages} messagesLoading={messagesLoading} messagesError={localizeError(messagesError)} arrivalIds={arrivalMotion.ids} onArrivalFinish={arrivalMotion.finish} currentUserId={authUser.id} attachmentsByMessage={attachmentsByMessage} attachmentPreviews={attachmentPreviews} scrollRef={callChatScrollRef} composer={renderChatComposer()} pinnedMessages={renderPinnedMessages()} renderCommunityMessage={renderCommunityMessage} onClose={closeCallChat} onReply={beginReply} onReaction={(message, emoji) => void toggleReaction(message, emoji)} onDownloadAttachment={(attachment) => void downloadAttachment(attachment)} onPreviewAttachment={(url, name) => setSelectedPreview({ url, name })} />
         </>}
       </div> : <>
-        <div className="stage-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
+        <div className="stage-scroll" ref={scrollRef} aria-live="polite" onAnimationEnd={event=>{if(event.animationName==='oc-060-arrival'&&event.target instanceof HTMLElement){const id=event.target.closest('article')?.id;if(id?.startsWith('message-'))arrivalMotion.finish(id.slice(8));}}} onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
           <div className="day-marker"><span /> <b>{messages.length ? formatMessageDate(messages[0].createdAt) : t('chat.dayFallback')}</b> <span /></div>
           <div className="chat-intro"><div className="intro-kicker">{t('chat.introKicker')} <span>— {t('chat.introKickerSuffix')}</span></div><h2>{messages.length ? <>{t('chat.introTitleLine1')}<br /><em>{t('chat.introTitleLine2')}</em></> : <>{t('chat.introTitleEmptyLine1')}<br /><em>{t('chat.introTitleEmptyLine2')}</em></>}</h2><p>{messages.length ? t('chat.introText', { name: peerName }) : t('chat.introTextEmpty', { name: peerName })}</p></div>
           {hasMoreHistory && !messagesLoading && <button type="button" className="load-older-button" disabled={historyLoading} onClick={() => loadOlderHistoryRef.current()}>{historyLoading ? t('common.loading') : t('chat.loadOlder')}</button>}<div className="message-stream">{conversationId && conversationPreferences[conversationId]?.clearedAt && messages.some(message=>isE2eeUndecryptableText(message.text)) && <div className="clear-recovery-banner" role="status"><ShieldCheck size={18}/><span>{t('chat.clearRecoveryHint')}</span><button type="button" className="oc-btn" onClick={()=>void showSafetyNumber()}>{t('safety.title')}</button></div>}{messagesLoading && <div className="message-state">{t('chat.loadingConversation')}</div>}{messagesError && <div className="message-state message-state--error">{localizeError(messagesError)}</div>}{!messagesLoading && !messagesError && !needsFriend && messages.length === 0 && <div className="message-state">{t('chat.noMessagesYet')}</div>}{needsFriend && !messages.length && <div className="message-state message-state--friend">{t('chat.needsFriend')} <button type="button" className="oc-btn" onClick={() => setActiveView('friends')}>{t('chat.openFriends')}</button></div>}{messages.map((message, index) => <article key={message.id} id={`message-${message.id}`} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`} onMouseEnter={() => setDismissedHoverActionsFor(null)} onMouseLeave={() => setDismissedHoverActionsFor((current) => current === message.id ? null : current)} onContextMenu={(event) => openMessageMenu(event, message)} onPointerDown={(event) => startMessageLongPress(event, message)} onPointerMove={moveMessageLongPress} onPointerUp={cancelMessageLongPress} onPointerCancel={cancelMessageLongPress} onPointerLeave={cancelMessageLongPress}>
             <Avatar src={message.mine ? ownAvatarUrl ?? undefined : peerAvatarUrl ?? undefined} name={message.mine ? authUser.displayName : peerName} size="sm" className="stream-avatar" />
-            <div className="stream-message-body">{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
+            <div className={'stream-message-body' + (arrivalMotion.ids.has(message.id) ? ' oc-message-arrival' : '')}>{message.replyToMessageId && (() => { const original = messages.find((item) => item.id === message.replyToMessageId); const author = message.replyToAuthor || (original ? (original.mine ? authUser.displayName : peerName) : t('chat.originalMessage')); const preview = e2eeDisplayText(message.replyToContent ?? (original ? messagePreview(original) : t('chat.originalUnavailable'))); return <div className="message-reply-preview"><Reply size={12}/><span className="message-reply-content"><b>{author}</b><span>{preview}</span></span></div>; })()}{(index === 0 || messages[index - 1]?.mine !== message.mine) && <div className="stream-author">{message.mine ? authUser.displayName : peerName} <span>·</span> <time>{message.time}</time></div>}{(attachmentsByMessage[message.id]?.length ?? 0) > 0 ? <div className="attachment-list">{attachmentsByMessage[message.id]?.map((attachment) => {
               const isImage = attachment.mimeType.startsWith('image/');
               const isVideo = attachment.mimeType.startsWith('video/');
               const isAudio = attachment.mimeType.startsWith('audio/');

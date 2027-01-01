@@ -13,6 +13,8 @@ export interface CallChatPanelProps {
   messages: Message[];
   messagesLoading: boolean;
   messagesError: string;
+  arrivalIds?: ReadonlySet<string>;
+  onArrivalFinish?: (id: string) => void;
   currentUserId: string;
   attachmentsByMessage: Record<string, Attachment[]>;
   attachmentPreviews: Record<string, string>;
@@ -35,7 +37,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  contactName, avatarUrl, width, messages, messagesLoading, messagesError, currentUserId, attachmentsByMessage,
+  contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, currentUserId, attachmentsByMessage,
   attachmentPreviews, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
@@ -69,7 +71,7 @@ export function CallChatPanel({
         </div>
       </header>
       {pinnedMessages}
-      <div className="call-chat-scroll" ref={scrollRef} aria-live="polite" onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
+      <div className="call-chat-scroll" ref={scrollRef} aria-live="polite" onAnimationEnd={event=>{if(event.animationName==='oc-060-arrival'&&event.target instanceof HTMLElement){const id=event.target.closest('article')?.id;if(id?.startsWith('message-'))onArrivalFinish?.(id.slice(8));}}} onScroll={(event) => { const element = event.currentTarget; nearBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48; }}>
         <div className="message-stream">
           {messagesLoading && <div className="message-state">{t('chat.loading')}</div>}
           {messagesError && <div className="message-state message-state--error">{messagesError}</div>}
@@ -88,7 +90,7 @@ export function CallChatPanel({
             const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={'message-'+message.id} className={`stream-message${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {!message.mine && <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />}
-              <div className="stream-message-body">
+              <div className={'stream-message-body' + (arrivalIds?.has(message.id) ? ' oc-message-arrival' : '')}>
                 {message.replyToMessageId && <div className="message-reply-preview"><Reply size={11} /><span className="message-reply-content"><b>{replyAuthor}</b><span>{replyText}</span></span></div>}
                 {!message.mine && (index === 0 || messages[index - 1]?.mine) && <div className="stream-author">{contactName.toUpperCase()} <span>·</span> <time>{message.time}</time></div>}
                 {attachments.length > 0 && <div className="attachment-list">{attachments.map((attachment) => {

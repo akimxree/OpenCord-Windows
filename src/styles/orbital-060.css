@@ -150,3 +150,27 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
 @media (prefers-reduced-motion:reduce) {
   .auth-screen::before,.auth-screen::after {animation:none!important;transition:none!important;}
 }
+
+/* The legacy editorial-rise ran on every mounted row, including history.
+   Replace it on desktop instead of stacking a new animation over it. */
+.oc-runtime--desktop :is(.stream-message,.chat-intro) {animation:none!important;}
+/* Motion: only live message arrivals receive the transient class. Keep all
+   layout anchors (rail, header, scroller, composer and call dock) fixed. */
+@keyframes oc-060-arrival {from {opacity:.35;transform:translateY(3px);} to {opacity:1;transform:none;}}
+@keyframes oc-060-surface-fade {from {opacity:.35;} to {opacity:1;}}
+@keyframes oc-060-dialog-in {from {opacity:.35;transform:translateY(3px);} to {opacity:1;transform:none;}}
+@media (prefers-reduced-motion:no-preference) {
+  .oc-runtime--desktop .oc-message-arrival {animation:oc-060-arrival 150ms var(--oc-motion);}
+  .oc-runtime--desktop .conversation-stage:not(.conversation-stage--feature) > .stage-scroll,
+  .oc-runtime--desktop .oc-feature-host:not([hidden]),
+  .oc-runtime--desktop .call-stage,
+  .oc-runtime--desktop .call-chat-panel {animation:oc-060-surface-fade 140ms var(--oc-motion);}
+  .oc-runtime--desktop .oc-feature-host .feature-view {animation:none;}
+  .oc-runtime--desktop .friends-panel {animation:oc-060-surface-fade 140ms var(--oc-motion);}
+  .oc-modal-backdrop {animation:oc-060-surface-fade 120ms var(--oc-motion);}
+  .oc-dialog {animation:oc-060-dialog-in 160ms var(--oc-motion);}
+}
+@media (prefers-reduced-motion:reduce) {
+  .oc-runtime--desktop :is(.oc-message-arrival,.stage-scroll,.oc-feature-host,.call-stage,.call-chat-panel,.friends-panel),
+  .oc-modal-backdrop,.oc-dialog {animation:none!important;}
+}
