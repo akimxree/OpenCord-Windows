@@ -252,7 +252,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
     setMessageMenu(null);
     stopRoom(preserveRecordedForward);
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
-    setMessages([]); setRoster([]); setRoleDefs([]); setFiles([]); setStatus(''); setIceFailure(null); setMedia(null);
+    setMessages([]); setRoster([]); setRoleDefs([]); setNewRoleName('');setNewRolePerms(['chat','speak']); setFiles([]); setStatus(''); setIceFailure(null); setMedia(null);
     setDraft(''); resetTtl(); setTab('members'); setExpandedMember(null); setVoiceSeconds(0); setAdvanced(false);
   }
 
@@ -699,20 +699,23 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
     }else try { await session.sendText(draft); if(sessionRef.current===session)setDraft(''); } catch (err) { fail(err); }
   };
 
+  const currentRoomAction=(session:P2PSession,epoch:number,owner:string)=>sessionRef.current===session&&sessionEpoch.current===epoch&&activeAccount.current===owner;
   const sendFile = async (file: File | null) => {
     const session = sessionRef.current;
     if (!session || !file || ttlSeconds!==null || ttlSendingRef.current || myMuted || !myPerm('chat')) return;
+    const epoch=sessionEpoch.current,owner=activeAccount.current;const valid=()=>currentRoomAction(session,epoch,owner);
     setError('');
-    try { await session.sendFile(file); setStatus(tr("Файл «","File “") + file.name + tr("» отправлен.","” sent.")); } catch (err) { fail(err); }
+    try { await session.sendFile(file); if(valid())setStatus(tr("Файл «","File “") + file.name + tr("» отправлен.","” sent.")); } catch (err) { if(valid())fail(err); }
   };
 
-  const adminAction = async (action: () => Promise<void>) => { setError(''); try { await action(); } catch (err) { fail(err); } };
+  const adminAction = async (action: (session:P2PSession) => Promise<void>) => { const session=sessionRef.current;if(!session)return;const epoch=sessionEpoch.current,owner=activeAccount.current;setError('');try{await action(session);}catch(err){if(currentRoomAction(session,epoch,owner))fail(err);} };
 
   const createRole = async () => {
-    const session = sessionRef.current; if (!session) return;
+    const session=sessionRef.current;if(!session)return;
+    const epoch=sessionEpoch.current,owner=activeAccount.current,name=newRoleName,permissions=newRolePerms;const valid=()=>currentRoomAction(session,epoch,owner);
     setError('');
-    try { await session.createRole(newRoleName, newRolePerms); setNewRoleName(''); setNewRolePerms(['chat', 'speak']); setStatus(tr("Роль создана.","Role created.")); }
-    catch (err) { fail(err); }
+    try{await session.createRole(name,permissions);if(!valid())return;setNewRoleName(current=>current===name?'':current);setNewRolePerms(current=>current===permissions?['chat','speak']:current);setStatus(tr("Роль создана.","Role created."));}
+    catch(err){if(valid())fail(err);}
   };
 
   const myMember = roster.find((member) => member.pub === identity?.pub);
@@ -964,15 +967,15 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
                       <span className="p2p-admin-title">{tr("Роли","Roles")}</span>
                       {roleDefs.filter((role) => role.id !== 'owner').map((role) => (
                         <label key={role.id} className="p2p-role-option">
-                          <input type="checkbox" checked={member.roles.includes(role.id)} onChange={(event) => { const rest = member.roles.filter((id) => id !== role.id && id !== 'owner'); const next = event.target.checked ? Array.from(new Set([...rest, role.id])) : (rest.length ? rest : ['member']); void adminAction(() => sessionRef.current!.setMemberRoles(member.pub, next)); }} />
+                          <input type="checkbox" checked={member.roles.includes(role.id)} onChange={(event) => { const rest = member.roles.filter((id) => id !== role.id && id !== 'owner'); const next = event.target.checked ? Array.from(new Set([...rest, role.id])) : (rest.length ? rest : ['member']); void adminAction(session => session.setMemberRoles(member.pub, next)); }} />
                           <span>{roleName(role.id)}</span>
                         </label>
                       ))}
                     </div>
                   )}
                   <div className="p2p-member-buttons">
-                    {myPerm('mute') && <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-member-mute" onClick={() => void adminAction(() => sessionRef.current!.setMuted(member.pub, !member.muted))}>{member.muted ? tr("Снять заглушку","Unmute") : tr("Заглушить","Mute")}</button>}
-                    {myPerm('kick') && <button type="button" className="p2p-ghost p2p-btn-sm p2p-danger" data-testid="p2p-member-kick" onClick={() => void adminAction(() => sessionRef.current!.kickMember(member.pub))}>{tr("Исключить","Remove")}</button>}
+                    {myPerm('mute') && <button type="button" className="p2p-ghost p2p-btn-sm" data-testid="p2p-member-mute" onClick={() => void adminAction(session => session.setMuted(member.pub, !member.muted))}>{member.muted ? tr("Снять заглушку","Unmute") : tr("Заглушить","Mute")}</button>}
+                    {myPerm('kick') && <button type="button" className="p2p-ghost p2p-btn-sm p2p-danger" data-testid="p2p-member-kick" onClick={() => void adminAction(session => session.kickMember(member.pub))}>{tr("Исключить","Remove")}</button>}
                   </div>
                 </div>
               )}
