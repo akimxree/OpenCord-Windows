@@ -30,7 +30,7 @@ export function useScheduledMessages(context:ScheduleContext) {
   const refresh=useCallback(async()=>{
     const {accountId,scopeKey}=latest.current;if(!accountId)return;
     const gen=epoch.current,seq=++refreshSequence.current;
-    try{const values=await invoke<ScheduledMessage[]>('scheduled_list',{accountId});if(!current(scopeKey,accountId,gen)||seq!==refreshSequence.current)return;assign(values);ready.current=true;setLoadError(false);}
+    try{const values=await invoke<ScheduledMessage[]>('scheduled_list',{accountId});if(!Array.isArray(values))throw Error('Invalid local schedule list');if(!current(scopeKey,accountId,gen)||seq!==refreshSequence.current)return;assign(values);ready.current=true;setLoadError(false);}
     catch{if(current(scopeKey,accountId,gen)&&seq===refreshSequence.current){ready.current=false;setLoadError(true);}}
     finally{if(current(scopeKey,accountId,gen)&&seq===refreshSequence.current)setLoading(false);}
   },[]);
