@@ -635,7 +635,7 @@ export function P2PView({ visible=true, account, onClose, friends=EMPTY_FRIENDS,
       ttlSendingRef.current=true;setTtlSending(true);
       try{await session.sendDisappearingText(currentText,ttlSeconds,attempt.clientId,attempt.requestedAt);
         if(sessionRef.current===session&&ttlAttempt.current===attempt){setDraft('');resetTtl();}
-      }catch(err){if(sessionRef.current===session&&ttlAttempt.current===attempt)fail(err);}
+      }catch{if(sessionRef.current===session&&ttlAttempt.current===attempt)setError(tr('Доставка исчезающего сообщения не подтверждена. Повторите попытку.','Disappearing message delivery is unconfirmed. Try again.'));}
       finally{if(sessionRef.current===session){ttlSendingRef.current=false;setTtlSending(false);}}
     }else try { await session.sendText(draft); if(sessionRef.current===session)setDraft(''); } catch (err) { fail(err); }
   };
