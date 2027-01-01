@@ -34,7 +34,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 ring = "0.17"
 zeroize = "1"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 keyring-core = "1.1"
