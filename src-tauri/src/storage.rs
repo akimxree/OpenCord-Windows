@@ -18,7 +18,7 @@ static CACHE_WRITE_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 // The ratchet, signing identity, prekeys and decrypted-file/message keys are
 // not disposable caches. An unreadable record is not an empty installation.
-const CRITICAL_CACHE_FILES:&[&str]=&["device-signing-key.json","device-prekeys.json","e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
+const CRITICAL_CACHE_FILES:&[&str]=&["device-recovery-intent.json","device-signing-key.json","device-prekeys.json","e2ee-sessions.json","decrypted-messages.json","e2ee-attachment-keys.json"];
 const PRESERVE_ERROR:&str="Защищённое локальное хранилище недоступно. Данные и ключи сохранены; не очищайте кэш и не переустанавливайте OpenCord.";
 static CACHE_ROOT:OnceLock<PathBuf>=OnceLock::new();
 fn critical_file(file:&str)->bool{CRITICAL_CACHE_FILES.contains(&file)}
