@@ -774,7 +774,7 @@ export default function App() {
   // Remote control belongs to the call, not to a single WebRTC tick: a transient
   // "connecting" (ICE restart, heavy load) must not tear down the session or hide
   // the Delete hint. Only a really ended or failed call resets remote state.
-  useEffect(() => { if (voiceCall.call.status !== 'connected' && voiceCall.call.status !== 'connecting') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; remoteSessionGate.current.clear();remotePhaseRef.current='idle';remoteIncomingRef.current=null;setRemoteScreenSharing(false); setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
+  useEffect(() => { if (voiceCall.call.status !== 'connected' && voiceCall.call.status !== 'connecting') { if (remotePhase !== 'idle' || remoteIncoming) { void invoke('remote_input_call_ended', voiceCall.call.callId ? { callId: voiceCall.call.callId } : {}).catch(() => {}); void invoke('remote_control_log', { event: 'auto_stop', peerId: peer?.id ?? '', permissions: [] }).catch(() => {}); } remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0; remoteSessionGate.current.clear();remotePhaseRef.current='idle';remoteIncomingRef.current=null;setRemoteScreenSharing(false); setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null); } }, [voiceCall.call.status, remotePhase, remoteIncoming, voiceCall.call.callId]);
   useEffect(() => {
     if ((voiceCall.call.status !== 'connected' && voiceCall.call.status !== 'connecting') || (remotePhase === 'idle' && !remoteIncoming)) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -804,7 +804,7 @@ export default function App() {
           void sendRemoteSignalRef.current?.('remote_stop', remoteSessionGate.current.payload(payload.callId));
           remoteSessionGate.current.clear(payload.callId);remotePhaseRef.current='idle';remoteIncomingRef.current=null;
           if (payload.callId) void invoke('remote_input_call_ended', { callId: payload.callId }).catch(() => {});
-          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
+          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0;
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
           logRemoteEvent('auto_stop', remoteGranted);
           notifyRemoteThrottled('call.err.shareEnded');
@@ -856,13 +856,13 @@ export default function App() {
           const raw = data.permissions as Partial<RemotePermissions> | undefined;
           const granted: RemotePermissions = { view: raw?.view === true, mouse: raw?.mouse === true, keyboard: raw?.keyboard === true, files: raw?.files === true };
           if (data.accepted === true && REMOTE_PERMISSIONS.some((key) => granted[key])) {
-            remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0; remotePhaseRef.current = 'active-controller'; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint'));
+            remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0; remotePhaseRef.current = 'active-controller'; setRemotePhase('active-controller'); setRemoteGranted(granted); announce(t('call.remoteActiveHint'));
           } else { remoteSessionGate.current.clear(payload.callId);remotePhaseRef.current = 'idle'; setRemotePhase('idle'); setRemoteGranted(null); }
         } else if (payload.signalType === 'remote_stop') {
           if (remotePhaseRef.current !== 'idle') logRemoteEvent('auto_stop', remoteGranted);
           remoteSessionGate.current.clear(payload.callId);remotePhaseRef.current='idle';remoteIncomingRef.current=null;
           void invoke('remote_input_stop', { callId: payload.callId,generation:remoteNativeGeneration.current }).catch(() => {});
-          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
+          remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0;
           setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
         } else if (payload.signalType === 'remote_input_drop') {
           // The owner dropped an input event (rate limit or rejected command);
@@ -1574,7 +1574,7 @@ export default function App() {
     const permissions: RemotePermissions = { view: true, mouse: true, keyboard: true, files: true };
     if(!remoteSessionGate.current.begin(voiceCall.call.callId)){announce(t('call.err.remoteUnavailable'));return;}
     try {
-      remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
+      remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0;
       remotePhaseRef.current = 'requesting'; setRemotePhase('requesting');
       if (!(await sendRemoteSignal('remote_request', { permissions }))) { remoteSessionGate.current.clear(voiceCall.call.callId);remotePhaseRef.current = 'idle'; setRemotePhase('idle'); return; }
       logRemoteEvent('request', permissions);
@@ -1599,7 +1599,7 @@ export default function App() {
   };
   const denyRemoteControl = async () => {
     if (!remoteIncomingRef.current) return;
-    const callId=voiceCall.call.callId;const session=remoteSessionGate.current.payload(callId);const generation=remoteNativeGeneration.current;remoteNativeGeneration.current=undefined;remoteSessionGate.current.clear(callId);remoteInputEpochRef.current++;remoteInputQueueRef.current=[];remoteSeqRef.current=0;remoteIncomingRef.current=null; setRemoteIncoming(null);
+    const callId=voiceCall.call.callId;const session=remoteSessionGate.current.payload(callId);const generation=remoteNativeGeneration.current;remoteNativeGeneration.current=undefined;remoteSessionGate.current.clear(callId);remoteInputEpochRef.current++;remoteInputQueueRef.current=[];remoteInputPacingRef.current.reset(remoteInputEpochRef.current);remoteSeqRef.current=0;remoteIncomingRef.current=null; setRemoteIncoming(null);
     try { await invoke('remote_input_deny', { callId,generation }); } catch { /* session may already be gone */ }
     await sendRemoteSignal('remote_consent', { ...session, accepted: false, permissions: { view: false, mouse: false, keyboard: false, files: false } });
     logRemoteEvent('consent_denied', null);
@@ -1607,7 +1607,7 @@ export default function App() {
   const stopRemoteControl = async () => {
     const callId=activeCallRef.current.callId;const generation=remoteNativeGeneration.current;remoteNativeGeneration.current=undefined;const session=remoteSessionGate.current.payload(callId);const wasActive = remotePhaseRef.current !== 'idle' || remoteIncomingRef.current || remoteSessionGate.current.has(callId);
     remoteSessionGate.current.clear(callId);remotePhaseRef.current = 'idle'; remoteIncomingRef.current = null;
-    remoteInputEpochRef.current += 1; remoteInputQueueRef.current = []; remoteSeqRef.current = 0;
+    remoteInputEpochRef.current += 1; remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current); remoteSeqRef.current = 0;
     setRemotePhase('idle'); setRemoteGranted(null); setRemoteIncoming(null);
     try { await invoke('remote_input_stop', { callId,generation }); } catch { /* no active Tauri session */ }
     if (wasActive) { void sendRemoteSignal('remote_stop', session); logRemoteEvent('stop', remoteGranted); }
@@ -1639,7 +1639,7 @@ export default function App() {
             void sendRemoteSignalDetailed('remote_stop', remoteSessionGate.current.payload(voiceCall.call.callId));
             remoteSessionGate.current.clear(voiceCall.call.callId);remotePhaseRef.current='idle';
             remoteInputEpochRef.current += 1;
-            remoteInputQueueRef.current = [];
+            remoteInputQueueRef.current = [];remoteInputPacingRef.current.reset(remoteInputEpochRef.current);
             remoteSeqRef.current = 0;
             setRemotePhase('idle');
             setRemoteGranted(null);

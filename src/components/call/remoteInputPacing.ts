@@ -12,9 +12,13 @@ export class RemoteInputPacing {
   private nextSendAt=0;
   private consecutiveFailures=0;
   private pinned:RemoteInputAction|null=null;
-  private enter(epoch:number):void{
-    if(this.epoch===epoch)return;
+  // Called at the same instant the owning session revokes/clears its queue.
+  // No old action remains pinned while awaiting a late transport ACK.
+  reset(epoch:number):void{
     this.epoch=epoch;this.nextSendAt=0;this.consecutiveFailures=0;this.pinned=null;
+  }
+  private enter(epoch:number):void{
+    if(this.epoch!==epoch)this.reset(epoch);
   }
   enqueue(queue:RemoteInputAction[],action:RemoteInputAction,epoch:number):void{
     this.enter(epoch);

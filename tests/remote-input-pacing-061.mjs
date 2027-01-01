@@ -37,10 +37,10 @@ console.log('PASS pinned exact retry on 429/interrupted ACK, pending move coales
 // A burst beginning after an empty queue is still paced within this epoch.
 p.enqueue(q,m1,epoch);assert.equal(p.wait(epoch,now),11);flight=p.begin(epoch,q[0],now+11);
 // Revoke/account swap clears old UI queue and advances epoch while ACK is pending.
-const fresh=[],nextEpoch=epoch+1;p.enqueue(fresh,down,nextEpoch);assert.equal(p.wait(nextEpoch,now+12),0);
+const fresh=[],nextEpoch=epoch+1;p.reset(nextEpoch);assert.equal(p.finish(flight,{ok:true,rateLimited:false},now+12),'stale');assert.equal(p.wait(nextEpoch,now+12),0);p.enqueue(fresh,down,nextEpoch);
 assert.equal(p.finish(flight,{ok:true,rateLimited:false},now+13),'stale');assert.deepEqual(fresh,[down]);
 const freshFlight=p.begin(nextEpoch,fresh[0],now+13);assert.strictEqual(freshFlight.action,down);assert.equal(p.finish(freshFlight,{ok:true,rateLimited:false},now+18),'sent');assert.strictEqual(fresh.shift(),down);
-console.log('PASS pacing persists across queue drain; old ACK after revoke/epoch switch cannot alter new queue or pacing');
+console.log('PASS explicit revoke clears pinned action immediately, pacing persists across drain, old ACK cannot alter new queue');
 const p2=new RemoteInputPacing(),q2=[],e2=1;p2.enqueue(q2,kd,e2);let t=0;
 for(const expected of [250,500,1000,2000,2000,2000]){const f=p2.begin(e2,q2[0],t);t+=10;assert.equal(p2.finish(f,{ok:false,rateLimited:true},t),'retry');assert.equal(p2.wait(e2,t),expected);assert.strictEqual(f.action,kd);t+=expected;}
 console.log('PASS existing exponential rate-limit backoff and cap unchanged');
