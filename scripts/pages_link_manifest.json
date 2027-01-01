@@ -1,0 +1,27 @@
+{
+  "external": [
+    "https://github.com/akimxree/OpenCord-Windows/releases/latest",
+    "https://github.com/akimxree/OpenCord-Windows",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/SECURITY_MODEL.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/persistent-p2p-communities.md",
+    "https://github.com/akimxree/OpenCord-Android",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/INSTALL.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/ARCHITECTURE.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/SELF_HOST.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/DEVELOPMENT.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/CHANGELOG.md",
+    "https://github.com/akimxree/OpenCord-Windows#documentation",
+    "https://boosty.to/opencord",
+    "https://www.donationalerts.com/r/opencord",
+    "https://yoomoney.ru/to/4100119721392632",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/FUNDING.md#cryptocurrency",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/docs/FUNDING.md",
+    "https://github.com/akimxree/OpenCord-Windows/blob/stable/SECURITY.md"
+  ],
+  "wallets": [
+    "UQA69sUZYx-EQyzmKDwa66A4Kg_lUjaYyNYbPoN-9vDHrzpF",
+    "TCPoiFvSZKPahGCav296ZRtXtxpjE9wxNT",
+    "bc1q0q30act9jcs4sn4gqn0w4qcg5cxqkthw5edam9",
+    "0x8d05C763c0575e7101730cFa7d3219C422661B52"
+  ]
+}

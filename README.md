@@ -1,7 +1,7 @@
 # <img src="docs/assets/brand.svg" alt="" width="38"> OpenCord for Windows
 
 <p align="center"><strong>Private conversations. Calls. Communities. Yours to control.</strong></p>
-<p align="center"><img src="docs/screenshots/hero.png" alt="OpenCord for Windows product preview" width="100%"></p>
+<p align="center"><img src="docs/screenshots/en/showcase.png" alt="OpenCord for Windows product preview" width="100%"></p>
 <p align="center">
   <a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/akimxree/OpenCord-Windows?style=for-the-badge&amp;label=release&amp;color=82a7ff"></a>
   <a href="https://github.com/akimxree/OpenCord-Windows/actions/workflows/validate.yml"><img alt="Validation workflow" src="https://github.com/akimxree/OpenCord-Windows/actions/workflows/validate.yml/badge.svg"></a>
@@ -9,7 +9,7 @@
   <img alt="64-bit Windows 10/11 with WebView2 Runtime." src="https://img.shields.io/badge/platform-Windows%2010%2F11-171d29?style=for-the-badge">
   <img alt="Tauri 2 · Rust · React" src="https://img.shields.io/badge/Tauri%202-Rust%20%2B%20React-293447?style=for-the-badge">
 </p>
-<p align="center"><a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Windows/">Website</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Android">Android client</a></p>
+<p align="center"><a href="https://github.com/akimxree/OpenCord-Windows/releases/latest"><strong>Download latest</strong></a> · <a href="https://akimxree.github.io/OpenCord-Windows/">Website (EN)</a> · <a href="https://akimxree.github.io/OpenCord-Windows/ru/" lang="ru">Сайт (RU)</a> · <a href="docs/INSTALL.md">Install</a> · <a href="#english">English</a> · <a href="#русский">Русский</a> · <a href="https://github.com/akimxree/OpenCord-Android">Android client</a></p>
 
 ---
 
@@ -34,26 +34,35 @@ OpenCord is an open-source messenger with device-encrypted direct-message text a
 
 **0.6.0 highlights:** Midnight refreshes the desktop workspace with a graphite and silver-blue palette, live-only message animations, visible section/dialog transitions, profile access from avatar/name, a monitor-aware 1440 × 900 startup window and stationary controls. Invisible automatically hides last-seen without changing the saved privacy preference; the server also honors Do not disturb for push notifications. See the [release notes](docs/RELEASE_NOTES_0.6.0.md) and [validation](docs/VALIDATION_0.6.0.md); downloads always point to the latest published build.
 
+**0.6.1 highlights:**
+
+- Disappearing text with a user-selected timer; one-view photo, voice and video messages use dedicated protected paths. Protected content cannot be copied or forwarded in the supported client, and supported OS capture controls are used during protected views. Modified clients and external cameras cannot be prevented.
+- One-time and recurring scheduled text messages use an encrypted local queue and send when an eligible connection is available; community delivery requires the connected host's acknowledgement.
+- Copy and select multiple ordinary messages; forward ordinary text to available chat targets with optional informational sender display attribution. Direct recorded attachments can be forwarded between direct chats, and ordinary community recordings between eligible community rooms. Community recording ↔ direct-chat forwarding is not supported.
+- Voice recordings up to 10 minutes, video recordings up to 90 seconds; configurable automatic playback of subsequent recorded messages and refreshed in-app message, notification and call cues. Android system notification-channel audio is managed separately by the OS.
+
+Exact features of the currently published installer are described in [release history](CHANGELOG.md); downloads always point to the latest published build. See the [English website](https://akimxree.github.io/OpenCord-Windows/) or [Russian website](https://akimxree.github.io/OpenCord-Windows/ru/).
+
 ### Screenshots
 
 <p align="center">
-  <img src="docs/screenshots/chat.png" alt="Encrypted chat on Windows" width="49%">
-  <img src="docs/screenshots/friends.png" alt="Friends and requests on Windows" width="49%">
+  <img src="docs/screenshots/en/chat.png" alt="Encrypted chat on Windows" width="49%">
+  <img src="docs/screenshots/en/friends.png" alt="Friends and requests on Windows" width="49%">
 </p>
 <p align="center">
-  <img src="docs/screenshots/notifications.png" alt="Notifications and sound settings on Windows" width="49%">
-  <img src="docs/screenshots/profile.png" alt="Contact profile on Windows" width="49%">
+  <img src="docs/screenshots/en/notifications.png" alt="Notifications and sound settings on Windows" width="49%">
+  <img src="docs/screenshots/en/profile.png" alt="Contact profile on Windows" width="49%">
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/call-chat-preview.png" alt="Call and chat simultaneously on Windows" width="49%">
-  <img src="docs/screenshots/community.png" alt="Private community room on Windows" width="49%">
+  <img src="docs/screenshots/en/call-chat-preview.png" alt="Call and chat simultaneously on Windows" width="49%">
+  <img src="docs/screenshots/en/community.png" alt="Private community room on Windows" width="49%">
 </p>
 <p align="center">
-  <img src="docs/screenshots/attachments.png" alt="Shared attachments on Windows" width="49%">
-  <img src="docs/screenshots/av-settings.png" alt="Audio and video preferences on Windows" width="49%">
+  <img src="docs/screenshots/en/attachments.png" alt="Shared attachments on Windows" width="49%">
+  <img src="docs/screenshots/en/av-settings.png" alt="Audio and video preferences on Windows" width="49%">
 </p>
-Product screenshots are captured from the application with synthetic UI fixtures; UI copy is shown in the fixture locale.
+These English previews are rendered from the application with synthetic UI fixtures. The screenshot generator can be re-run against the final candidate; see the [English website](https://akimxree.github.io/OpenCord-Windows/).
 
 ### Download and install
 
@@ -76,9 +85,9 @@ Read [installation and verification](docs/INSTALL.md).
 
 - Direct-message content uses X3DH key agreement (X25519), HKDF-SHA256, ChaCha20-Poly1305 and Double Ratchet. Decrypted history is cached in an encrypted local vault. The server stores ciphertext, not decrypted direct-message text or attachment contents.
 - Accounts, public profile fields, relationship/routing metadata, timestamps, sizes, attachment names, reactions, delivery metadata and call signalling metadata remain server-visible. WebRTC media is protected by transport security; endpoint/device trust still matters.
-- Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; transient files are not retained as history. Only one room actively connects at a time.
+- Communities use a shared room key, signed content and signed roster controls. Membership/history are scoped locally to the account and server. Up to 32 saved rooms and the latest 200 text entries per room; generic transient files are not retained as history. Dedicated recorded media uses bounded encrypted host storage. Only one room actively connects at a time.
 - **The room owner must be online**, not necessarily in a voice channel. Joining and switching with active media require explicit confirmation. Offline owner deletion is processed after a verified notice arrives, not while a device is unreachable.
-- Community voice and screen sharing use direct WebRTC mesh with STUN only: restrictive NAT/firewalls can prevent a connection. Camera video in community rooms and server-hosted guild/group messaging are not supported. Application role controls are not a guarantee against modified clients or communication outside the room.
+- P2P community connections use direct WebRTC with STUN only. VPNs, UDP filtering, restrictive NAT and firewalls may prevent connection or media exchange; connectivity is not guaranteed.
 
 See the [security model](docs/SECURITY_MODEL.md), [persistent community design](docs/persistent-p2p-communities.md) and [security reporting policy](SECURITY.md).
 
@@ -173,10 +182,28 @@ public/                  Static icons and web assets
 
 Bug reports and feature requests are welcome via [GitHub Issues](https://github.com/akimxree/OpenCord-Windows/issues). External pull requests are not accepted at this time. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md). Released under the [MIT License](LICENSE).
 
+### Support the project
+
+OpenCord is free and open source under MIT. Financial support is voluntary, does not unlock features and helps cover infrastructure and maintenance.
+
+<p align="center">
+  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-293447?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
+  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-293447?style=for-the-badge"></a>
+  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-293447?style=for-the-badge"></a>
+  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-293447?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
+</p>
+
+All funding methods: [funding documentation](docs/FUNDING.md).
+
 ---
 
+<a id="russian"></a>
 <a id="русский"></a>
 ## OpenCord для Windows
+
+<p align="center"><a href="https://akimxree.github.io/OpenCord-Windows/ru/"><img src="docs/screenshots/ru/showcase.png" alt="Предпросмотр интерфейса OpenCord для Windows" width="100%"></a></p>
+
+[Сайт на русском](https://akimxree.github.io/OpenCord-Windows/ru/) · [Скачать последнюю версию](https://github.com/akimxree/OpenCord-Windows/releases/latest) · [Инструкция по установке](docs/INSTALL.md)
 
 OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
 
@@ -196,6 +223,36 @@ OpenCord — мессенджер с открытым исходным кодо�
 - Удалённое управление Windows с явного разрешения, в том числе с Android. Доступ ограничен звонком и может быть отозван.
 - Контекстные меню, закрепления, галерея вложений и компактная панель переписки во время звонка.
 
+**Новое в 0.6.1:**
+
+- Исчезающие текстовые сообщения с выбранным таймером; одноразовые фото, голосовые и видеосообщения используют отдельные защищённые механизмы. Защищённое содержимое нельзя копировать или пересылать в поддерживаемом клиенте, а для просмотра используются доступные системные средства блокировки захвата. Нельзя защититься от изменённых клиентов или внешней камеры.
+- Разовые и повторяющиеся запланированные текстовые сообщения используют зашифрованную локальную очередь и отправляются при доступном подключении; доставка в сообщество требует подтверждения подключённого владельца.
+- Копирование и выбор нескольких обычных сообщений; пересылка обычного текста в доступные чаты с необязательной информационной пометкой имени отправителя. Обычные записанные вложения можно пересылать между личными чатами, а записи сообществ — между доступными комнатами. Пересылка записей между сообществами и личными чатами пока не поддерживается.
+- Голосовые сообщения до 10 минут, видеосообщения до 90 секунд; настройки автоматического воспроизведения следующих записей и обновлённые звуки сообщений, уведомлений и звонков внутри приложения. Звук системного канала уведомлений Android управляется отдельно операционной системой.
+
+Возможности опубликованного установщика уточняйте в [истории версий](CHANGELOG.md). Ссылка на скачивание ведёт к последней опубликованной сборке. Подробности — на [русской версии сайта](https://akimxree.github.io/OpenCord-Windows/ru/).
+
+### Скриншоты
+
+<p align="center">
+  <img src="docs/screenshots/ru/chat.png" alt="Личная переписка на Windows" width="49%">
+  <img src="docs/screenshots/ru/friends.png" alt="Друзья и заявки на Windows" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/ru/notifications.png" alt="Уведомления и звук на Windows" width="49%">
+  <img src="docs/screenshots/ru/profile.png" alt="Профиль контакта на Windows" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/ru/call-chat-preview.png" alt="Звонок и переписка на Windows" width="49%">
+  <img src="docs/screenshots/ru/community.png" alt="P2P-сообщество на Windows" width="49%">
+</p>
+<p align="center">
+  <img src="docs/screenshots/ru/attachments.png" alt="Общие вложения на Windows" width="49%">
+  <img src="docs/screenshots/ru/av-settings.png" alt="Настройки звука и видео на Windows" width="49%">
+</p>
+
+Предпросмотры реального интерфейса с демонстрационными данными на русском языке. Генератор скриншотов можно повторно запустить на финальной сборке; см. [русский сайт](https://akimxree.github.io/OpenCord-Windows/ru/).
+
 ### Установка
 
 64-битная Windows 10 или Windows 11 с WebView2 Runtime. Скачайте актуальную сборку из [GitHub Releases](https://github.com/akimxree/OpenCord-Windows/releases/latest), а инструкции по установке и проверке смотрите в [руководстве](docs/INSTALL.md).
@@ -206,21 +263,18 @@ OpenCord — мессенджер с открытым исходным кодо�
 
 Режим «Невидимка» показывает аккаунт как офлайн и автоматически скрывает время последней активности независимо от настройки профиля. При выходе прежняя настройка сохраняется, «Не беспокоить» остаётся видимым. Это не удаляет уже раскрытую информацию и не скрывает метаданные общения или устройств.
 
-Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; временные файлы в историю не входят.
+Содержимое личных сообщений и файлов шифруется на устройстве, но серверу доступны данные аккаунтов и публичных профилей, метаданные маршрутизации, времени, размеров, названия вложений, реакции и сигналы звонков. WebRTC обеспечивает защиту транспорта, но не исключает риски конечных устройств. Для P2P-комнат используется общий ключ и подписанные сообщения/состав участников. Сохраняются до 32 комнат и 200 последних текстовых записей в каждой; обычные временные файлы в историю не входят. Записанные медиа используют ограниченное зашифрованное хранилище владельца.
 
 Для активного подключения **владелец сообщества должен быть онлайн**, но ему не обязательно входить в голосовой канал. Активна одна комната; переключение с работающим голосом или демонстрацией требует подтверждения. Удаление комнаты у офлайн-участника применяется после получения проверенного уведомления. P2P-связь зависит от сети, встроенный TURN для сообществ отсутствует; видео с камеры в сообществах и серверные групповые сообщения пока не поддерживаются.
 
+**Важно:** VPN, фильтрация UDP, ограничивающий NAT и межсетевые экраны могут препятствовать прямому подключению P2P-сообществ и обмену медиа. Соединение через STUN зависит от сети и не гарантируется.
+
 Подробнее: [модель безопасности](docs/SECURITY_MODEL.md), [устройство P2P-сообществ](docs/persistent-p2p-communities.md), [самостоятельное развёртывание](docs/SELF_HOST.md), [разработка](docs/DEVELOPMENT.md) и [история версий](CHANGELOG.md).
 
-### Поддержка проекта / Support the project
+### Поддержка проекта
 
-OpenCord бесплатен и распространяется по лицензии MIT. Финансовая поддержка добровольна и не влияет на доступ к функциям. OpenCord is free and open source; voluntary support helps cover infrastructure and maintenance.
+OpenCord бесплатный и распространяется по лицензии MIT. Финансовая поддержка добровольна, не влияет на доступ к функциям и помогает оплачивать инфраструктуру и разработку.
 
-<p align="center">
-  <a href="https://boosty.to/opencord"><img alt="Support on Boosty" src="https://img.shields.io/badge/Boosty-support-293447?style=for-the-badge&amp;logo=boosty&amp;logoColor=white"></a>
-  <a href="https://www.donationalerts.com/r/opencord"><img alt="Support on DonationAlerts" src="https://img.shields.io/badge/DonationAlerts-support-293447?style=for-the-badge"></a>
-  <a href="https://yoomoney.ru/to/4100119721392632"><img alt="Support via YooMoney" src="https://img.shields.io/badge/YooMoney-support-293447?style=for-the-badge"></a>
-  <a href="docs/FUNDING.md#cryptocurrency"><img alt="Cryptocurrency addresses" src="https://img.shields.io/badge/Crypto-addresses-293447?style=for-the-badge&amp;logo=bitcoin&amp;logoColor=white"></a>
-</p>
+[Boosty](https://boosty.to/opencord) · [DonationAlerts](https://www.donationalerts.com/r/opencord) · [ЮMoney](https://yoomoney.ru/to/4100119721392632) · [Адреса криптовалют](docs/FUNDING.md#cryptocurrency).
 
-All funding methods: [docs/FUNDING.md](docs/FUNDING.md). Об ошибках и предложениях сообщайте через [Issues](https://github.com/akimxree/OpenCord-Windows/issues); об уязвимостях — приватно по [SECURITY.md](SECURITY.md).
+Все способы поддержки: [финансирование проекта](docs/FUNDING.md). Об ошибках и предложениях сообщайте через [Issues](https://github.com/akimxree/OpenCord-Windows/issues); об уязвимостях — приватно по [политике безопасности](SECURITY.md).

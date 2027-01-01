@@ -2,10 +2,13 @@
 
 Repository: https://github.com/akimxree/OpenCord-Windows
 
-## Description
-Open-source Windows messenger with encrypted direct messages and attachments, WebRTC voice/video calls, screen sharing, consent-based remote assistance, persistent peer-to-peer communities and a self-hostable backend. Built with Tauri, Rust and React.
+## Description / About (proposed, not published)
 
-The GitHub About field should use the description above (English). Set the website field to the existing GitHub Pages URL only after anonymous access has been verified; use [docs/screenshots/hero.png](docs/screenshots/hero.png) (1280×640) for the repository social preview after publication.
+**English:** Open-source Windows messenger: encrypted direct chats, calls, screen sharing, P2P communities, scheduled and protected messages, self-hostable backend. Tauri, Rust, React.
+
+**Русский:** OpenCord для Windows: мессенджер с открытым кодом, зашифрованные личные чаты, звонки, демонстрация экрана, P2P-сообщества, запланированные и защищённые сообщения, собственный сервер.
+
+GitHub About supports a single description; use the English text for the public field unless the maintainer chooses Russian. Website: https://akimxree.github.io/OpenCord-Windows/ (EN) and https://akimxree.github.io/OpenCord-Windows/ru/ (RU). Set the website field only after anonymous access is verified. For the repository social preview, retain the current [docs/screenshots/hero.png](docs/screenshots/hero.png) until the final release artwork is verified; localized app previews are in [EN](docs/screenshots/en/showcase.png) and [RU](docs/screenshots/ru/showcase.png).
 
 ## Topics
 opencord, windows, desktop-app, messaging, encrypted-messaging, end-to-end-encryption, e2ee, tauri, rust, react, typescript, webrtc, voice-calls, video-calls, screen-sharing, self-hosted, p2p, privacy
