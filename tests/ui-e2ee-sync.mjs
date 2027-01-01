@@ -127,18 +127,31 @@ try {
   //    the history refresh must not downgrade the plaintext on screen.
   check('plaintext recovered from history is visible', (await streamText()).includes('Секретный текст'), await streamText());
 
-  // 2. A message.updated carrying a placeholder (this revision could not be
-  //    decrypted here) must keep the plaintext already displayed.
-  const editBase = (content, editedAt) => ({ event: 'message.updated', conversationId: 'c-sam', message: { id: 'm-edit', senderId: 'u-sam', content, createdAt: iso(2), editedAt } });
-  await page.evaluate((payload) => window.__emit('message-created', payload), { ...editBase(PLACEHOLDER, iso(1)), message: { id: 'm-edit', senderId: 'u-sam', content: PLACEHOLDER, createdAt: iso(2), editedAt: iso(1) } });
-  await page.waitForTimeout(250);
-  check('an undecryptable edit update does not replace visible plaintext', (await streamText()).includes('Старый текст') && !(await streamText()).includes(PLACEHOLDER), await streamText());
-
-  // 3. A decrypted edit replaces the old text.
-  await page.evaluate((payload) => window.__emit('message-created', payload), { event: 'message.updated', conversationId: 'c-sam', message: { id: 'm-edit', senderId: 'u-sam', content: 'Новый текст', createdAt: iso(2), editedAt: iso(1) } });
-  await page.waitForTimeout(250);
-  check('a decrypted edit replaces the old text', (await streamText()).includes('Новый текст') && !(await streamText()).includes('Старый текст'), await streamText());
-
+  // 2. Only the exact same authenticated revision may retain recovered plaintext.
+  const editBase=(content,editedAt)=>({event:'message.updated',conversationId:'c-sam',message:{id:'m-edit',senderId:'u-sam',content,createdAt:iso(2),editedAt}});
+  const editRow=page.locator('#message-m-edit .stream-bubble'),original=await editRow.innerText();
+  await page.evaluate(payload=>window.__emit('message-created',payload),editBase(PLACEHOLDER,null));await page.waitForTimeout(100);
+  check('same authenticated revision preserves recovered plaintext',await editRow.innerText()===original);
+  await page.evaluate(payload=>window.__emit('message-created',payload),editBase(PLACEHOLDER,iso(1)));await page.waitForTimeout(100);
+  check('newer unavailable edit hides old revision, not stale plaintext',await editRow.innerText()!==original&&!(await editRow.innerText()).includes(original));
+  await page.evaluate(payload=>window.__emit('message-created',payload),editBase('Updated synthetic revision',iso(1)));await editRow.getByText('Updated synthetic revision').waitFor();
+  await page.evaluate(payload=>window.__emit('message-created',payload),editBase('Stale prior revision',null));await page.waitForTimeout(100);
+  check('decrypted newer edit persists after stale older update',(await editRow.innerText()).trim()==='Updated synthetic revision',await editRow.innerText());
+  const emit=(event,message,conversationId='c-sam')=>page.evaluate(payload=>window.__emit('message-created',payload),{event,conversationId,message,notify:false});
+  const missing={id:'m-latest',senderId:'u-sam',content:'Latest updated without create',createdAt:iso(.5),editedAt:iso(.25)};
+  await page.locator('.composer-zone textarea').fill('Draft must stay');await emit('message.updated',missing);await page.locator('#message-m-latest .stream-bubble').getByText(missing.content).waitFor();
+  await emit('message.created',{...missing,content:'stale created body',editedAt:null});await page.waitForTimeout(100);
+  check('missing authorized update upserts once; late create cannot replace it or draft',await page.locator('#message-m-latest').count()===1&&(await page.locator('#message-m-latest .stream-bubble').innerText()).trim()===missing.content&&await page.locator('.composer-zone textarea').inputValue()==='Draft must stay');
+  await emit('message.updated',editBase('Old edited timeline item',iso(.1)).message);await page.waitForTimeout(100);
+  check('older message edit does not displace latest inbox preview',(await page.locator('.conversation-card').first().innerText()).includes(missing.content));
+  const terminal={id:'m-terminal',senderId:'u-sam',content:'stale terminal body must be hidden',replyToContent:'stale reply body',replyToMessageId:'m-edit',replyToAuthor:'Former author',createdAt:iso(.4),deletedAt:iso(.2)};
+  const attachBefore=await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length);
+  await emit('message.deleted',terminal);await page.locator('#message-m-terminal').waitFor();await emit('message.created',{...terminal,content:'stale created after deletion',deletedAt:null});await emit('message.updated',{...terminal,content:'stale update after deletion',deletedAt:null,editedAt:iso(.1)});await page.waitForTimeout(100);
+  check('missing terminal event creates only sanitized tombstone and cannot resurrect',await page.locator('#message-m-terminal').count()===1&&await page.locator('#message-m-terminal .stream-bubble--deleted').count()===1&&!(await page.locator('#message-m-terminal').innerText()).includes('stale')&&await page.locator('#message-m-terminal .message-reply-preview').count()===0&&await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length)===attachBefore);
+  await emit('message.updated',{id:'m-foreign',senderId:'u-sam',content:'Foreign conversation secret',createdAt:iso(.1),editedAt:iso(.05)},'foreign-conversation');await page.waitForTimeout(100);
+  check('other conversation update never inserts into active timeline',await page.locator('#message-m-foreign').count()===0);
+  await emit('message.updated',{id:'m-protected-missing',senderId:'u-sam',content:'protected body must never render',createdAt:iso(.01),editedAt:iso(.005),messageLifecycle:{kind:'view_once',mediaKind:'photo',expiresAt:null,consumedAt:null}});await page.locator('#message-m-protected-missing').waitFor();await page.waitForTimeout(650);
+  check('protected update remains sentinel in UI and ordinary local history',!(await page.locator('#message-m-protected-missing').innerText()).includes('protected body must never render')&&await page.evaluate(()=>!window.__mockCalls.filter(c=>c.cmd==='local_history_save').some(c=>JSON.stringify(c.args).includes('protected body must never render'))));
   // 4. The attachment metadata edit ("📎 name" via message.updated) must make
   //    the frontend fetch the attachment list (and its key/image preview).
   const before = await page.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'attachments_list').length);

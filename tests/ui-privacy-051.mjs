@@ -5,7 +5,7 @@ const executablePath=process.env.CHROME_PATH||'C:/Program Files/Google/Chrome/Ap
 function fixture(){
  const A={id:'account-a',username:'alice',displayName:'Account A',status:'online'},B={id:'account-b',username:'bob',displayName:'Account B',status:'online'},peer={id:'private-contact',username:'privatefriend',displayName:'Private Friend A',status:'online'};
  let user=A,seq=0,online=true,releaseFriends;const callbacks=new Map(),events=new Map(),history={},outbox={'account-a':[{clientId:'queued-a',conversationId:'conversation-a',content:'Pending A only',createdAt:'2026-01-01T10:01:00Z'}]};
- window.__calls=[];window.__releaseFriends=()=>releaseFriends?.();
+ window.__calls=[];let oldMessageCallbacks=[];window.__captureOldMessageCallbacks=()=>{oldMessageCallbacks=(events.get('message-created')||[]).map(id=>callbacks.get(id)).filter(Boolean);};window.__lateAUpdate=()=>{for(const cb of oldMessageCallbacks)cb({event:'message-created',payload:{event:'message.updated',conversationId:'conversation-a',message:{id:'late-a-event',senderId:peer.id,content:'Late A private event',createdAt:new Date().toISOString(),editedAt:new Date().toISOString()}}});};window.__releaseFriends=()=>releaseFriends?.();
  const assertOwner=args=>{if(args.ownerId!==user?.id)throw Error('Owner mismatch');};
  window.__TAURI_EVENT_PLUGIN_INTERNALS__={unregisterListener(){}};
  window.__TAURI_INTERNALS__={metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},
@@ -42,17 +42,17 @@ try {
  await p.waitForFunction(()=>window.__calls.some(c=>c.cmd==='local_history_save'&&c.args.ownerId==='account-a'));
  await p.getByRole('button',{name:'Friends',exact:true}).click();
  await p.waitForFunction(()=>window.__calls.some(c=>c.cmd==='friends_overview'));
- await p.getByRole('button',{name:'Sign out',exact:true}).click();
+ await p.evaluate(()=>window.__captureOldMessageCallbacks());await p.getByRole('button',{name:'Sign out',exact:true}).click();
  await p.locator('input[autocomplete=username]').waitFor();
  await p.locator('input[autocomplete=username]').fill('bob');await p.locator('input[type=password]').fill('test-pass-123');
  await p.locator('.auth-submit').click();
  await p.waitForFunction(()=>window.__calls.some(c=>c.cmd==='local_outbox_load'&&c.args.ownerId==='account-b')&&window.__calls.some(c=>c.cmd==='local_history_load'&&c.args.ownerId==='account-b'));
  assert.equal(await p.getByText('History A only',{exact:true}).count(),0);
- assert.equal(await p.getByText('Pending A only',{exact:true}).count(),0);
+ assert.equal(await p.getByText('Pending A only',{exact:true}).count(),0);await p.evaluate(()=>window.__lateAUpdate());await p.waitForTimeout(100);assert.equal(await p.getByText('Late A private event',{exact:true}).count(),0);
  await p.getByRole('button',{name:'Friends',exact:true}).click();
  await p.evaluate(()=>window.__releaseFriends());await p.waitForTimeout(500);
  assert.equal(await p.locator('.friend-card').filter({hasText:'Private Friend A'}).count(),0);
- console.log('PASS delayed A friend response and A scoped history/outbox absent after B login');
+ console.log('PASS delayed A friend response/message update and A scoped history/outbox absent after B login');
  await p.getByRole('button',{name:'Sign out',exact:true}).click();
  await p.locator('input[autocomplete=username]').waitFor();
  await p.locator('input[autocomplete=username]').fill('alice');await p.locator('input[type=password]').fill('test-pass-123');
