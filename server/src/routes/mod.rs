@@ -4,6 +4,7 @@ pub mod root;
 pub mod messages;
 pub mod ws;
 pub mod attachments;
+pub mod attachment_forward;
 
 pub mod calls;
 

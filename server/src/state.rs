@@ -25,6 +25,7 @@ pub struct AppState {
     pub upload_limiter: Arc<RateLimiter>,
     /// Bound large protected create/claim bodies including outbound streaming.
     pub protected_io: Arc<tokio::sync::Semaphore>,
+    pub forward_io: Arc<tokio::sync::Semaphore>,
     pub protected_publish_limiter: Arc<RateLimiter>,
     pub protected_reserve_limiter: Arc<RateLimiter>,
     pub sticker_limiter: Arc<RateLimiter>,
@@ -121,6 +122,7 @@ impl AppState {
             login_limiter: Arc::new(RateLimiter::new(10, Duration::from_secs(60))),
             upload_limiter: Arc::new(RateLimiter::new(30, Duration::from_secs(300))),
             protected_io: Arc::new(tokio::sync::Semaphore::new(1)),
+            forward_io: Arc::new(tokio::sync::Semaphore::new(1)),
             protected_publish_limiter: Arc::new(RateLimiter::new(6,Duration::from_secs(60))),
             protected_reserve_limiter: Arc::new(RateLimiter::new(30,Duration::from_secs(300))),
             sticker_limiter: Arc::new(RateLimiter::new(20, Duration::from_secs(10))),

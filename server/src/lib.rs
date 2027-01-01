@@ -67,6 +67,7 @@ pub fn app(state: AppState) -> Router {
         .route("/messages/delivered", post(routes::message_actions::mark_delivered_batch))
         .route("/messages/read", post(routes::message_actions::mark_read_batch))
         .route("/attachments", get(routes::attachments::list).post(routes::attachments::upload))
+        .route("/attachments/forward", post(routes::attachment_forward::forward))
         .route("/attachments/{id}", get(routes::attachments::download))
         .route("/presence", get(routes::presence::list).put(routes::presence::update))
         .route("/presence/activity", post(routes::activity::set))
