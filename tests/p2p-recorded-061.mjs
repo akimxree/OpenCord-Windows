@@ -20,13 +20,13 @@ async function client(id){
   const q={protocol,P2PSession,identity,account:{id,username:id,displayName:id},records:[],messages:[],rosters:[],session:null,
    ledger:new Map(),gate:null,arrived:0,fail:false,sent:null};
   const purge=()=>{for(const r of q.ledger.values())if(r.expiresAt<=Date.now())r.entry=null;};
-  q.media=[];q.removals=[];q.claimGate=null;q.readGate=null;q.rows=new Map();q.streams=new Map();q.reads=[];q.commands=[];
+  q.media=[];q.removals=[];q.claimGate=null;q.readGate=null;q.failFinishOnce=false;q.rows=new Map();q.streams=new Map();q.reads=[];q.commands=[];
   q.events={onRecordedMedia:e=>q.media.push(e),onRecordedMediaExpired:(ids,reason)=>{q.removals.push({ids,reason});q.media=q.media.filter(e=>!ids.includes(e.id));},onRecordedNative:async(cmd,a)=>{
     q.commands.push(cmd);const rows=q.rows,streams=q.streams;const record=q.records.at(-1);
-    if(cmd==='p2p_media_list')return [...rows.values()].filter(r=>r.entry).map(r=>({entry:r.entry,recipients:r.recipients,claimedAccounts:r.claims}));
-    if(cmd==='p2p_media_begin'){const r=a.request; if(!protocol.validRecordedRequest(r)||!(await identity.verify(r.senderPub,protocol.recordedRequestPayload(r),r.signature)))throw Error('signature');const uploadId=crypto.randomUUID();rows.set(r.clientId,{r,name:a.senderName,uploadId,parts:[],claims:[]});return{uploadId,offer:null,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
+    if(cmd==='p2p_media_list')return [...rows.values()].filter(r=>r.entry?.roomId===a.roomId).map(r=>({entry:r.entry,recipients:r.recipients,claimedAccounts:r.claims}));
+    if(cmd==='p2p_media_begin'){const r=a.request; if(!protocol.validRecordedRequest(r)||!(await identity.verify(r.senderPub,protocol.recordedRequestPayload(r),r.signature)))throw Error('signature');const old=rows.get(r.clientId);if(old&&JSON.stringify(old.r)!==JSON.stringify(r))throw Error('id conflict');if(old?.entry)return {uploadId:null,offer:{entry:old.entry,recipients:old.recipients,claimedAccounts:old.claims},chunkBytes:protocol.RECORDED_CHUNK_BYTES};const uploadId=crypto.randomUUID();rows.set(r.clientId,{r,name:a.senderName,uploadId,parts:[],claims:[]});return{uploadId,offer:null,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
     if(cmd==='p2p_media_append'){const r=rows.get(a.mediaId);if(!r||r.uploadId!==a.uploadId||a.senderPub!==r.r.senderPub||a.index!==r.parts.length)throw Error('bad append');r.parts.push(b64ToBytes(a.data));return;}
-    if(cmd==='p2p_media_finish'){const r=rows.get(a.mediaId);if(!r||r.uploadId!==a.uploadId)throw Error('bad finish');const b=new Blob(r.parts);const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('');if(b.size!==r.r.size||digest!==r.r.sha256)throw Error('digest');const ts=Date.now(),e={id:r.r.clientId,roomId:r.r.roomId,from:r.r.senderPub,senderAccountId:r.r.senderAccountId,name:r.name,kind:r.r.kind,mime:r.r.mime,size:r.r.size,durationMs:r.r.durationMs,viewOnce:r.r.viewOnce,ts,expiresAt:r.r.viewOnce?ts+86400000:253402300799999,hostProof:'',sha256:r.r.sha256};e.hostProof=await identity.sign(protocol.recordedOfferPayload(e));r.entry=e;r.recipients=record.hostState.memberAccounts.map(([pubKey,accountId])=>({pubKey,accountId}));return {entry:e,recipients:r.recipients,claimedAccounts:r.claims};}
+    if(cmd==='p2p_media_finish'){const r=rows.get(a.mediaId);if(!r||r.uploadId!==a.uploadId)throw Error('bad finish');const b=new Blob(r.parts);const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',await b.arrayBuffer()))].map(x=>x.toString(16).padStart(2,'0')).join('');if(b.size!==r.r.size||digest!==r.r.sha256)throw Error('digest');const ts=Date.now(),e={id:r.r.clientId,roomId:r.r.roomId,from:r.r.senderPub,senderAccountId:r.r.senderAccountId,name:r.name,kind:r.r.kind,mime:r.r.mime,size:r.r.size,durationMs:r.r.durationMs,viewOnce:r.r.viewOnce,ts,expiresAt:r.r.viewOnce?ts+86400000:253402300799999,hostProof:'',sha256:r.r.sha256,...(r.r.forwarded?{forwarded:r.r.forwarded}:{})};e.hostProof=await identity.sign(protocol.recordedOfferPayload(e));r.entry=e;r.recipients=record.hostState.memberAccounts.map(([pubKey,accountId])=>({pubKey,accountId}));if(q.failFinishOnce){q.failFinishOnce=false;throw Error('simulated lost acknowledgement after durable commit');}return {entry:e,recipients:r.recipients,claimedAccounts:r.claims};}
     if(cmd==='p2p_media_claim'){const c=a.claim,r=rows.get(c.mediaId);if(!r?.entry||!r.recipients.some(p=>p.pubKey===c.recipientPub&&p.accountId===c.recipientAccountId)||r.claims.includes(c.recipientAccountId)||!await identity.verify(c.recipientPub,protocol.recordedClaimPayload(c),c.signature))throw Error('bad claim');if(r.entry.viewOnce)r.claims.push(c.recipientAccountId);const streamId=crypto.randomUUID();streams.set(streamId,{r,account:c.recipientAccountId,index:0});if(q.claimGate)await q.claimGate.promise;return {streamId,entry:r.entry,consumed:r.entry.viewOnce,chunkBytes:protocol.RECORDED_CHUNK_BYTES};}
     if(cmd==='p2p_media_read'){const st=streams.get(a.streamId);if(!st||st.index!==a.index||st.r.entry.viewOnce&&!st.r.claims.includes(st.account))throw Error('not claimed');q.reads.push({account:st.account,index:a.index,claimed:st.r.claims.includes(st.account)});if(q.readGate)await q.readGate.promise;return bytesToB64(st.r.parts[st.index++]);}
     if(cmd==='p2p_media_cancel_stream'){streams.delete(a.streamId);return;}
@@ -115,6 +115,35 @@ try{
  await observer.page.waitForFunction(()=>window.qa.cancelledResult!=='pending',null,{timeout:10000});
  pass(await ev(observer,()=>window.qa.cancelledResult)==='rejected'&&await ev(host,()=>window.qa.reads.length)===readBefore+1,'cancel mid-read stops subsequent blocks');
  await new Promise(r=>setTimeout(r,200));pass(await ev(observer,async id=>(await window.qa.session.openRecordedMedia(id)).type==='video/mp4',normal),'ordinary media can explicitly reopen after cancel');
+
+ // A source capability is issued only from verified ordinary media and may
+ // travel across rooms under the same account/device identity; no raw URL.
+ await ev(host,async()=>{const q=window.qa,b=new Uint8Array(24*1024);b.set([0x1a,0x45,0xdf,0xa3]);await q.session.sendRecordedMedia(new Blob([b],{type:'audio/webm'}),'audio',2000,true);});
+ await observer.page.waitForFunction(()=>window.qa.media.some(e=>e.viewOnce&&e.durationMs===2000),null,{timeout:15000});
+ const protectedId=await ev(observer,()=>window.qa.media.find(e=>e.viewOnce&&e.durationMs===2000).id);
+ pass(await ev(observer,async id=>{try{await window.qa.session.prepareForwardedRecordedMedia(id,true);return false;}catch{return true;}},protectedId),'unconsumed protected source cannot prepare a forward');
+ pass(await ev(host,id=>!window.qa.rows.get(id).claims.includes('observer'),protectedId),'forward refusal never claims protected bytes');
+ await ev(observer,async id=>{const q=window.qa;q.revokedCap=await q.session.prepareForwardedRecordedMedia(id,true);q.session.invalidatePreparedRecordedForwards();q.forwardOne=await q.session.prepareForwardedRecordedMedia(id,true);q.forwardAnon=await q.session.prepareForwardedRecordedMedia(id,false);q.sourceSession=q.session;},normal);
+ pass(await ev(observer,()=>!('blob' in window.qa.forwardOne)&&window.qa.forwardOne.forwarded.senderDisplayName==='owner'&&window.qa.forwardAnon.forwarded.senderDisplayName===null),'opaque forwarding capability carries only chosen informational label');
+ pass(await ev(observer,async()=>{const q=window.qa;try{await q.sourceSession.sendForwardedRecordedMedia(q.forwardOne,crypto.randomUUID(),Date.now());return false;}catch{return true;}}),'same-room forwarding capability refused');
+ await ev(observer,()=>window.qa.sourceSession.close());
+ const dest=await client('destowner'),destObserver=await client('destobserver');
+ const destInvite=await ev(dest,async()=>{const q=window.qa;const r=await q.P2PSession.host(q.identity,q.account,'Destination',5,q.events);q.session=r.session;return r.inviteCode;});
+ await join(dest,observer,destInvite);await join(dest,destObserver,destInvite);await new Promise(r=>setTimeout(r,300));
+ pass(await ev(observer,async()=>{const q=window.qa;try{await q.session.sendForwardedRecordedMedia(q.revokedCap,crypto.randomUUID(),Date.now());return false;}catch{return true;}}),'revoked source capability refused after explicit room switch');
+
+ const fwdId=crypto.randomUUID(),fwdTime=Date.now();await ev(dest,()=>window.qa.failFinishOnce=true);
+ pass(await ev(observer,async ({id,ts})=>{const q=window.qa;try{await q.session.sendForwardedRecordedMedia(q.forwardOne,id,ts);return false;}catch{return true;}},{id:fwdId,ts:fwdTime}),'uncertain durable commit never reports success');
+ pass(await ev(observer,async ({id,ts})=>{const q=window.qa;try{await q.session.sendForwardedRecordedMedia(q.forwardOne,id,ts+1);return false;}catch{return true;}},{id:fwdId,ts:fwdTime}),'forward retry cannot mutate original occurrence');
+ await ev(observer,({id,ts})=>window.qa.session.sendForwardedRecordedMedia(window.qa.forwardOne,id,ts),{id:fwdId,ts:fwdTime});
+ await destObserver.page.waitForFunction(id=>window.qa.media.some(e=>e.id===id),fwdId,{timeout:15000});
+ pass(await ev(destObserver,id=>{const e=window.qa.media.find(e=>e.id===id);return e.forwarded.senderDisplayName==='owner'&&e.senderAccountId==='observer'&&!e.viewOnce;},fwdId),'signed attributed media receipt preserves original display label but actual forwarder author');
+ pass(await ev(dest,id=>[...window.qa.rows.values()].filter(r=>r.entry?.id===id).length===1,fwdId),'stable retry produces one durable occurrence');
+ const anonId=crypto.randomUUID(),anonTime=Date.now();await ev(observer,({id,ts})=>window.qa.session.sendForwardedRecordedMedia(window.qa.forwardAnon,id,ts),{id:anonId,ts:anonTime});
+ await destObserver.page.waitForFunction(id=>window.qa.media.some(e=>e.id===id),anonId,{timeout:15000});
+ pass(await ev(destObserver,id=>{const e=window.qa.media.find(e=>e.id===id);return e.forwarded.senderDisplayName===null&&e.senderAccountId==='observer'&&!e.viewOnce;},anonId),'anonymous forward carries no original display name or source identity');
+ pass(await ev(destObserver,async id=>(await window.qa.session.openRecordedMedia(id)).size===2*1024*1024+15,anonId),'forwarded media uses targeted bytes at destination');
+ await ev(observer,()=>window.qa.sourceSession.close());await ev(dest,()=>window.qa.session.close());await ev(destObserver,()=>window.qa.session.close());
  await ev(guest,()=>window.qa.session.close());await ev(host,()=>window.qa.session.close());await ev(observer,()=>window.qa.session.close());
  console.log('P2P recorded: '+count+' checks passed');
 }finally{await browser.close();}

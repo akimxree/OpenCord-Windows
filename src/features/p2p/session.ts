@@ -4,7 +4,7 @@
 // signaling channel for voice and screen sharing. No OpenCord HTTP or
 // WebSocket API is used.
 import { invoke } from '@tauri-apps/api/core';
-import { RecordedMediaTransport, type RecordedMediaRemovalReason } from './recordedMediaTransport';
+import { RecordedMediaTransport, type RecordedMediaRemovalReason, type PreparedRecordedForward } from './recordedMediaTransport';
 import type { RecordedMediaEntry, RecordedMediaKind } from './protocol';
 import { b64ToBytes, bytesToB64, randomId, type P2PIdentity } from './crypto';
 import {
@@ -588,11 +588,11 @@ export class P2PSession {
         const owner = roster.members.find(member => member.pub === this.invite.hostPub);
         const self = roster.members.find(member => member.pub === this.identity.pub);
         if (!owner || !self || (this.account.id && self.accountId !== this.account.id)
-          || (this.expectedHostAccountId !== undefined && owner.accountId !== this.expectedHostAccountId)) return;
+          || (this.expectedHostAccountId !== undefined && owner.accountId !== this.expectedHostAccountId)){this.recorded?.cancelOpen();this.recorded?.invalidateForwards();return;}
         this.rosterEpoch = roster.epoch;
         this.roleDefs = roster.roleDefs ?? DEFAULT_ROLES;
         const myPriorRoles=this.memberRoles.get(this.identity.pub)?.slice().sort().join(',');const myNewRoles=(self.roles??['member']).slice().sort().join(',');
-        if(myPriorRoles!==undefined&&myPriorRoles!==myNewRoles)this.recorded?.cancelOpen();
+        if(myPriorRoles!==undefined&&(myPriorRoles!==myNewRoles||this.mutedSet.has(this.identity.pub)!==!!self.muted)){this.recorded?.cancelOpen();this.recorded?.invalidateForwards();}
         this.memberRoles.clear();
         this.mutedSet.clear();
         for (const member of roster.members) {
@@ -672,7 +672,7 @@ export class P2PSession {
     if (inner.t === 'rtc') {
       if (inner.kind === 'room-deleted') {
         if (this.role === 'guest' && from === this.invite.hostPub && inner.roomId === this.invite.roomId) {
-          this.kicked = true;
+          this.kicked = true;this.recorded?.invalidateForwards();
           this.events.onRemoved?.(this.invite.roomId);
           this.events.onKicked('Community was deleted by its owner.');
           this.close();
@@ -681,7 +681,7 @@ export class P2PSession {
       }
       if (inner.kind === 'kicked') {
         if (this.role === 'guest' && from === this.invite.hostPub && inner.to === this.identity.pub) {
-          this.kicked = true;
+          this.kicked = true;this.recorded?.invalidateForwards();
           this.events.onRemoved?.(this.invite.roomId);
           this.events.onKicked(String(inner.reason ?? ""));
           this.close();
@@ -1017,7 +1017,7 @@ export class P2PSession {
    * deletion signal. Offline guests can't receive a live P2P notification. */
   async deleteOwnedCommunity(): Promise<void> {
     if (this.closed || this.deleting || this.role !== 'host') throw new Error('Community is closed or not owned by this device.');
-    this.deleting = true;
+    this.deleting = true;this.recorded?.invalidateForwards();
     try {
       const envelope = await sealEnvelope(this.identity, this.roomKey, {
         t: 'rtc', kind: 'room-deleted', roomId: this.invite.roomId, from: this.identity.pub,
@@ -1033,6 +1033,9 @@ export class P2PSession {
   }
   supportsRecordedMedia():boolean{return !!this.recorded&&this.scheduledLive()&&(this.role==='host'||this.hostAccountVerified&&!!this.hostLink?.channelOpen);}
   async sendRecordedMedia(blob:Blob,kind:RecordedMediaKind,durationMs:number,viewOnce:boolean):Promise<void>{if(!this.recorded||!this.supportsRecordedMedia()||!this.canPublish(this.identity.pub,'chat'))throw Error('Recorded media unavailable.');await this.recorded.send(blob,kind,durationMs,viewOnce);}
+  invalidatePreparedRecordedForwards():void{this.recorded?.invalidateForwards();}
+  async prepareForwardedRecordedMedia(mediaId:string,includeSender:boolean):Promise<PreparedRecordedForward>{if(!this.recorded||!this.supportsRecordedMedia())throw Error('Recorded media unavailable.');return this.recorded.prepareForward(mediaId,includeSender);}
+  async sendForwardedRecordedMedia(cap:PreparedRecordedForward,clientId:string,requestedAt:number):Promise<void>{if(!this.recorded||!this.supportsRecordedMedia()||!this.canPublish(this.identity.pub,'chat'))throw Error('Recorded media unavailable.');await this.recorded.sendPreparedForward(cap,clientId,requestedAt);}
   cancelRecordedMediaOpen(mediaId?:string):void{this.recorded?.cancelOpen(mediaId);}
   async openRecordedMedia(mediaId:string):Promise<Blob>{if(!this.recorded||!this.supportsRecordedMedia())throw Error('Recorded media unavailable.');return this.recorded.open(mediaId);}
   close(): void {

@@ -6,6 +6,8 @@ use std::sync::{Mutex,OnceLock};
 use uuid::Uuid;
 const REQUEST_DOMAIN:&str="opencord-p2p-recorded-request-v1";
 const OFFER_DOMAIN:&str="opencord-p2p-recorded-offer-v1";
+const FORWARD_REQUEST_DOMAIN:&str="opencord-p2p-recorded-forward-request-v2";
+const FORWARD_OFFER_DOMAIN:&str="opencord-p2p-recorded-forward-offer-v2";
 const CLAIM_DOMAIN:&str="opencord-p2p-recorded-claim-v1";
 const AUDIO_MAX:usize=8*1024*1024;
 const VIDEO_MAX:usize=50*1024*1024;
@@ -23,10 +25,13 @@ const SLOT:&str="p2p-recorded-media-v1";
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub(crate) struct Request{room_id:String,client_id:String,sender_pub:String,sender_account_id:String,requested_at:i64,kind:String,mime:String,size:usize,duration_ms:u64,view_once:bool,sha256:String,signature:String}
+struct ForwardMetadata{sender_display_name:Option<String>}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
-pub(crate) struct Entry{id:String,room_id:String,from:String,sender_account_id:String,name:String,kind:String,mime:String,size:usize,duration_ms:u64,view_once:bool,ts:i64,expires_at:i64,host_proof:String,sha256:String}
+pub(crate) struct Request{room_id:String,client_id:String,sender_pub:String,sender_account_id:String,requested_at:i64,kind:String,mime:String,size:usize,duration_ms:u64,view_once:bool,sha256:String,#[serde(default,skip_serializing_if="Option::is_none")] forwarded:Option<ForwardMetadata>,signature:String}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub(crate) struct Entry{id:String,room_id:String,from:String,sender_account_id:String,name:String,kind:String,mime:String,size:usize,duration_ms:u64,view_once:bool,ts:i64,expires_at:i64,host_proof:String,sha256:String,#[serde(default,skip_serializing_if="Option::is_none")] forwarded:Option<ForwardMetadata>}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Recipient{pub_key:String,account_id:String}
@@ -68,16 +73,17 @@ fn kind_valid(kind:&str,mime:&str,size:usize,duration:u64,view_once:bool)->bool{
         _=>false,
     }
 }
-fn request_payload(r:&Request)->Result<String,String>{serde_json::to_string(&serde_json::json!([REQUEST_DOMAIN,r.room_id,r.client_id,r.sender_pub,r.sender_account_id,r.requested_at,r.kind,r.mime,r.size,r.duration_ms,r.view_once,r.sha256])).map_err(|_|"Invalid recorded media.".into())}
-fn offer_payload(e:&Entry)->Result<String,String>{serde_json::to_string(&serde_json::json!([OFFER_DOMAIN,e.id,e.room_id,e.from,e.sender_account_id,e.name,e.kind,e.mime,e.size,e.duration_ms,e.view_once,e.ts,e.expires_at,e.sha256])).map_err(|_|"Invalid recorded media offer.".into())}
+fn valid_forward(meta:&Option<ForwardMetadata>,kind:&str,once:bool)->bool{meta.as_ref().is_none_or(|m|!once&&matches!(kind,"audio"|"video")&&m.sender_display_name.as_ref().is_none_or(|s|name(s)&&s.trim()==s))}
+fn request_payload(r:&Request)->Result<String,String>{let mut p=serde_json::json!([if r.forwarded.is_some(){FORWARD_REQUEST_DOMAIN}else{REQUEST_DOMAIN},r.room_id,r.client_id,r.sender_pub,r.sender_account_id,r.requested_at,r.kind,r.mime,r.size,r.duration_ms,r.view_once,r.sha256]);if let Some(m)=&r.forwarded{p.as_array_mut().ok_or("Invalid recorded media.")?.push(serde_json::json!(m.sender_display_name));}serde_json::to_string(&p).map_err(|_|"Invalid recorded media.".into())}
+fn offer_payload(e:&Entry)->Result<String,String>{let mut p=serde_json::json!([if e.forwarded.is_some(){FORWARD_OFFER_DOMAIN}else{OFFER_DOMAIN},e.id,e.room_id,e.from,e.sender_account_id,e.name,e.kind,e.mime,e.size,e.duration_ms,e.view_once,e.ts,e.expires_at,e.sha256]);if let Some(m)=&e.forwarded{p.as_array_mut().ok_or("Invalid recorded media offer.")?.push(serde_json::json!(m.sender_display_name));}serde_json::to_string(&p).map_err(|_|"Invalid recorded media offer.".into())}
 fn claim_payload(c:&Claim)->Result<String,String>{serde_json::to_string(&serde_json::json!([CLAIM_DOMAIN,c.room_id,c.media_id,c.recipient_pub,c.recipient_account_id,c.claim_id,c.requested_at])).map_err(|_|"Invalid recorded media claim.".into())}
 fn valid_request(r:&Request)->bool{
     hex_id(&r.room_id,24)&&uuid_id(&r.client_id)&&decode_exact(&r.sender_pub,32).is_some()&&valid_id(&r.sender_account_id)&&timestamp(r.requested_at)
-        &&kind_valid(&r.kind,&r.mime,r.size,r.duration_ms,r.view_once)&&hex_id(&r.sha256,64)&&request_payload(r).is_ok_and(|p|verify_signature(&r.sender_pub,&p,&r.signature))
+        &&kind_valid(&r.kind,&r.mime,r.size,r.duration_ms,r.view_once)&&valid_forward(&r.forwarded,&r.kind,r.view_once)&&hex_id(&r.sha256,64)&&request_payload(r).is_ok_and(|p|verify_signature(&r.sender_pub,&p,&r.signature))
 }
 fn valid_entry(e:&Entry,host:&str)->bool{
     uuid_id(&e.id)&&hex_id(&e.room_id,24)&&decode_exact(&e.from,32).is_some()&&valid_id(&e.sender_account_id)&&name(&e.name)
-        &&kind_valid(&e.kind,&e.mime,e.size,e.duration_ms,e.view_once)&&timestamp(e.ts)&&timestamp(e.expires_at)&&hex_id(&e.sha256,64)
+        &&kind_valid(&e.kind,&e.mime,e.size,e.duration_ms,e.view_once)&&valid_forward(&e.forwarded,&e.kind,e.view_once)&&timestamp(e.ts)&&timestamp(e.expires_at)&&hex_id(&e.sha256,64)
         &&(if e.view_once{e.ts.checked_add(VIEW_MS)==Some(e.expires_at)}else{e.expires_at==NEVER})
         &&offer_payload(e).is_ok_and(|p|verify_signature(host,&p,&e.host_proof))
 }
@@ -111,7 +117,7 @@ fn valid_ledger(l:&Ledger,host:&str)->bool{
         &&r.recipients.len()<=256&&r.recipients.iter().all(|p|decode_exact(&p.pub_key,32).is_some()&&valid_id(&p.account_id)&&pubs.insert(&p.pub_key))
         &&r.claimed_accounts.len()<=256&&r.claimed_accounts.iter().all(|a|valid_id(a)&&claims.insert(a)&&r.recipients.iter().any(|p|&p.account_id==a))
         &&r.entry.as_ref().is_none_or(|e|valid_entry(e,host)&&e.id==r.request.client_id&&e.room_id==r.request.room_id&&e.from==r.request.sender_pub&&e.sender_account_id==r.request.sender_account_id
-            &&e.name==r.name&&e.kind==r.request.kind&&e.mime==r.request.mime&&e.size==r.request.size&&e.duration_ms==r.request.duration_ms&&e.view_once==r.request.view_once&&e.sha256==r.request.sha256)
+            &&e.name==r.name&&e.kind==r.request.kind&&e.mime==r.request.mime&&e.size==r.request.size&&e.duration_ms==r.request.duration_ms&&e.view_once==r.request.view_once&&e.sha256==r.request.sha256&&e.forwarded==r.request.forwarded)
     })||reserved>QUOTA{return false;}
     l.tombstones.iter().all(|r|uuid_id(&r.id)&&ids.insert(&r.id)&&timestamp(r.requested_at)&&timestamp(r.expires_at))
 }
@@ -201,7 +207,7 @@ pub(crate) async fn p2p_media_finish(app:AppHandle,account_id:String,media_id:St
     let now=now_millis().max(l.clock_floor);
     let mut e=Entry{id:media_id.clone(),room_id:r.request.room_id.clone(),from:r.request.sender_pub.clone(),sender_account_id:r.request.sender_account_id.clone(),
         name:r.name.clone(),kind:r.request.kind.clone(),mime:r.request.mime.clone(),size:r.request.size,duration_ms:r.request.duration_ms,view_once:r.request.view_once,
-        ts:now,expires_at:if r.request.view_once{now.checked_add(VIEW_MS).ok_or("Invalid media expiry.")?}else{NEVER},host_proof:String::new(),sha256:r.request.sha256.clone()};
+        ts:now,expires_at:if r.request.view_once{now.checked_add(VIEW_MS).ok_or("Invalid media expiry.")?}else{NEVER},host_proof:String::new(),sha256:r.request.sha256.clone(),forwarded:r.request.forwarded.clone()};
     e.host_proof=STANDARD.encode(pair.sign(offer_payload(&e)?.as_bytes()).as_ref());
     let row=l.rows.iter_mut().find(|row|row.request.client_id==media_id).ok_or("Recording upload unavailable.")?;
     row.entry=Some(e);row.recipients=recipients(room);
@@ -293,15 +299,25 @@ pub(super) async fn purge_registry(app:&AppHandle,scope:&AccountCacheSession,roo
 mod tests{
     use super::*;
     #[test]
+    fn forwarded_recording_metadata_is_signed_and_never_protected(){
+        let key=Ed25519KeyPair::from_pkcs8(Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()).unwrap();let pubkey=public_key(&key);
+        let mut r=Request{room_id:"a".repeat(24),client_id:Uuid::new_v4().to_string(),sender_pub:pubkey.clone(),sender_account_id:"sender".into(),requested_at:1,kind:"audio".into(),mime:"audio/webm".into(),size:10,duration_ms:10,view_once:false,sha256:"a".repeat(64),forwarded:None,signature:String::new()};
+        r.signature=STANDARD.encode(key.sign(request_payload(&r).unwrap().as_bytes()).as_ref());assert!(valid_request(&r));
+        r.forwarded=Some(ForwardMetadata{sender_display_name:Some("Original".into())});assert!(!valid_request(&r));r.signature=STANDARD.encode(key.sign(request_payload(&r).unwrap().as_bytes()).as_ref());assert!(valid_request(&r));
+        r.forwarded=Some(ForwardMetadata{sender_display_name:None});assert!(!valid_request(&r));r.signature=STANDARD.encode(key.sign(request_payload(&r).unwrap().as_bytes()).as_ref());assert!(valid_request(&r));
+        r.view_once=true;r.signature=STANDARD.encode(key.sign(request_payload(&r).unwrap().as_bytes()).as_ref());assert!(!valid_request(&r));
+        r.kind="photo".into();r.mime="image/png".into();r.duration_ms=0;r.signature=STANDARD.encode(key.sign(request_payload(&r).unwrap().as_bytes()).as_ref());assert!(!valid_request(&r));
+    }
+    #[test]
     fn recorded_media_limits_and_once_per_account_despite_multiple_devices(){
         assert!(kind_valid("audio","audio/webm",AUDIO_MAX,600_000,false));assert!(!kind_valid("audio","audio/webm",AUDIO_MAX+1,600_000,false));
         assert!(kind_valid("video","video/mp4",VIDEO_MAX,90_000,false));assert!(!kind_valid("video","video/mp4",VIDEO_MAX+1,90_000,false));
         assert!(!kind_valid("video","video/mp4",1,90_001,false));assert!(!kind_valid("audio","video/webm",1,1,false));
         assert!(kind_valid("photo","image/png",PHOTO_MAX,0,true));assert!(!kind_valid("photo","image/png",1,0,false));assert!(!kind_valid("photo","image/jpeg",PHOTO_MAX+1,0,true));assert!(!kind_valid("photo","image/svg+xml",1,0,true));
         let id=Uuid::new_v4().to_string();
-        let req=Request{room_id:"a".repeat(24),client_id:id.clone(),sender_pub:"sender".into(),sender_account_id:"u".into(),requested_at:1,kind:"audio".into(),mime:"audio/webm".into(),size:1,duration_ms:1,view_once:true,sha256:"a".repeat(64),signature:String::new()};
+        let req=Request{room_id:"a".repeat(24),client_id:id.clone(),sender_pub:"sender".into(),sender_account_id:"u".into(),requested_at:1,kind:"audio".into(),mime:"audio/webm".into(),size:1,duration_ms:1,view_once:true,sha256:"a".repeat(64),forwarded:None,signature:String::new()};
         let mut row=Row{request:req,name:"Sender".into(),upload_id:Uuid::new_v4().to_string(),created_at:1,
-            entry:Some(Entry{id:id.clone(),room_id:"a".repeat(24),from:"sender".into(),sender_account_id:"u".into(),name:"Sender".into(),kind:"audio".into(),mime:"audio/webm".into(),size:1,duration_ms:1,view_once:true,ts:1,expires_at:100,host_proof:String::new(),sha256:"a".repeat(64)}),
+            entry:Some(Entry{id:id.clone(),room_id:"a".repeat(24),from:"sender".into(),sender_account_id:"u".into(),name:"Sender".into(),kind:"audio".into(),mime:"audio/webm".into(),size:1,duration_ms:1,view_once:true,ts:1,expires_at:100,host_proof:String::new(),sha256:"a".repeat(64),forwarded:None}),
             recipients:vec![Recipient{pub_key:"device-a".into(),account_id:"guest".into()},Recipient{pub_key:"device-b".into(),account_id:"guest".into()},Recipient{pub_key:"device-c".into(),account_id:"other".into()}],claimed_accounts:vec![]};
         let claim=|p:&str,a:&str|Claim{room_id:"a".repeat(24),media_id:id.clone(),recipient_pub:p.into(),recipient_account_id:a.into(),claim_id:Uuid::new_v4().to_string(),requested_at:1,signature:String::new()};
         assert!(authorize_claim(&mut row,&claim("device-a","guest"),2).unwrap().1);

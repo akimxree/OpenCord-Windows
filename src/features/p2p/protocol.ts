@@ -153,8 +153,10 @@ export const RECORDED_CHUNK_BYTES=24*1024;
 export const RECORDED_AUDIO_BYTES=8*1024*1024,RECORDED_VIDEO_BYTES=50*1024*1024;
 export const RECORDED_PHOTO_BYTES=8*1024*1024;
 export type RecordedMediaKind='audio'|'video'|'photo';
-export type RecordedMediaRequest={roomId:string;clientId:string;senderPub:string;senderAccountId:string;requestedAt:number;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;sha256:string;signature:string};
-export type RecordedMediaEntry={id:string;roomId:string;from:string;senderAccountId:string;name:string;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;ts:number;expiresAt:number;hostProof:string;sha256:string};
+export type RecordedForwardMetadata={senderDisplayName:string|null};
+export function validRecordedForward(value:unknown):value is RecordedForwardMetadata{if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==1)return false;const name=(value as RecordedForwardMetadata).senderDisplayName;return name===null||typeof name==='string'&&name.trim()===name&&name.length>0&&name.length<=48&&!/[\u0000-\u001f\u007f-\u009f]/.test(name);}
+export type RecordedMediaRequest={roomId:string;clientId:string;senderPub:string;senderAccountId:string;requestedAt:number;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;sha256:string;forwarded?:RecordedForwardMetadata;signature:string};
+export type RecordedMediaEntry={id:string;roomId:string;from:string;senderAccountId:string;name:string;kind:RecordedMediaKind;mime:string;size:number;durationMs:number;viewOnce:boolean;ts:number;expiresAt:number;hostProof:string;sha256:string;forwarded?:RecordedForwardMetadata};
 export type RecordedMediaRecipient={pubKey:string;accountId:string};
 export type RecordedMediaOffer={entry:RecordedMediaEntry;recipients:RecordedMediaRecipient[];claimedAccounts:string[]};
 export type RecordedMediaClaim={roomId:string;mediaId:string;recipientPub:string;recipientAccountId:string;claimId:string;requestedAt:number;signature:string};
@@ -171,16 +173,16 @@ export function validRecordedMedia(kind:unknown,mime:unknown,size:unknown,durati
 }
 const roomKey=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v);
 const hash=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
-export function recordedRequestPayload(r:Omit<RecordedMediaRequest,'signature'>):string{return JSON.stringify(['opencord-p2p-recorded-request-v1',r.roomId,r.clientId,r.senderPub,r.senderAccountId,r.requestedAt,r.kind,r.mime,r.size,r.durationMs,r.viewOnce,r.sha256]);}
-export function recordedOfferPayload(e:RecordedMediaEntry):string{return JSON.stringify(['opencord-p2p-recorded-offer-v1',e.id,e.roomId,e.from,e.senderAccountId,e.name,e.kind,e.mime,e.size,e.durationMs,e.viewOnce,e.ts,e.expiresAt,e.sha256]);}
+export function recordedRequestPayload(r:Omit<RecordedMediaRequest,'signature'>):string{return JSON.stringify([r.forwarded?'opencord-p2p-recorded-forward-request-v2':'opencord-p2p-recorded-request-v1',r.roomId,r.clientId,r.senderPub,r.senderAccountId,r.requestedAt,r.kind,r.mime,r.size,r.durationMs,r.viewOnce,r.sha256,...(r.forwarded?[r.forwarded.senderDisplayName]:[])]);}
+export function recordedOfferPayload(e:RecordedMediaEntry):string{return JSON.stringify([e.forwarded?'opencord-p2p-recorded-forward-offer-v2':'opencord-p2p-recorded-offer-v1',e.id,e.roomId,e.from,e.senderAccountId,e.name,e.kind,e.mime,e.size,e.durationMs,e.viewOnce,e.ts,e.expiresAt,e.sha256,...(e.forwarded?[e.forwarded.senderDisplayName]:[])]);}
 export function recordedClaimPayload(c:Omit<RecordedMediaClaim,'signature'>):string{return JSON.stringify(['opencord-p2p-recorded-claim-v1',c.roomId,c.mediaId,c.recipientPub,c.recipientAccountId,c.claimId,c.requestedAt]);}
 export function validRecordedRequest(value:unknown):value is RecordedMediaRequest{
   if(!value||typeof value!=='object')return false;const r=value as RecordedMediaRequest;
-  return Object.keys(r).length===12&&roomKey(r.roomId)&&validScheduledId(r.clientId)&&pubKey(r.senderPub)&&actor(r.senderAccountId)&&safeEpoch(r.requestedAt)&&validRecordedMedia(r.kind,r.mime,r.size,r.durationMs,r.viewOnce)&&typeof r.viewOnce==='boolean'&&hash(r.sha256)&&sigKey(r.signature);
+  return Object.keys(r).length===(r.forwarded===undefined?12:13)&&(r.forwarded===undefined||validRecordedForward(r.forwarded)&&!r.viewOnce&&r.kind!=='photo')&&roomKey(r.roomId)&&validScheduledId(r.clientId)&&pubKey(r.senderPub)&&actor(r.senderAccountId)&&safeEpoch(r.requestedAt)&&validRecordedMedia(r.kind,r.mime,r.size,r.durationMs,r.viewOnce)&&typeof r.viewOnce==='boolean'&&hash(r.sha256)&&sigKey(r.signature);
 }
 export function validRecordedEntry(value:unknown):value is RecordedMediaEntry{
   if(!value||typeof value!=='object')return false;const e=value as RecordedMediaEntry;
-  return Object.keys(e).length===14&&validScheduledId(e.id)&&roomKey(e.roomId)&&pubKey(e.from)&&actor(e.senderAccountId)&&typeof e.name==='string'&&e.name.length>0&&e.name.length<=48&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)&&validRecordedMedia(e.kind,e.mime,e.size,e.durationMs,e.viewOnce)&&typeof e.viewOnce==='boolean'&&safeEpoch(e.ts)&&safeEpoch(e.expiresAt)&&(e.viewOnce?e.expiresAt-e.ts===86_400_000:e.expiresAt===253_402_300_799_999)&&hash(e.sha256)&&sigKey(e.hostProof);
+  return Object.keys(e).length===(e.forwarded===undefined?14:15)&&(e.forwarded===undefined||validRecordedForward(e.forwarded)&&!e.viewOnce&&e.kind!=='photo')&&validScheduledId(e.id)&&roomKey(e.roomId)&&pubKey(e.from)&&actor(e.senderAccountId)&&typeof e.name==='string'&&e.name.length>0&&e.name.length<=48&&!/[\u0000-\u001f\u007f-\u009f]/.test(e.name)&&validRecordedMedia(e.kind,e.mime,e.size,e.durationMs,e.viewOnce)&&typeof e.viewOnce==='boolean'&&safeEpoch(e.ts)&&safeEpoch(e.expiresAt)&&(e.viewOnce?e.expiresAt-e.ts===86_400_000:e.expiresAt===253_402_300_799_999)&&hash(e.sha256)&&sigKey(e.hostProof);
 }
 export function validRecordedClaim(value:unknown):value is RecordedMediaClaim{
   if(!value||typeof value!=='object')return false;const c=value as RecordedMediaClaim;
