@@ -16,6 +16,7 @@ export interface CallChatPanelProps {
   avatarUrl?: string | null;
   width: number;
   messages: Message[];
+  unavailableReplyIds?: ReadonlySet<string>;
   messagesLoading: boolean;
   messagesError: string;
   arrivalIds?: ReadonlySet<string>;
@@ -50,7 +51,7 @@ const QUICK_REACTIONS = ['👍', '❤️', '😂'];
  * lives in the parent hook and is never touched when this panel opens/closes.
  */
 export function CallChatPanel({
-  contactName, avatarUrl, width, messages, messagesLoading, messagesError, arrivalIds, onArrivalFinish, onOpenProfile, currentUserId, attachmentsByMessage,
+  contactName, avatarUrl, width, messages, unavailableReplyIds, messagesLoading, messagesError, arrivalIds, onArrivalFinish, onOpenProfile, currentUserId, attachmentsByMessage,
   attachmentPreviews, bindPlayback, scrollRef, composer, pinnedMessages, renderCommunityMessage, onClose, onReply, onMessageContextMenu, selectedIds, onSelect, canCopy, canSelect, onCopy, onReaction, onDownloadAttachment, onPreviewAttachment,
 }: CallChatPanelProps) {
   useLocale();
@@ -102,7 +103,7 @@ export function CallChatPanel({
             }, {}));
             const original = message.replyToMessageId ? messages.find((item) => item.id === message.replyToMessageId) : undefined;
             const replyAuthor = message.replyToAuthor || (original ? (original.mine ? t('chat.you') : contactName) : t('chat.originalMessage'));
-            const replyText = e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.deleted') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
+            const replyText = message.replyToMessageId&&unavailableReplyIds?.has(message.replyToMessageId)?t('chat.originalUnavailable'):e2eeDisplayText(message.replyToContent ?? (original ? (original.deletedAt ? t('chat.originalUnavailable') : original.text.slice(0, 120)) : t('chat.originalUnavailable')));
             return <article key={message.id} id={'message-'+message.id} onContextMenu={event=>onMessageContextMenu?.(event,message)} className={`stream-message${selectedIds?.includes(message.id)?' is-multi-selected':''}${message.mine ? ' stream-message--mine' : ''}${message.pending ? ' stream-message--pending' : ''}`}>
               {selectedIds!==null&&selectedIds!==undefined&&(canSelect??canCopy)?.(message)&&onSelect&&<SelectionToggle checked={selectedIds.includes(message.id)} onChange={()=>onSelect(message)}/>} {!message.mine && (onOpenProfile ? <button type="button" className="stream-avatar stream-avatar-trigger" aria-label={t('profile.viewPeer') + ': ' + contactName} title={t('profile.viewPeer')} aria-haspopup="dialog" onClick={onOpenProfile}><Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" /></button> : <Avatar src={avatarUrl ?? undefined} name={contactName} size="sm" className="stream-avatar" />)}
               <div className={'stream-message-body' + (arrivalIds?.has(message.id) ? ' oc-message-arrival' : '')}>

@@ -199,10 +199,11 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
   }
-  let duplicateInitialOffer=true;let duplicateInitialAnswer=true;
+  let duplicateInitialOffer=true;let duplicateInitialAnswer=true;let heldOfferRelease;
   await a.exposeFunction('__sendCallSignal', async (message) => {
     relayed.push(message);
     if (message.targetUserId === boris.id) {
+      if(message.signalType==='offer'&&duplicateInitialOffer)await new Promise(resolve=>heldOfferRelease=resolve);
       await b.evaluate((payload) => window.__emit('call-event', { event: 'call.signal', ...payload }), message);
       if(message.signalType==='offer'&&duplicateInitialOffer){duplicateInitialOffer=false;await b.evaluate(payload=>window.__emit('call-event',{event:'call.signal',...payload}),message);}
     }
@@ -231,7 +232,7 @@ try {
     console.error('call diagnostics', JSON.stringify({ relayed, aCalls: await a.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('call'))), bCalls: await b.evaluate(() => window.__mockCalls.filter((call) => call.cmd.includes('call'))), bEvents: await b.evaluate(() => window.__eventNames()), errors, bText: (await b.locator('body').innerText()).slice(0, 800) }));
     throw error;
   });
-  check('incoming call reaches the peer', true);
+  check('incoming call reaches the peer', true);check('distinct incoming/main call state badges retained',await b.locator('.call-live-indicator').count()===1&&await b.locator('.video-call-scene-status').count()===1);
   // Another device could have accepted an account-wide invitation. A valid
   // offer delivered to this still-ringing device must not start its mic.
   const incoming=relayed.find(item=>item.signalType==='invite');
@@ -240,6 +241,9 @@ try {
   await b.waitForTimeout(300);
   check('unsolicited valid offer before local acceptance leaves mic and PC unopened',await b.locator('.call-control--incoming-accept').isVisible()&&await b.evaluate(()=>window.__allCapturedTracks.length===0&&window.__peerConnections.length===0));
   await b.locator('.call-control--incoming-accept').click();
+  const holdDeadline=Date.now()+10000;while(!heldOfferRelease&&Date.now()<holdDeadline)await new Promise(resolve=>setTimeout(resolve,25));if(!heldOfferRelease)throw Error('initial offer fixture never held');
+  check('connecting keeps one main badge and hides exact duplicate inner status',await a.locator('.call-live-indicator').count()===1&&await a.locator('.video-call-scene-status').count()===0&&await b.locator('.call-live-indicator').count()===1&&await b.locator('.video-call-scene-status').count()===0);
+  heldOfferRelease();
   const connectionDiagnostics = async () => ({
     relayed: relayed.filter((item) => ['invite', 'accept', 'offer', 'answer', 'ice', 'end'].includes(item.signalType)).map((item) => ({ type: item.signalType, from: item.fromUserId, to: item.targetUserId, callId: item.callId })),
     a: await a.evaluate(() => ({
@@ -278,7 +282,7 @@ try {
   await a.locator('.stage-name').getByText('Boris').waitFor();
   check('switching sidebar chats and closing returns to call peer without dropping call', await a.locator('.video-call-panel--connected').isVisible());
 
-  check('WebRTC call connects on both peers', true);
+  check('WebRTC call connects on both peers', true);check('connected distinct scene quality/video state remains visible',await a.locator('.video-call-scene-status').count()===1&&await a.locator('.video-call-scene-status').innerText()!==await a.locator('.call-live-indicator').innerText());
   const reserved=await a.evaluate(()=>{
     const pc=window.__peerConnections.find(pc=>pc.connectionState==='connected');
     const videoTrack=pc?.getReceivers().find(r=>r.track.kind==='video')?.track;

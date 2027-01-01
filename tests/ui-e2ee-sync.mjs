@@ -38,6 +38,7 @@ function mockTauri(data) {
         case 'messages_direct': return args && args.userId ? data.directByUser[args.userId] : data.directByUser.__default;
         case 'messages_history': return data.history || [];
         case 'conversations_list': return data.conversations;
+        case 'conversation_preferences':return {pinned:false,clearedAt:null,pinnedMessageIds:['m-quoted-source']};
         case 'friends_overview': return { friends: data.friends, incoming: [], outgoing: [], blocked: [] };
         case 'presence_list': return [];
         case 'local_outbox_load': return [];
@@ -79,19 +80,23 @@ const data = {
   self: { id: 'u-self', username: 'me', displayName: 'Я', status: 'online' },
   friends: [sam],
   conversations: [
-    { conversationId: 'c-sam', peer: sam, lastMessage: { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) }, updatedAt: iso(2) },
+    { conversationId: 'c-sam', peer: sam, lastMessage: { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) }, updatedAt: iso(2),pinnedMessageIds:['m-quoted-source'] },
   ],
   directByUser: {
     __default: { conversationId: 'c-sam', peer: sam, messages: [
       { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) },
       { id: 'm-placeholder', senderId: 'u-self', content: PLACEHOLDER, createdAt: iso(3) },
+      {id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6)},
+      {id:'m-quote',senderId:'u-self',content:'Reply survives',createdAt:iso(5),replyToMessageId:'m-quoted-source',replyToAuthor:'Sam',replyToContent:'Private reply source body'},
       { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
     ] },
   },
   history: [
     { id: 'm-edit', senderId: 'u-sam', content: 'Старый текст', createdAt: iso(2) },
     { id: 'm-placeholder', senderId: 'u-self', content: 'Секретный текст', createdAt: iso(3) },
-    { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
+    {id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6)},
+      {id:'m-quote',senderId:'u-self',content:'Reply survives',createdAt:iso(5),replyToMessageId:'m-quoted-source',replyToAuthor:'Sam',replyToContent:'Private reply source body'},
+      { id: 'm-attach', senderId: 'u-sam', content: '📎 photo.png', createdAt: iso(4) },
   ],
   attachmentsByMessage: {
     'm-attach': [{ id: 'a-photo', messageId: 'm-attach', filename: 'photo.png', mimeType: 'image/png', sizeBytes: 1234 }],
@@ -146,12 +151,15 @@ try {
   check('older message edit does not displace latest inbox preview',(await page.locator('.conversation-card').first().innerText()).includes(missing.content));
   const terminal={id:'m-terminal',senderId:'u-sam',content:'stale terminal body must be hidden',replyToContent:'stale reply body',replyToMessageId:'m-edit',replyToAuthor:'Former author',createdAt:iso(.4),deletedAt:iso(.2)};
   const attachBefore=await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length);
-  await emit('message.deleted',terminal);await page.locator('#message-m-terminal').waitFor();await emit('message.created',{...terminal,content:'stale created after deletion',deletedAt:null});await emit('message.updated',{...terminal,content:'stale update after deletion',deletedAt:null,editedAt:iso(.1)});await page.waitForTimeout(100);
-  check('missing terminal event creates only sanitized tombstone and cannot resurrect',await page.locator('#message-m-terminal').count()===1&&await page.locator('#message-m-terminal .stream-bubble--deleted').count()===1&&!(await page.locator('#message-m-terminal').innerText()).includes('stale')&&await page.locator('#message-m-terminal .message-reply-preview').count()===0&&await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length)===attachBefore);
+  await emit('message.deleted',terminal);await page.waitForFunction(()=>window.__mockCalls.some(c=>c.cmd==='local_history_save'&&c.args.cache?.messages?.some(m=>m.id==='m-terminal'&&m.deletedAt&&m.replyToContent===null&&!m.content.includes('stale'))));await emit('message.created',{...terminal,content:'stale created after deletion',deletedAt:null});await emit('message.updated',{...terminal,content:'stale update after deletion',deletedAt:null,editedAt:iso(.1)});await page.waitForTimeout(100);
+  check('missing terminal event remains internal sanitized tombstone and never renders/resurrects',await page.locator('#message-m-terminal').count()===0&&!(await page.locator('.message-stream').innerText()).includes('stale terminal body')&&await page.evaluate(()=>window.__mockCalls.filter(c=>c.cmd==='attachments_list'&&c.args?.messageId==='m-terminal').length)===attachBefore);
   await emit('message.updated',{id:'m-foreign',senderId:'u-sam',content:'Foreign conversation secret',createdAt:iso(.1),editedAt:iso(.05)},'foreign-conversation');await page.waitForTimeout(100);
   check('other conversation update never inserts into active timeline',await page.locator('#message-m-foreign').count()===0);
   await emit('message.updated',{id:'m-protected-missing',senderId:'u-sam',content:'protected body must never render',createdAt:iso(.01),editedAt:iso(.005),messageLifecycle:{kind:'view_once',mediaKind:'photo',expiresAt:null,consumedAt:null}});await page.locator('#message-m-protected-missing').waitFor();await page.waitForTimeout(650);
   check('protected update remains sentinel in UI and ordinary local history',!(await page.locator('#message-m-protected-missing').innerText()).includes('protected body must never render')&&await page.evaluate(()=>!window.__mockCalls.filter(c=>c.cmd==='local_history_save').some(c=>JSON.stringify(c.args).includes('protected body must never render'))));
+  await page.locator('.pinned-message-list').getByText('Private reply source body').waitFor();await page.locator('#message-m-quoted-source .stream-bubble').click({button:'right'});await page.locator('.message-context-menu [role=menuitem]').filter({has:page.locator('svg.lucide-reply')}).click();await page.locator('.composer-reply-banner').getByText('Private reply source body').waitFor();
+  await emit('message.deleted',{id:'m-quoted-source',senderId:'u-sam',content:'Private reply source body',createdAt:iso(6),deletedAt:iso(.005)});await page.locator('#message-m-quoted-source').waitFor({state:'detached'});await page.locator('.composer-reply-banner').waitFor({state:'detached'});await page.waitForTimeout(600);
+  check('deleted source disappears; pin/reply/composer never expose old quoted body',await page.locator('.pinned-message-list').getByText('Private reply source body').count()===0&&!(await page.locator('#message-m-quote .message-reply-preview').innerText()).includes('Private reply source body')&&await page.locator('.composer-zone textarea').inputValue()==='Draft must stay'&&await page.evaluate(()=>{const saves=window.__mockCalls.filter(c=>c.cmd==='local_history_save'&&c.args.cache?.messages?.some(m=>m.id==='m-quoted-source'&&m.deletedAt));return saves.length>0&&saves.at(-1).args.cache.messages.find(m=>m.id==='m-quote')?.replyToContent===null}));
   // 4. The attachment metadata edit ("📎 name" via message.updated) must make
   //    the frontend fetch the attachment list (and its key/image preview).
   const before = await page.evaluate(() => window.__mockCalls.filter((call) => call.cmd === 'attachments_list').length);

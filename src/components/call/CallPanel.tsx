@@ -131,6 +131,7 @@ export function CallPanel({
     : status === 'outgoing' ? t('call.calling')
       : status === 'connected' ? t('call.connectedCaps')
         : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps');
+  const sceneStatusLabel=screenSharing ? t('call.screenSharingActive') : status === 'connected' ? (remoteHasVideo ? t('call.secureConnection') : t('call.voiceOptionalCamera')) : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps');
   const isPending = status === 'incoming' || status === 'outgoing' || status === 'connecting';
   const isVideoSurface = (status === 'connected' || status === 'error') && (remoteHasVideo || cameraEnabled || screenSharing);
   const selfTileVisible = cameraEnabled || screenSharing;
@@ -198,7 +199,7 @@ export function CallPanel({
           <div className="call-panel-audio-caption"><Mic size={13} /> {muted ? t('call.micOff') : t('call.micOn')}</div>
         </div>}
         {status === 'connected' && <span className="video-call-name-tag">{contactName}{!remoteHasVideo && cameraEnabled ? t('call.cameraOnSuffix') : ''}</span>}
-        <div className="video-call-scene-status"><i />{screenSharing ? t('call.screenSharingActive') : status === 'connected' ? (remoteHasVideo ? t('call.secureConnection') : t('call.voiceOptionalCamera')) : status === 'error' ? t('call.errorCaps') : t('call.connectingCaps')}</div>
+        {sceneStatusLabel!==statusLabel&&<div className="video-call-scene-status"><i />{sceneStatusLabel}</div>}
 
         {remoteInputActive && <div className="remote-input-surface" tabIndex={0} aria-label={t('remote.inputSurface')}
           onContextMenu={(event) => event.preventDefault()}
