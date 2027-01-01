@@ -283,12 +283,26 @@ async function run() {
     {
       const { context, page } = await openApp(browser, { width: 1440, height: 900 });
       await page.setViewportSize({ width: 860, height: 760 });
-      await page.waitForTimeout(550);
+      // Resize media-query state and the CSS exit transition settle separately.
+      // Check immediate semantic closure, then the actual visual endpoint instead of a fixed delay.
+      await page.locator('.stage-conversations').waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForFunction(() => ['#oc-inbox-panel', '#oc-details-panel'].every(selector => {
+        const panel = document.querySelector(selector);
+        return panel?.getAttribute('aria-hidden') === 'true' && panel.inert === true;
+      }), null, { timeout: 5000 });
+      await Promise.all(['#oc-inbox-panel', '#oc-details-panel'].map(selector =>
+        page.locator(selector).waitFor({ state: 'hidden', timeout: 5000 })));
       assert.equal(await page.locator('.stage-conversations').count(), 1, 'trigger appears after shrinking');
       assert.equal(await page.locator('#oc-inbox-panel').isVisible(), false);
       assert.equal(await page.locator('#oc-details-panel').isVisible(), false, 'details closes when it becomes an overlay');
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.waitForTimeout(600);
+      await page.locator('.stage-conversations').waitFor({ state: 'detached', timeout: 5000 });
+      await page.waitForFunction(() => ['#oc-inbox-panel', '#oc-details-panel'].every(selector => {
+        const panel = document.querySelector(selector);
+        return panel && panel.getAttribute('aria-hidden') !== 'true' && panel.inert === false;
+      }), null, { timeout: 5000 });
+      await Promise.all(['#oc-inbox-panel', '#oc-details-panel'].map(selector =>
+        page.locator(selector).waitFor({ state: 'visible', timeout: 5000 })));
       assert.equal(await page.locator('.stage-conversations').count(), 0);
       assert.ok(await page.locator('#oc-inbox-panel').isVisible());
       assert.ok(await page.locator('#oc-details-panel').isVisible(), 'details re-docks after widening');
