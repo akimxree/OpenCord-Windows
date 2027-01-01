@@ -100,7 +100,7 @@ export function FriendsView({ ownUsername = '', overview, query, results, error,
     <header className="feature-head">
       <div className="feature-head-icon"><Users size={22} /></div>
       <div className="feature-head-text">
-        <span className="feature-eyebrow">OPENCORD / FRIENDS</span>
+        <span className="feature-eyebrow">OPENCORD / {t('brand.friends')}</span>
         <h2>{t('friends.title')}</h2>
         <p>{t('friends.subtitle')}</p>
       </div>

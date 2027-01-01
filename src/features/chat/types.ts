@@ -1,4 +1,4 @@
-import { getLocale, t, localizeE2eeText } from '../../localization';
+import { getLocale, t, localizeE2eeText, type MessageKey } from '../../localization';
 
 /** Shared client-side chat/message types used by the main chat and in-call chat. */
 import type { MessageLifecycle } from '../protected-message/types';
@@ -70,7 +70,9 @@ export type InboxNotification = {
   kind?: 'message' | 'friend' | 'update' | 'call';
   conversationId: string;
   senderName: string;
+  senderNameKey?:MessageKey;
   preview: string;
+  previewLabel?:{key:MessageKey;vars?:Record<string,string|number>};
   createdAt: string;
   read: boolean;
 };
@@ -113,6 +115,6 @@ export function formatMessageDate(value: string) {
     .format(new Date(value)).toUpperCase();
 }
 
-export function messagePreviewText(message: Pick<Message, 'deletedAt' | 'text'>) {
-  return message.deletedAt ? t('chat.deleted') : localizeE2eeText(message.text).slice(0, 120);
+export function messagePreviewText(message: Pick<Message, 'deletedAt' | 'text' | 'messageLifecycle'>) {
+  return message.deletedAt ? t('chat.deleted') : message.messageLifecycle?t('chat.protectedMessage'):localizeE2eeText(message.text).slice(0, 120);
 }

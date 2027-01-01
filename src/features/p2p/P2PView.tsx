@@ -7,7 +7,7 @@ import { loadIdentity, type P2PIdentity } from './crypto';
 import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateSavedCommunity, isTtlEntry,validTtlEntry,validTtlSeconds,TTL_MIN_SECONDS,TTL_MAX_SECONDS, type SavedCommunity, type ChatEntry, type IncomingFile, type RosterMember, type RoleDef, type P2PPermission } from './protocol';
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
-import { getLocale, useLocale, t } from '../../localization';
+import { getLocale, useLocale, t, localizeError } from '../../localization';
 import { SelectionToggle, SelectionBar, ForwardedLabel, decodeForwarded, isProtectedMessage, MAX_SELECTION, type ForwardItem } from '../chat/forwardSelection';
 import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadRooms, saveRooms } from './communityStore';
@@ -1063,7 +1063,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
           <div className="p2p-brand">
             <span className="p2p-brand-icon" aria-hidden="true"><Radio size={18} /></span>
             <div className="p2p-brand-text">
-              <span className="p2p-eyebrow">OPENCORD / COMMUNITY</span>
+              <span className="p2p-eyebrow">OPENCORD / {t('brand.community')}</span>
               <h2 className="p2p-title">{mode === 'home' ? tr("Сообщества","Communities") : tr("Сообщество","Community")}</h2>
               <span className="p2p-sub">{tr("Закрытая P2P-комната без сервера OpenCord","Private P2P room without the OpenCord server")}</span>
             </div>
@@ -1073,7 +1073,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
             <button type="button" className="p2p-ghost" onClick={onClose} data-testid="p2p-back-chat">{tr("К переписке","Back to chat")}</button>
           </div>
         </header>
-        {identityError && <div className="auth-error" role="alert">{identityError}</div>}
+        {identityError && <div className="auth-error" role="alert">{localizeError(identityError)}</div>}
         {mode === 'home' && (
           <div className="p2p-home">
             <p className="p2p-note">{tr("Сообщество работает внутри вашего аккаунта: имя и @username берутся из профиля. Голос, демонстрация экрана, чат, участники, роли и модерация доступны в одном окне.","The community uses your account profile and @username. Voice, screen sharing, chat, members, roles and moderation are in one place.")}</p>
@@ -1145,7 +1145,7 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
         {deleteId&&<div className="p2p-confirm" role="dialog" aria-modal="true" aria-label={tr("Подтверждение удаления","Confirm removal")}><div><h3>{tr("Удалить сообщество с этого устройства?","Remove this community from this device?")}</h3><p>{tr("История и данные будут удалены. Владелец уведомляет подключённых участников и подтверждённые аккаунты. Офлайн-участники получат уведомление после доставки; другие могут удалить локальную копию вручную.","Saved history and community data will be removed. Owner deletion is sent to connected members and verified accounts; offline members receive it when the notice is delivered. Manual-only or unreachable members may still need to remove their local copy.")}</p><div className="p2p-saved-actions"><button type="button" className="p2p-ghost" disabled={busy} onClick={()=>setDeleteId(null)}>{tr("Отмена","Cancel")}</button><button type="button" className="p2p-ghost p2p-danger" disabled={busy} data-testid="p2p-confirm-delete" onClick={()=>void deleteRoom(deleteId)}>{tr("Удалить","Remove")}</button></div></div></div>}
         {mode==='home'&&status&&<div role="status" className="p2p-status">{status}</div>}
         {error&&storageReady&&<button type="button" className="p2p-ghost p2p-retry" data-testid="p2p-retry-connection" onClick={()=>{const session=sessionRef.current;if(initialAdmission.current||(session?.role==='guest'&&roomsRef.current.some(room=>room.roomId===session.invite.roomId&&room.hostAccountVerified===true))){void retryGuest();return;}attempted.current.clear();setRetryVersion(value=>value+1);}}>{tr("Повторить подключение","Retry connection")}</button>}
-        {error && <div className="auth-error" role="alert">{error}</div>}
+        {error && <div className="auth-error" role="alert">{localizeError(error)}</div>}
       </div>
     </div>
   );

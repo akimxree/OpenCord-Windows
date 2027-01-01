@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { RefreshCw, Mic, Volume2, Video, ShieldCheck, Film as FilmIcon } from 'lucide-react';
-import { t, useLocale, getLocale, localizeError } from '../../localization';
+import { t, useLocale, getLocale, localizeError, localizeDeviceError } from '../../localization';
 import { invoke } from '@tauri-apps/api/core';
 import { Modal } from '../ui';
 import type { PlaybackKind, PlaybackPreferences } from '../../features/chat/sequentialPlayback';
@@ -105,7 +105,7 @@ const revokeDevice = async (id: string) => {
       setIsPreviewing(true);
       if (videoRef.current) { videoRef.current.srcObject = stream; await videoRef.current.play().catch(() => undefined); }
       stream.getVideoTracks().forEach(t => t.addEventListener('ended', () => { if (streamRef.current === stream) stopPreview(); }, { once: true }));
-    } catch (e) { stopPreview(); setPreviewError(e instanceof Error ? e.message : t('settings.deviceError')); }
+    } catch (e) { stopPreview(); setPreviewError(e instanceof Error ? localizeDeviceError(e) : t('settings.deviceError')); }
   };
   const echoCancellation = p.audioProcessing.echoCancellation;
   const noiseSuppression = p.audioProcessing.noiseSuppression;
@@ -144,7 +144,7 @@ const revokeDevice = async (id: string) => {
         };
         micRafRef.current = requestAnimationFrame(tick);
       } catch (e) {
-        if (!cancelled) { stopMeter(); setMicError(e instanceof Error ? e.message : t('settings.deviceError')); }
+        if (!cancelled) { stopMeter(); setMicError(e instanceof Error ? localizeDeviceError(e) : t('settings.deviceError')); }
       }
     };
     void startMeter();

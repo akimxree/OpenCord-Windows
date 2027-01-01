@@ -33,7 +33,7 @@ export function NotificationsView({ notifications, notifyMessages, notifyCalls, 
     <header className="feature-head">
       <div className="feature-head-icon"><BellRing size={22} /></div>
       <div className="feature-head-text">
-        <span className="feature-eyebrow">OPENCORD / NOTIFICATIONS</span>
+        <span className="feature-eyebrow">OPENCORD / {t('brand.notifications')}</span>
         <h2>{t('notifications.title')}</h2>
         <p>{t('notifications.subtitle')}</p>
       </div>
@@ -52,7 +52,7 @@ export function NotificationsView({ notifications, notifyMessages, notifyCalls, 
           ? <div className="notif-empty"><span><BellRing size={24} /></span><strong>{t('notifications.quiet')}</strong><p>{t('notifications.quietHint')}</p></div>
           : <div className="notif-feed">{notifications.map((item) => <button type="button" onClick={()=>onOpen?.(item)} key={item.id} className={`notif-item${item.read ? '' : ' notif-item--unread'}`}>
             <span className="notif-item-icon">{item.kind==='friend'?<UserPlus size={16}/>:item.kind==='call'?<Phone size={16}/>:item.kind==='update'?<Download size={16}/>:<Bell size={16}/>}</span>
-            <div className="notif-item-body"><strong>{item.senderName}</strong><p>{e2eeDisplayText(item.preview)}</p></div>
+            <div className="notif-item-body"><strong>{item.senderNameKey?t(item.senderNameKey):item.senderName}</strong><p>{item.previewLabel?t(item.previewLabel.key,item.previewLabel.vars):e2eeDisplayText(item.preview)}</p></div>
             <time>{formatMessageTime(item.createdAt)}</time>
             {!item.read && <i className="notif-unread-dot" aria-hidden="true" />}
           </button>)}</div>}

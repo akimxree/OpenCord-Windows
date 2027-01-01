@@ -80,9 +80,10 @@ function isUndecryptablePlaceholder(text: string): boolean {
 }
 function conversationPreviewText(message: ApiMessage | null | undefined): string {
   if (!message) return '';
-  if(validControl(message.communityControl)&&!message.deletedAt)return communityControlLabel(message.communityControl.kind,getLocale());
   if (message.deletedAt) return t('chat.deleted');
-  const content = message.messageLifecycle?'[Protected message]':e2eeDisplayText(message.content.trim());
+  if(message.messageLifecycle)return t('chat.protectedMessage');
+  if(validControl(message.communityControl))return communityControlLabel(message.communityControl.kind,getLocale());
+  const content = e2eeDisplayText(message.content.trim());
   if (content.startsWith('📎 ')) return t('inbox.attachSent');
   return content.length > 120 ? content.slice(0, 120) + '…' : content;
 }
@@ -360,7 +361,7 @@ export default function App() {
   }, [detailsModal]);
   const voiceCall = useVoiceCall({ peerId: peer?.id, conversationId, accountId:authUser?.id });
   const [notice, setNotice] = useState('');
-  useEffect(()=>{ const busy=voiceCall.busyInvite; if(busy) addActivity({id:'call-'+busy.callId,kind:'call',conversationId:busy.conversationId,senderName:t('notifications.calls'),preview:t('call.busyIncoming'),createdAt:new Date().toISOString(),read:false}); },[voiceCall.busyInvite]);
+  useEffect(()=>{ const busy=voiceCall.busyInvite; if(busy) addActivity({id:'call-'+busy.callId,kind:'call',conversationId:busy.conversationId,senderName:t('notifications.calls'),senderNameKey:'notifications.calls',preview:t('call.busyIncoming'),previewLabel:{key:'call.busyIncoming'},createdAt:new Date().toISOString(),read:false}); },[voiceCall.busyInvite]);
   const [notifications, setNotifications] = useState<InboxNotification[]>([]);
   const addActivity = (item: InboxNotification) => setNotifications(current => current.some(existing => existing.id === item.id) ? current : [item, ...current].slice(0,50));
   useEffect(()=>{setNotifications([]);},[authUser?.id]);
@@ -408,13 +409,13 @@ export default function App() {
     if (!authUser?.id) return;
     let active = true;
     void invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates')
-      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,createdAt:new Date().toISOString(),read:false}); } })
+      .then((result) => { if (active && result.available) { setUpdateCheck(result); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdatesOpen(true); addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,previewLabel:{key:'notifications.updateAvailableVersion',vars:{version:result.latestVersion}},createdAt:new Date().toISOString(),read:false}); } })
       .catch(() => {});
     return () => { active = false; };
   }, [authUser?.id]);
   const checkUpdates = async () => {
     setUpdatesOpen(true); setUpdateCheck(null); setUpdateError(''); setUpdateDownloadPath(''); setUpdateDownloadError(''); setUpdateLoading(true);
-    try { const result = await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates'); setUpdateCheck(result); if(result.available) addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,createdAt:new Date().toISOString(),read:false}); }
+    try { const result = await invoke<{ available: boolean; currentVersion: string; latestVersion: string; notes: string; url: string; sha256: string; pubDate: string }>('check_updates'); setUpdateCheck(result); if(result.available) addActivity({id:'update-'+result.latestVersion,kind:'update',conversationId:'',senderName:'OpenCord',preview:t('notifications.updateAvailable')+' '+result.latestVersion,previewLabel:{key:'notifications.updateAvailableVersion',vars:{version:result.latestVersion}},createdAt:new Date().toISOString(),read:false}); }
     catch (error) { setUpdateError(localizeError(String(error))); }
     finally { setUpdateLoading(false); }
   };
@@ -1277,11 +1278,13 @@ export default function App() {
         if (shouldNotify) {
           const senderName = belongsToCurrent ? (currentPeer?.displayName || currentPeer?.username || t('toast.newMessage')) : t('toast.newMessage');
           const preview = payload.message.messageLifecycle?'[Protected message]':validControl(payload.message.communityControl)?communityControlLabel(payload.message.communityControl.kind,getLocale()):payload.message.content.startsWith('📎 ') ? t('inbox.attachSent') : e2eeDisplayText(payload.message.content);
+          const previewLabel:InboxNotification['previewLabel']=payload.message.messageLifecycle?{key:'chat.protectedMessage'}:validControl(payload.message.communityControl)?{key:('community.control.'+payload.message.communityControl.kind) as MessageKey}:payload.message.content.startsWith('📎 ')?{key:'inbox.attachSent'}:undefined;
           setNotifications((current) => [{
             id: payload.message.id,
             conversationId: payload.conversationId || conversationIdRef.current || '',
             senderName,
-            preview: preview.slice(0, 120),
+            senderNameKey:!belongsToCurrent||!(currentPeer?.displayName||currentPeer?.username)?'toast.newMessage' as const:undefined,
+            preview: preview.slice(0, 120),previewLabel,
             createdAt: payload.message.createdAt,
             read: false,
           }, ...current].slice(0, 30));
@@ -1341,7 +1344,7 @@ export default function App() {
         if (!active) return;
         void loadFriendsRef.current();
         void loadConversationsRef.current();
-        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) { announce(t('friends.incomingToast')); addActivity({id:'friend-'+event.payload.fromUserId,kind:'friend',conversationId:'',senderName:t('friends.title'),preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
+        if (event.payload.kind === 'request' && event.payload.fromUserId !== authUser.id) { announce(t('friends.incomingToast')); addActivity({id:'friend-'+event.payload.fromUserId,kind:'friend',conversationId:'',senderName:t('friends.title'),senderNameKey:'friends.title',preview:t('friends.incomingToast'),previewLabel:{key:'friends.incomingToast'},createdAt:new Date().toISOString(),read:false}); }
       });
 
       unlistenPreferences = await listen<{event:string;recipientId:string;conversationId:string}>('conversation-preferences', ({payload})=>{
@@ -1768,7 +1771,7 @@ export default function App() {
   const loadFriends = async () => {
     const account=authUserIdRef.current,epoch=authEpochRef.current,seq=++friendsLoadSeq.current;if(!account)return;const current=()=>authUserIdRef.current===account&&authEpochRef.current===epoch&&friendsLoadSeq.current===seq;
     setFriendsError('');
-    try { const overview = await invoke<FriendsOverview>('friends_overview'); if(!current())return;setFriendsOverview({...overview,friends:overview.friends.map(knownFriendPresence),incoming:overview.incoming.map(knownFriendPresence),outgoing:overview.outgoing.map(knownFriendPresence),blocked:overview.blocked.map(knownFriendPresence)}); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),createdAt:new Date().toISOString(),read:false}); }
+    try { const overview = await invoke<FriendsOverview>('friends_overview'); if(!current())return;setFriendsOverview({...overview,friends:overview.friends.map(knownFriendPresence),incoming:overview.incoming.map(knownFriendPresence),outgoing:overview.outgoing.map(knownFriendPresence),blocked:overview.blocked.map(knownFriendPresence)}); for (const user of overview.incoming ?? []) addActivity({id:'friend-'+user.id,kind:'friend',conversationId:'',senderName:user.displayName||user.username,preview:t('friends.incomingToast'),previewLabel:{key:'friends.incomingToast'},createdAt:new Date().toISOString(),read:false}); }
     catch (error) { if(current())setFriendsError(localizeError(String(error))); }
   };
   loadFriendsRef.current = loadFriends;
@@ -2292,14 +2295,14 @@ export default function App() {
     const activeLast: Message | undefined = messages[messages.length - 1];
     const rows = (conversations ?? []).map((item) => {
       const isActive = item.conversationId === conversationId;
-      const preview = isActive && activeLast ? (activeLast.deletedAt ? t('chat.deleted') : e2eeDisplayText(activeLast.text)) : conversationPreviewText(item.lastMessage);
+      const preview = isActive && activeLast ? e2eeDisplayText(messagePreviewText(activeLast)) : conversationPreviewText(item.lastMessage);
       const stamp = isActive && activeLast ? activeLast.createdAt : (item.lastMessage?.createdAt ?? item.updatedAt ?? '');
       return { key: item.conversationId, peerId: item.peer.id, peer: item.peer, preview, stamp, time: stamp ? formatMessageTime(stamp) : '', isActive };
     });
     if (peer && !rows.some((row) => row.peerId === peer.id)) {
       rows.unshift({
         key: conversationId ?? 'current', peerId: peer.id, peer,
-        preview: activeLast ? (activeLast.deletedAt ? t('chat.deleted') : e2eeDisplayText(activeLast.text)) : '',
+        preview: activeLast ? e2eeDisplayText(messagePreviewText(activeLast)) : '',
         stamp: activeLast?.createdAt ?? '', time: activeLast?.time ?? '', isActive: true,
       });
     }
@@ -2449,7 +2452,7 @@ export default function App() {
       </div>
       <div className="rail-bottom">
         <button type="button" className={`rail-item${activeView === 'friends' ? ' rail-item--active' : ''}`} aria-label={t('friends.title')} title={t('friends.title')} onClick={() => void openFriends()}><Users size={18} /></button>
-        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label="Сообщества" title="Сообщества" onClick={openCommunity}><Radio size={18} /></button>
+        <button type="button" className={`rail-item${activeView === 'community' ? ' rail-item--active' : ''}`} aria-label={t('nav.communities')} title={t('nav.communities')} onClick={openCommunity}><Radio size={18} /></button>
         <button type="button" className={`rail-item${activeView==='scheduled'?' rail-item--active':''}`} aria-label={locale==='ru'?'Запланированные сообщения':'Scheduled messages'} title={locale==='ru'?'Запланированные сообщения':'Scheduled messages'} aria-current={activeView==='scheduled'?'page':undefined} onClick={openScheduleView}><CalendarClock size={18}/></button>
         <button type="button" className={`rail-item${updatesOpen ? ' rail-item--active' : ''}`} aria-label={t('updates.title')} title={t('updates.title')} disabled={updateLoading} onClick={() => void checkUpdates()}><Download size={18} /></button>
         <button type="button" className={`rail-item${safetyOpen ? ' rail-item--active' : ''}`} aria-label={t('safety.title')} title={t('safety.title')} disabled={safetyLoading} onClick={() => void showSafetyNumber()}><ShieldCheck size={18} /></button>
@@ -2473,7 +2476,6 @@ export default function App() {
       {!isAndroidRuntime && <div className="pc-sidebar-head">
         <div className="pc-sidebar-workspace">
           <div><strong>OpenCord</strong><small>{t('inbox.privateWorkspace')}</small></div>
-          <ChevronDown size={15} aria-hidden="true" />
         </div>
         <div className="pc-channel-title"><span aria-hidden="true">#</span><strong>{t('inbox.directMessages')}</strong></div>
       </div>}

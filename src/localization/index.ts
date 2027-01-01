@@ -6,6 +6,36 @@ export const LOCALE_LABELS: Record<Locale, string> = { ru: 'Русский', en:
 
 const STORAGE_KEY = 'opencord.locale';
 const ru = {
+  'notifications.updateAvailableVersion': 'Доступно обновление {version}',
+  'chat.protectedMessage': "Защищённое сообщение",
+  'nav.communities': "Сообщества",
+  'brand.friends': "ДРУЗЬЯ",
+  'brand.notifications': "УВЕДОМЛЕНИЯ",
+  'brand.community': "СООБЩЕСТВО",
+  'server.label': "Сервер",
+  'server.address': "Адрес сервера",
+  'server.edit': "Изменить",
+  'server.check': "Проверить",
+  'server.save': "Сохранить",
+  'server.hint': "Нужен HTTPS (исключение — localhost). Смена сервера завершает сеанс и очищает локальный кэш.",
+  'server.saved': "Адрес сервера сохранён. Войдите снова.",
+  'server.ready': "Сервер готов к работе.",
+  'server.unreachable': "Сервер недоступен по этому адресу.",
+  'server.notReady': "Ответ сервера не подтверждает готовность.",
+  'server.http': "Сервер ответил HTTP {code}.",
+  'server.invalidUrl': "Введите корректный абсолютный URL.",
+  'server.invalidOrigin': "Нужен адрес http:// или https:// без учётных данных, пути, параметров и фрагмента.",
+  'server.httpsRequired': "Для удалённого сервера необходим HTTPS.",
+  'server.saveFailed': "Не удалось сохранить адрес сервера.",
+  'server.clientFailed': "Не удалось создать HTTP-клиент.",
+  'error.mediaPermission': "Доступ к устройству не предоставлен. Проверьте разрешения.",
+  'error.mediaNotFound': "Устройство не найдено или отключено.",
+  'error.mediaNotReadable': "Не удалось открыть устройство. Проверьте подключение и другие приложения.",
+  'error.mediaConstraint': "Устройство не поддерживает выбранные параметры.",
+  'community.control.invite': "Приглашение в сообщество",
+  'community.control.offer': "Запрос подключения к сообществу",
+  'community.control.answer': "Ответ подключения к сообществу",
+  'community.control.delete': "Уведомление об удалении сообщества",
   'gallery.title':'Вложения чата',
   'gallery.browse':'Просмотреть все',
   'chat.pinUnavailable':'Закреплённое сообщение недоступно',
@@ -78,10 +108,10 @@ const ru = {
   'auth.passwordRequirements': 'Пароль: 12–128 печатных ASCII-символов, латиница, цифры и спецсимволы.',
   'auth.registerInvalid': 'Проверьте логин и пароль по требованиям ниже.',
   'auth.retryAfter': 'Попробуйте снова через {seconds} сек.',
-  'auth.welcomeBack': 'Welcome <em>back.</em>',
+  'auth.welcomeBack': 'С возвращением <em>в OpenCord.</em>',
   'auth.subtitle': 'Войдите в своё приватное пространство.',
-  'auth.username': 'USERNAME',
-  'auth.password': 'PASSWORD',
+  'auth.username': 'ИМЯ ПОЛЬЗОВАТЕЛЯ',
+  'auth.password': 'ПАРОЛЬ',
   'auth.usernamePlaceholder': 'Ваш логин',
   'auth.passwordPlaceholder': 'Ваш пароль',
   'auth.register': 'Регистрация',
@@ -168,7 +198,7 @@ const ru = {
   'nav.signOut': 'Выйти',
   'inbox.conversations': 'Диалоги',
   'inbox.search': 'Поиск по диалогам',
-  'inbox.title': 'Inbox.',
+  'inbox.title': 'Переписки.',
   'inbox.recent': 'НЕДАВНИЕ',
   'inbox.directMessages': 'Личные сообщения',
   'inbox.privateWorkspace': 'Личное пространство',
@@ -602,6 +632,36 @@ const ru = {
 
 export type MessageKey = keyof typeof ru;
 const en: Record<MessageKey, string> = {
+  'notifications.updateAvailableVersion': 'Update available {version}',
+  'chat.protectedMessage': "Protected message",
+  'nav.communities': "Communities",
+  'brand.friends': "FRIENDS",
+  'brand.notifications': "NOTIFICATIONS",
+  'brand.community': "COMMUNITY",
+  'server.label': "Server",
+  'server.address': "Server address",
+  'server.edit': "Change",
+  'server.check': "Check",
+  'server.save': "Save",
+  'server.hint': "HTTPS is required (except localhost). Changing servers ends the session and clears the local cache.",
+  'server.saved': "Server address saved. Sign in again.",
+  'server.ready': "Server is ready.",
+  'server.unreachable': "The server is unreachable at this address.",
+  'server.notReady': "The response does not confirm that the server is ready.",
+  'server.http': "Server returned HTTP {code}.",
+  'server.invalidUrl': "Enter a valid absolute URL.",
+  'server.invalidOrigin': "Enter an http:// or https:// origin without credentials, path, query or fragment.",
+  'server.httpsRequired': "Remote servers require HTTPS.",
+  'server.saveFailed': "Could not save the server address.",
+  'server.clientFailed': "Could not create the HTTP client.",
+  'error.mediaPermission': "Device access denied. Check permissions.",
+  'error.mediaNotFound': "Device not found or disconnected.",
+  'error.mediaNotReadable': "Could not open the device. Check its connection and other apps.",
+  'error.mediaConstraint': "The device does not support the selected settings.",
+  'community.control.invite': "Community invitation",
+  'community.control.offer': "Community connection request",
+  'community.control.answer': "Community connection response",
+  'community.control.delete': "Community deletion notice",
   'gallery.title':'Chat attachments',
   'gallery.browse':'Browse all',
   'chat.pinUnavailable':'Pinned message unavailable',
@@ -1413,7 +1473,175 @@ const EN_BACKEND_ERRORS: Record<string, string> = {
   'Некорректный FCM-токен.': 'The FCM token is invalid.',
 };
 
+
+const STABLE_ERROR_PAIRS: ReadonlyArray<readonly [string,string]> = [
+  [
+    "Saved community identity mismatch.",
+    "Сохранённая идентичность сообщества не совпадает."
+  ],
+  [
+    "Community is closed or not owned by this device.",
+    "Сообщество закрыто или принадлежит другому устройству."
+  ],
+  [
+    "Community is closed.",
+    "Сообщество закрыто."
+  ],
+  [
+    "Community is closed or not owned.",
+    "Сообщество закрыто или не принадлежит вам."
+  ],
+  [
+    "No ICE candidates gathered. Check the network and retry.",
+    "Не удалось получить ICE-кандидаты. Проверьте сеть и повторите подключение."
+  ],
+  [
+    "A signed initial admission offer is required.",
+    "Нужно подписанное первоначальное приглашение."
+  ],
+  [
+    "No matching valid invitation to this account.",
+    "Не найдено действующее приглашение для этого аккаунта."
+  ],
+  [
+    "Stale or different-device initial admission.",
+    "Приглашение устарело или относится к другому устройству."
+  ],
+  [
+    "Connection account mismatch.",
+    "Аккаунт подключения не совпадает."
+  ],
+  [
+    "A verified reconnect offer is required.",
+    "Требуется подтверждённый запрос повторного подключения."
+  ],
+  [
+    "Known member account mismatch.",
+    "Аккаунт известного участника не совпадает."
+  ],
+  [
+    "Reconnect account is not a verified former member.",
+    "Аккаунт повторного подключения не является подтверждённым участником."
+  ],
+  [
+    "Guest is not a known member.",
+    "Гость не является известным участником."
+  ],
+  [
+    "Request a fresh invitation and update your community client.",
+    "Запросите новое приглашение и обновите OpenCord."
+  ],
+  [
+    "Community membership limit reached.",
+    "Достигнут лимит участников сообщества."
+  ],
+  [
+    "Community is closed or connection replaced.",
+    "Сообщество закрыто или подключение изменилось."
+  ],
+  [
+    "Community voice is unavailable.",
+    "Голосовое соединение сообщества недоступно."
+  ],
+  [
+    "Microphone returned no live audio track.",
+    "Микрофон не предоставил активную аудиодорожку."
+  ],
+  [
+    "Microphone sender did not accept replacement.",
+    "Не удалось переключить микрофон."
+  ],
+  [
+    "Community role does not permit screen sharing.",
+    "Роль в сообществе не разрешает демонстрацию экрана."
+  ],
+  [
+    "Community connection data is invalid or too large to send securely.",
+    "Данные подключения неверны или слишком велики для безопасной отправки."
+  ],
+  [
+    "Invalid community deletion signature.",
+    "Недействительная подпись удаления сообщества."
+  ],
+  [
+    "Invalid or expired community control.",
+    "Команда сообщества недействительна или устарела."
+  ],
+  [
+    "Media delivery not confirmed.",
+    "Доставка медиа не подтверждена."
+  ],
+  [
+    "Media request denied.",
+    "Запрос медиа отклонён."
+  ],
+  [
+    "Invalid recording or busy.",
+    "Запись недействительна или устройство занято."
+  ],
+  [
+    "Only ordinary recorded media may be forwarded.",
+    "Пересылать можно только обычные записи."
+  ],
+  [
+    "WebRTC connection could not be established. Check the network and retry.",
+    "WebRTC-соединение не установлено. Проверьте сеть и повторите подключение."
+  ],
+  [
+    "The connection channel closed. The member can reconnect.",
+    "Канал подключения закрыт. Участник может повторить подключение."
+  ],
+  [
+    "The connection closed. Reconnect and try again.",
+    "Соединение закрыто. Повторите подключение."
+  ],
+  [
+    "Data channel error.",
+    "Ошибка канала данных."
+  ],
+  [
+    "Could not negotiate a media connection with the member.",
+    "Не удалось согласовать медиасоединение с участником."
+  ],
+  [
+    "Could not establish a media connection with the member.",
+    "Не удалось установить медиасоединение с участником."
+  ],
+  [
+    "Could not access the microphone. Allow access in device settings.",
+    "Не удалось получить доступ к микрофону. Разрешите доступ в настройках устройства."
+  ],
+  [
+    "Screen sharing was cancelled or is unavailable.",
+    "Демонстрация экрана отменена или недоступна."
+  ],
+  [
+    "Microphone is unavailable on this device.",
+    "Микрофон недоступен на этом устройстве."
+  ],
+  [
+    "Screen sharing is unavailable on this device.",
+    "Демонстрация экрана недоступна на этом устройстве."
+  ],
+  [
+    "Room is closed.",
+    "Комната закрыта."
+  ]
+];
+const SERVER_ERROR_KEYS: Readonly<Record<string,MessageKey>> = {
+  "OPENCORD_API_BASE must be a valid absolute URL.": "server.invalidUrl",
+  "OPENCORD_API_BASE must be an http:// or https:// origin without credentials, path, query, or fragment.": "server.invalidOrigin",
+  "Release builds require HTTPS for non-local OpenCord servers.": "server.httpsRequired",
+  "Сервер недоступен по этому адресу.": "server.unreachable",
+  "Ответ сервера не подтверждает готовность.": "server.notReady",
+  "Не удалось создать HTTP-клиент.": "server.clientFailed",
+  "Не удалось сохранить адрес сервера.": "server.saveFailed"
+};
+function localizedStableError(raw:string):string|null {const text=raw.replace(/^Error: /,'');const server=SERVER_ERROR_KEYS[text];if(server)return t(server);const http=/^Сервер ответил HTTP (\d+)\.$/.exec(text);if(http)return t('server.http',{code:http[1]});const pair=STABLE_ERROR_PAIRS.find(([en,ru])=>text===en||text===ru);return pair?pair[currentLocale==='ru'?1:0]:null;}
+export function localizeDeviceError(error:unknown):string {const name=error instanceof Error?error.name:'';const keys:Record<string,MessageKey>={NotAllowedError:'error.mediaPermission',PermissionDeniedError:'error.mediaPermission',NotFoundError:'error.mediaNotFound',DevicesNotFoundError:'error.mediaNotFound',NotReadableError:'error.mediaNotReadable',TrackStartError:'error.mediaNotReadable',OverconstrainedError:'error.mediaConstraint',ConstraintNotSatisfiedError:'error.mediaConstraint'};return keys[name]?t(keys[name]):localizeError(error instanceof Error?error.message:String(error));}
+
 export function localizeError(raw: string): string {
+  const stable=localizedStableError(raw??'');if(stable)return stable;
   if(raw?.includes('OPENCORD_DEVICE_BINDING_REQUIRED'))return t('deviceRecovery.bindingRequired');
   if(raw?.includes('OPENCORD_DEVICE_RECOVERY_PENDING'))return t('deviceRecovery.loginNotice');
   if (currentLocale !== 'en' || !raw) return raw;
