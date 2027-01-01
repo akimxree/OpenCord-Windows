@@ -79,6 +79,17 @@ try{
  pass(ordinary,'ordinary video may open twice without consuming account claim');
  pass(await ev(host,()=>window.qa.reads.some(r=>r.account==='observer'&&!r.claimed)),'ordinary video also uses dedicated targeted reads');
  pass(await ev(observer,async()=>{try{await window.qa.session.sendRecordedMedia(new Blob([new Uint8Array(1)],{type:'video/mp4'}),'video',90001,false);return false;}catch{return true;}}),'recorded video duration limit enforced before upload');
+
+ for(const mime of ['image/png','image/jpeg','image/webp']){
+   await ev(host,async mime=>{const q=window.qa,c=document.createElement('canvas');c.width=12;c.height=9;const ctx=c.getContext('2d');ctx.fillStyle='#13579b';ctx.fillRect(0,0,12,9);const blob=await new Promise(r=>c.toBlob(r,mime,0.8));if(blob.type!==mime)throw Error('encoder mismatched');await q.session.sendRecordedMedia(blob,'photo',0,true);},mime);
+   await observer.page.waitForFunction(mime=>window.qa.media.some(e=>e.kind==='photo'&&e.mime===mime),mime,{timeout:15000});const photo=await ev(observer,mime=>window.qa.media.find(e=>e.kind==='photo'&&e.mime===mime).id,mime);
+   const dims=await ev(observer,async id=>{const b=await window.qa.session.openRecordedMedia(id),bitmap=await createImageBitmap(b);try{return [bitmap.width,bitmap.height,b.type];}finally{bitmap.close();}},photo);
+   pass(dims[0]===12&&dims[1]===9&&dims[2]===mime,'one-view '+mime+' targeted decode');
+   pass(await ev(observer,async id=>{try{await window.qa.session.openRecordedMedia(id);return false;}catch{return true;}},photo),'one-view '+mime+' repeated claim denied');
+ }
+ pass(await ev(host,async()=>{const q=window.qa,c=document.createElement('canvas');c.width=4097;c.height=1;const b=await new Promise(r=>c.toBlob(r,'image/png'));try{await q.session.sendRecordedMedia(b,'photo',0,true);return false;}catch{return true;}}),'photo decoded dimensions rejected before upload');
+ pass(await ev(host,async()=>{const q=window.qa,c=document.createElement('canvas');c.width=2;c.height=2;const b=await new Promise(r=>c.toBlob(r,'image/png'));try{await q.session.sendRecordedMedia(b,'photo',0,false);return false;}catch{return true;}}),'ordinary photo cannot enter protected transport');
+ pass(await ev(host,async()=>{const q=window.qa;try{await q.session.sendRecordedMedia(new Blob(['<svg/>'],{type:'image/svg+xml'}),'photo',0,true);return false;}catch{return true;}}),'non-allowlisted photo denied');
  await ev(guest,()=>window.qa.session.close());await ev(host,()=>window.qa.session.close());await ev(observer,()=>window.qa.session.close());
  console.log('P2P recorded: '+count+' checks passed');
 }finally{await browser.close();}

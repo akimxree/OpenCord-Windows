@@ -574,6 +574,7 @@ async fn media_read_at(dir:&Path,scope:&str,key:&[u8],total:usize,index:usize)->
     let bytes=open_scoped(&sealed,&media_frame_slot(scope,index),key,size)?;
     if bytes.len()!=size{return Err("Invalid media block.".into());}Ok(bytes)
 }
+include!("p2p_photo_dimensions.inc.rs");
 async fn media_commit_at(dir:&Path,scope:&str,key:&[u8],total:usize,expected_hash:&str,mime:&str)->Result<(),String>{
     let count=total.div_ceil(P2P_MEDIA_CHUNK);
     let path=media_path(dir,scope);
@@ -581,9 +582,12 @@ async fn media_commit_at(dir:&Path,scope:&str,key:&[u8],total:usize,expected_has
     let expected=total.checked_add(count.checked_mul(SCOPED_OVERHEAD).ok_or("Invalid media size.")?).ok_or("Invalid media size.")? as u64;
     if file.metadata().await.map_err(|_|"Unable to inspect media storage.")?.len()!=expected{return Err("Incomplete or oversized recorded media.".into());}
     let mut digest=ring::digest::Context::new(&ring::digest::SHA256);
+    let is_photo=matches!(mime,"image/png"|"image/jpeg"|"image/webp");
+    if is_photo&&total>8*1024*1024{return Err("Protected photograph too large.".into());}
+    let mut photo=zeroize::Zeroizing::new(Vec::with_capacity(if is_photo{total}else{0}));
     for index in 0..count{
         let bytes=media_read_at(dir,scope,key,total,index).await?;
-        if index==0{
+        if is_photo{photo.extend_from_slice(&bytes);}else if index==0{
             let container=mime.split(';').next().unwrap_or("");
             let ok=match container{"audio/webm"|"video/webm"=>bytes.starts_with(&[0x1a,0x45,0xdf,0xa3]),
                 "audio/mp4"|"video/mp4"=>bytes.get(4..8)==Some(b"ftyp"),"audio/ogg"=>bytes.starts_with(b"OggS"),_=>false};
@@ -593,6 +597,7 @@ async fn media_commit_at(dir:&Path,scope:&str,key:&[u8],total:usize,expected_has
     }
     let actual:String=digest.finish().as_ref().iter().map(|b|format!("{b:02x}")).collect();
     if actual!=expected_hash{return Err("Recorded media integrity check failed.".into());}
+    if is_photo{protected_photo_dimensions(&photo,mime)?;}
     file.sync_all().await.map_err(|_|"Unable to commit encrypted media.")?;Ok(())
 }
 pub(crate) async fn p2p_media_append(app:&tauri::AppHandle,slot:&str,id:&str,total:usize,index:usize,bytes:&[u8])->Result<(),String>{

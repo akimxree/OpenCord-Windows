@@ -9,6 +9,7 @@ const OFFER_DOMAIN:&str="opencord-p2p-recorded-offer-v1";
 const CLAIM_DOMAIN:&str="opencord-p2p-recorded-claim-v1";
 const AUDIO_MAX:usize=8*1024*1024;
 const VIDEO_MAX:usize=50*1024*1024;
+const PHOTO_MAX:usize=8*1024*1024;
 const QUOTA:usize=200*1024*1024;
 const MAX_ROWS:usize=32;
 const MAX_TOMBSTONES:usize=1024;
@@ -57,8 +58,10 @@ static STREAMS:OnceLock<Mutex<HashMap<String,Stream>>>=OnceLock::new();
 fn uuid_id(s:&str)->bool{Uuid::parse_str(s).is_ok_and(|v|!v.is_nil()&&v.to_string()==s)}
 fn timestamp(t:i64)->bool{(0..=MAX_SAFE_INT).contains(&t)}
 fn name(s:&str)->bool{!s.trim().is_empty()&&s.encode_utf16().count()<=48&&!s.chars().any(char::is_control)}
-fn kind_valid(kind:&str,mime:&str,size:usize,duration:u64)->bool{
-    if mime.len()>128||!mime.bytes().all(|b|(32..=126).contains(&b))||size==0||duration==0{return false;}
+fn kind_valid(kind:&str,mime:&str,size:usize,duration:u64,view_once:bool)->bool{
+    if mime.len()>128||!mime.bytes().all(|b|(32..=126).contains(&b))||size==0{return false;}
+    if kind=="photo" { return view_once&&duration==0&&size<=PHOTO_MAX&&matches!(mime,"image/png"|"image/jpeg"|"image/webp"); }
+    if duration==0{return false;}
     match kind{
         "audio"=>size<=AUDIO_MAX&&duration<=600_000&&matches!(mime.split(';').next(),Some("audio/webm"|"audio/mp4"|"audio/ogg")),
         "video"=>size<=VIDEO_MAX&&duration<=90_000&&matches!(mime.split(';').next(),Some("video/webm"|"video/mp4")),
@@ -70,11 +73,11 @@ fn offer_payload(e:&Entry)->Result<String,String>{serde_json::to_string(&serde_j
 fn claim_payload(c:&Claim)->Result<String,String>{serde_json::to_string(&serde_json::json!([CLAIM_DOMAIN,c.room_id,c.media_id,c.recipient_pub,c.recipient_account_id,c.claim_id,c.requested_at])).map_err(|_|"Invalid recorded media claim.".into())}
 fn valid_request(r:&Request)->bool{
     hex_id(&r.room_id,24)&&uuid_id(&r.client_id)&&decode_exact(&r.sender_pub,32).is_some()&&valid_id(&r.sender_account_id)&&timestamp(r.requested_at)
-        &&kind_valid(&r.kind,&r.mime,r.size,r.duration_ms)&&hex_id(&r.sha256,64)&&request_payload(r).is_ok_and(|p|verify_signature(&r.sender_pub,&p,&r.signature))
+        &&kind_valid(&r.kind,&r.mime,r.size,r.duration_ms,r.view_once)&&hex_id(&r.sha256,64)&&request_payload(r).is_ok_and(|p|verify_signature(&r.sender_pub,&p,&r.signature))
 }
 fn valid_entry(e:&Entry,host:&str)->bool{
     uuid_id(&e.id)&&hex_id(&e.room_id,24)&&decode_exact(&e.from,32).is_some()&&valid_id(&e.sender_account_id)&&name(&e.name)
-        &&kind_valid(&e.kind,&e.mime,e.size,e.duration_ms)&&timestamp(e.ts)&&timestamp(e.expires_at)&&hex_id(&e.sha256,64)
+        &&kind_valid(&e.kind,&e.mime,e.size,e.duration_ms,e.view_once)&&timestamp(e.ts)&&timestamp(e.expires_at)&&hex_id(&e.sha256,64)
         &&(if e.view_once{e.ts.checked_add(VIEW_MS)==Some(e.expires_at)}else{e.expires_at==NEVER})
         &&offer_payload(e).is_ok_and(|p|verify_signature(host,&p,&e.host_proof))
 }
@@ -291,9 +294,10 @@ mod tests{
     use super::*;
     #[test]
     fn recorded_media_limits_and_once_per_account_despite_multiple_devices(){
-        assert!(kind_valid("audio","audio/webm",AUDIO_MAX,600_000));assert!(!kind_valid("audio","audio/webm",AUDIO_MAX+1,600_000));
-        assert!(kind_valid("video","video/mp4",VIDEO_MAX,90_000));assert!(!kind_valid("video","video/mp4",VIDEO_MAX+1,90_000));
-        assert!(!kind_valid("video","video/mp4",1,90_001));assert!(!kind_valid("audio","video/webm",1,1));
+        assert!(kind_valid("audio","audio/webm",AUDIO_MAX,600_000,false));assert!(!kind_valid("audio","audio/webm",AUDIO_MAX+1,600_000,false));
+        assert!(kind_valid("video","video/mp4",VIDEO_MAX,90_000,false));assert!(!kind_valid("video","video/mp4",VIDEO_MAX+1,90_000,false));
+        assert!(!kind_valid("video","video/mp4",1,90_001,false));assert!(!kind_valid("audio","video/webm",1,1,false));
+        assert!(kind_valid("photo","image/png",PHOTO_MAX,0,true));assert!(!kind_valid("photo","image/png",1,0,false));assert!(!kind_valid("photo","image/jpeg",PHOTO_MAX+1,0,true));assert!(!kind_valid("photo","image/svg+xml",1,0,true));
         let id=Uuid::new_v4().to_string();
         let req=Request{room_id:"a".repeat(24),client_id:id.clone(),sender_pub:"sender".into(),sender_account_id:"u".into(),requested_at:1,kind:"audio".into(),mime:"audio/webm".into(),size:1,duration_ms:1,view_once:true,sha256:"a".repeat(64),signature:String::new()};
         let mut row=Row{request:req,name:"Sender".into(),upload_id:Uuid::new_v4().to_string(),created_at:1,
