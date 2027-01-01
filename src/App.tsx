@@ -9,6 +9,7 @@ import {
   X, LogOut, LockKeyhole, Pencil, Trash2, Minus, Reply,
   Users, Smartphone, Radio, Square, Copy, Pin, PinOff, Mic, Video, CalendarClock,
 } from 'lucide-react';
+import { ReplyComposerTransition } from './features/chat/ReplyComposerTransition';
 import { Avatar, Modal, StatusIndicator } from './components/ui';
 import { MediaPlayer } from './components/ui/MediaPlayer';
 import { useProtectedMessages } from './features/protected-message/useProtectedMessages';
@@ -2315,7 +2316,7 @@ export default function App() {
   const saveSchedule=async(value:ScheduledDraft)=>{if(!scheduleEditor||scheduleEditor.scope!==scheduleScope)throw Error('Account changed');if(scheduleEditor.editing){await scheduled.edit(scheduleEditor.editing,value);}else{await scheduled.create(value);if(value.target.kind==='direct'&&conversationIdRef.current===value.target.conversationId){const initial=scheduleEditor.initialText;setDraft(current=>current===initial?'':current);}scheduleEditor.onSaved?.();}announce(locale==='ru'?'Расписание сохранено':'Schedule saved');};
   const renderChatComposer = () => <div className="composer-zone">{pendingForwardBanner()}{selectionBar()}
     {ttlSeconds!==null&&<TtlComposerChip seconds={ttlSeconds} onRemove={()=>{setTtlSeconds(null);protectedAttempt.current=null;}} onEdit={()=>setTtlDialog(true)}/>}
-    {replyTarget && <div className="composer-reply-banner"><Reply size={14} /><span><b>{t('composer.replyTitle')}</b><small>{messagePreview(replyTarget)}</small></span><button type="button" aria-label={t('composer.cancelReply')} onClick={() => setReplyTarget(null)}><X size={14} /></button></div>}
+    <ReplyComposerTransition key={`${authUser?.id??''}:${conversationId??''}`} text={replyTarget?messagePreview(replyTarget):null} title={t('composer.replyTitle')} cancelLabel={t('composer.cancelReply')} onCancel={()=>{setReplyTarget(null);requestAnimationFrame(()=>inputRef.current?.focus());}}/>
     {clipboardImage && <div className="composer-clipboard-preview" role="status" aria-label={t('composer.clipboardAria')}>
       <img src={clipboardImage.previewUrl} alt={t('composer.clipboardAlt')} />
       <div className="composer-clipboard-preview-info"><strong>{clipboardImage.name}</strong><span>{formatBytes(clipboardImage.sizeBytes)} · {clipboardImage.mimeType}</span></div>

@@ -143,13 +143,23 @@ async function details(page,tag,reduced){
  check(tag+' files/media evenly spaced with symmetric inset',rects.length===2&&rects[1].y-rects[0].bottom>=7&&rects.every(r=>r.iconLeft>=11&&Math.abs(r.iconLeft-r.arrowRight)<=1&&r.padding[0]===r.padding[1])&&Math.abs(rects[0].iconLeft-rects[1].iconLeft)<1,rects);
  if(await panel.getAttribute('role')==='dialog')await page.keyboard.press('Escape');else await toggle.click();await page.waitForTimeout(400);
 }
+async function replyMotion(page,scope,tag,reduced){
+ const zone=scope.locator('.composer-zone'),wrap=zone.locator('.composer-reply-transition'),input=zone.locator('textarea'),row=scope.locator('#message-copy-ordinary .stream-bubble');
+ await input.fill('Draft stays');const old=await wrap.evaluate(e=>e.getBoundingClientRect().height);
+ await row.click({button:'right'});await page.locator('.message-context-menu [role=menuitem]').filter({has:page.locator('svg.lucide-reply')}).click();
+ const points=await wrap.evaluate(async e=>{const out=[],started=performance.now();while(performance.now()-started<350){await new Promise(r=>requestAnimationFrame(r));const s=getComputedStyle(e);out.push({h:e.getBoundingClientRect().height,opacity:Number(s.opacity)});}return out;});
+ const last=points.at(-1);check(tag+' reply bar expands smoothly / reduced motion',old<1&&last.h>25&&last.opacity>.98&&(reduced?points.every(p=>p.opacity>.98):points.some(p=>p.h>1&&p.h<last.h-1&&p.opacity<.98)),points);
+ check(tag+' reply selection keeps draft and input focused',await input.inputValue()==='Draft stays'&&await input.evaluate(e=>e===document.activeElement));
+ await wrap.locator('button').click();const exit=await wrap.evaluate(async e=>{const out=[],started=performance.now();while(performance.now()-started<350){await new Promise(r=>requestAnimationFrame(r));const s=getComputedStyle(e);out.push({h:e.getBoundingClientRect().height,o:Number(s.opacity)});}return out;});
+ check(tag+' reply bar collapses cleanly with input focus and no layout residue',exit.at(-1).h<1&&await input.evaluate(e=>e===document.activeElement)&&await input.inputValue()==='Draft stays'&&(reduced?exit.every(p=>p.h<1):exit.some(p=>p.h>1&&p.h<last.h-1)),exit);await input.fill('');
+}
 try{
  for(const cfg of [{width:1440,height:900,reduced:false,locale:'en'},{width:1284,height:755,reduced:false,locale:'ru'},{width:960,height:640,reduced:false,locale:'en'},{width:800,height:520,reduced:true,locale:'ru'}]){
   const tag=cfg.width+'x'+cfg.height,ctx=await browser.newContext({viewport:{width:cfg.width,height:cfg.height},permissions:['microphone'],reducedMotion:cfg.reduced?'reduce':'no-preference'});const p=await ctx.newPage(),errors=[];
   p.on('pageerror',e=>errors.push(e.message));await p.addInitScript(mockTauri);await p.addInitScript(locale=>{localStorage.setItem('opencord.locale',locale);localStorage.setItem('opencord.notifyPromptDismissed','1');window.__copied=[];Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>window.__copied.push(text)},configurable:true});},cfg.locale);
   await p.goto(URL+'?platform=desktop');await p.locator('#message-copy-ordinary').waitFor();await p.waitForTimeout(400);
   const railGeometry=await p.locator('.icon-rail').evaluate(e=>{const r=e.getBoundingClientRect();return [...e.querySelectorAll('button.rail-item,button.rail-status')].every(b=>{const x=b.getBoundingClientRect();return x.top>=r.top-1&&x.bottom<=r.bottom+1;});});check(tag+' every rail icon including schedule and Sign out fits without clipping',railGeometry);
-  await footer(p,tag);await details(p,tag,cfg.reduced);
+  await footer(p,tag);await details(p,tag,cfg.reduced);await replyMotion(p,p.locator('.conversation-stage'),tag+' direct',cfg.reduced);check(tag+' decorative details footer removed',await p.locator('.context-bottom').count()===0);
   // Lowest own bubble, using actual mouse pointer at the bottom/right corner.
   const row=p.locator('#message-copy-ordinary .stream-bubble');
   await row.scrollIntoViewIfNeeded();const box=await row.boundingBox();await p.mouse.click(box.x+box.width-3,box.y+box.height-3,{button:'right'});
@@ -161,7 +171,7 @@ try{
   await p.setViewportSize({width:cfg.width,height:cfg.height});await p.waitForTimeout(400);
   // In-call context menu now reaches the same safe-positioning and copy action.
   await p.locator('.stage-actions .stage-action').first().click();await p.locator('.call-stage').waitFor();await p.locator('.call-control--chat').click();await p.locator('.call-chat-panel').waitFor();
-  const callComposer=p.locator('.call-chat-panel .composer-shell');const composeGeometry=await callComposer.evaluate(e=>{const r=e.getBoundingClientRect();const tools=[...e.querySelectorAll('.composer-tool,.composer-send,textarea')].map(n=>n.getBoundingClientRect());return tools.every(b=>b.x>=r.x-1&&b.right<=r.right+1&&b.y>=r.y-1&&b.bottom<=r.bottom+1);});check(tag+' five composer tools and send remain inside in-call composer',composeGeometry);
+  await replyMotion(p,p.locator('.call-chat-panel'),tag+' in-call',cfg.reduced);const callComposer=p.locator('.call-chat-panel .composer-shell');const composeGeometry=await callComposer.evaluate(e=>{const r=e.getBoundingClientRect();const tools=[...e.querySelectorAll('.composer-tool,.composer-send,textarea')].map(n=>n.getBoundingClientRect());return tools.every(b=>b.x>=r.x-1&&b.right<=r.right+1&&b.y>=r.y-1&&b.bottom<=r.bottom+1);});check(tag+' five composer tools and send remain inside in-call composer',composeGeometry);
   await callComposer.locator('textarea').fill('Call scheduled fixture');await callComposer.locator('.composer-tool--schedule').click();const scheduledDialog=p.locator('.oc-dialog--schedule');await scheduledDialog.waitFor();check(tag+' call chat opens correct prefilled schedule without ending call',await scheduledDialog.locator('textarea').inputValue()==='Call scheduled fixture'&&await p.locator('.call-stage').isVisible());await scheduledDialog.locator('.oc-dialog__close').click();await scheduledDialog.waitFor({state:'hidden'});await callComposer.locator('textarea').fill('');
   const callRow=p.locator('.call-chat-panel #message-copy-ordinary .stream-bubble');await callRow.click({button:'right'});await fits(p,menu,tag+' lower in-call context menu fits');
   await p.setViewportSize({width:530,height:245});await fits(p,menu,tag+' in-call context menu fits after resize');await p.keyboard.press('Escape');await p.setViewportSize({width:cfg.width,height:cfg.height});await p.locator('.call-control--hangup').click();await p.locator('.call-stage').waitFor({state:'detached'});

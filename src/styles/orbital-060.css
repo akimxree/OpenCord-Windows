@@ -260,3 +260,9 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
   .oc-runtime--desktop > .icon-rail :is(.rail-group,.rail-bottom) {gap:3px!important;}
   .oc-runtime--desktop > .icon-rail .rail-statuses {gap:2px;padding:1px 0;}
 }
+
+/* Reply preview settles in layout without remounting or moving focus from input. */
+.composer-reply-transition{display:grid;grid-template-rows:0fr;opacity:0;transform:translateY(4px);pointer-events:none;transition:grid-template-rows 180ms ease,opacity 160ms ease,transform 180ms ease;}
+.composer-reply-transition.is-open{grid-template-rows:1fr;opacity:1;transform:translateY(0);pointer-events:auto;}
+.composer-reply-clip{min-height:0;overflow:hidden;}
+@media(prefers-reduced-motion:reduce){.composer-reply-transition{transition:none;transform:none;}}
