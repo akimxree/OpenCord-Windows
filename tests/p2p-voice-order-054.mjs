@@ -63,10 +63,16 @@ try{
  for(let trial=1;trial<=3;trial++){
   await page.evaluate(reverse=>window.qa.start(reverse),trial%2===0);
   let ready=false;const deadline=Date.now()+25000;while(Date.now()<deadline){const s=await page.evaluate(()=>window.qa.stats());if(s.a.state==='connected'&&s.b.state==='connected'&&s.a.samples>10000&&s.b.samples>10000){ready=true;break;}await page.waitForTimeout(250);}if(!ready)throw new Error('Voice connection did not reach actual audio RTP '+JSON.stringify(await page.evaluate(()=>window.qa.stats())));
-  const first=await page.evaluate(()=>window.qa.stats());await page.waitForTimeout(500);const second=await page.evaluate(()=>window.qa.stats());
+  const first=await page.evaluate(()=>window.qa.stats());
+  // Fake-microphone audio may begin in a DTX/silence interval. Keep the same
+  // strict RTP growth and nonzero energy checks, but wait for an actual sample
+  // rather than assuming every loaded Chromium runner advances within 500ms.
+  const grew=s=>s.a.state==='connected'&&s.b.state==='connected'&&s.a.bytes>first.a.bytes&&s.b.bytes>first.b.bytes&&s.a.samples>first.a.samples&&s.b.samples>first.b.samples&&s.a.energy>0&&s.b.energy>0;
+  const growthDeadline=Date.now()+10000;let second=first;
+  do{await page.waitForTimeout(500);second=await page.evaluate(()=>window.qa.stats());}while(!grew(second)&&Date.now()<growthDeadline);
   console.log('VOICE ORDER DIAGNOSTIC',trial,JSON.stringify({first,second}));
   check('trial '+trial+' deterministic single initial voice offer, no glare',second.offers.length===1&&second.offers[0]===second.lower&&second.answers.length===1);
-  check('trial '+trial+' candidate before remote peer buffered and actual RTP audio both ways',second.early>0&&second.earlyWitness?.from===second.lower&&second.earlyWitness.noRemotePeer&&second.earlyWitness.offerNotDelivered&&second.earlyWitness.queued&&second.offerReleased&&second.a.bytes>first.a.bytes&&second.b.bytes>first.b.bytes&&second.a.samples>first.a.samples&&second.b.samples>first.b.samples&&second.a.energy>0&&second.b.energy>0&&second.errors.length===0);
+  check('trial '+trial+' candidate before remote peer buffered and actual RTP audio both ways',second.early>0&&second.earlyWitness?.from===second.lower&&second.earlyWitness.noRemotePeer&&second.earlyWitness.offerNotDelivered&&second.earlyWitness.queued&&second.offerReleased&&grew(second)&&second.errors.length===0);
   check('trial '+trial+' dispose ends both actual mic tracks',await page.evaluate(()=>window.qa.stop()));
  }
  // Candidate storage is deliberately bounded and only current signed roster
