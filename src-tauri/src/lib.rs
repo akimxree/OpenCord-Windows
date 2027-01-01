@@ -759,6 +759,8 @@ struct MessageDto {
     receipts: Vec<ReceiptDto>,
     #[serde(default,skip_deserializing,skip_serializing_if="Option::is_none")]
     community_control: Option<p2p::P2PControl>,
+    #[serde(default,skip_deserializing,skip_serializing_if="Option::is_none")]
+    forwarded: Option<ForwardedMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -815,7 +817,7 @@ async fn local_history_load(app: tauri::AppHandle, owner_id:String) -> Result<Op
     let scope=current_cache_session(Some(&owner_id))?;
     let _serial=E2EE_SESSION_SERIAL.get_or_init(||tokio::sync::Mutex::new(())).lock().await;verify_cache_session(&scope)?;
     let mut conversation = history_cache_get(&app).await?;
-    if let Some(cached) = conversation.as_mut() { if let Some(boundary)=known_clear_boundary(&app,&cached.conversation_id).await? {cached.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));} sanitize_conversation_for_ui(cached); }
+    if let Some(cached) = conversation.as_mut() { if let Some(boundary)=known_clear_boundary(&app,&cached.conversation_id).await? {cached.messages.retain(|message|message_after_boundary(&message.created_at,&boundary));} for message in &mut cached.messages {if let Some(raw)=cached_plaintext_record(&app,&cached.conversation_id,&message.id,message.edited_at.as_deref()).await {if let Some(value)=decode_forwarded(&raw){if value.text==message.content&&message.deleted_at.is_none(){message.forwarded=Some(ForwardedMetadata{sender_display_name:value.sender_display_name});}}}} sanitize_conversation_for_ui(cached); }
     verify_cache_session(&scope)?;Ok(conversation)
 }
 
@@ -2449,8 +2451,8 @@ fn has_e2ee_prefix(value: &str) -> bool {
 /// Last line of defence at the Rust/UI boundary. A ciphertext must never be
 /// rendered as user-facing text even if a new wire format reaches an old path.
 fn sanitize_message_for_ui(message: &mut MessageDto) {
-    if has_e2ee_prefix(&message.content) { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string(); }
-    if message.reply_to_content.as_deref().is_some_and(has_e2ee_prefix) {
+    if has_e2ee_prefix(&message.content) || contains_forward_marker(&message.content) { message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();message.forwarded=None; }
+    if message.reply_to_content.as_deref().is_some_and(|text|has_e2ee_prefix(text)||contains_forward_marker(text)) {
         message.reply_to_content = Some(E2EE_REPLY_PLACEHOLDER.to_string());
     }
 }
@@ -3303,7 +3305,8 @@ async fn remember_decrypted_plaintext(app: &tauri::AppHandle, conversation_id: &
     if load_decrypted_plaintext(app).await.is_err() { return; }
     if let Ok(mut cache) = DECRYPTED_PLAINTEXT.get_or_init(|| Mutex::new(None)).lock() {
         if let Some(items) = cache.as_mut() {
-            let mut changed=remember_plaintext_in_items(items, conversation_id, &message.id, &message.content, message.edited_at.as_deref());
+            let stored=message.forwarded.as_ref().and_then(|metadata|encode_forwarded(&message.content,metadata.sender_display_name.clone()).ok()).unwrap_or_else(||message.content.clone());
+            let mut changed=remember_plaintext_in_items(items, conversation_id, &message.id, &stored, message.edited_at.as_deref());
             if let Some(record)=items.iter_mut().find(|record| record.message_id==message.id && record.conversation_id==conversation_id) { if record.created_at.as_deref()!=Some(message.created_at.as_str()) { record.created_at=Some(message.created_at.clone()); changed=true; } }
             if changed { DECRYPTED_PLAINTEXT_DIRTY.store(true, Ordering::SeqCst); }
         }
@@ -3360,6 +3363,7 @@ async fn cached_message_text(
         return None;
     }
 
+    if contains_forward_marker(&cached.content){return None;}
     Some(cached.content.clone())
 }
 
@@ -3367,6 +3371,42 @@ async fn decrypt_message_content(app: &tauri::AppHandle, conversation_id: &str, 
     let scope=current_cache_session(None)?;decrypt_message_content_scoped(app,conversation_id,message,&scope).await
 }
 const P2P_CONTROL_PREFIX: &str = "OCP2P-CTRL1:";
+const FORWARD_PREFIX: &str = "OCFWD1:";
+#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ForwardedMetadata { sender_display_name:Option<String> }
+#[derive(Debug,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct ForwardEnvelope { v:u8,text:String,sender_display_name:Option<String> }
+fn contains_forward_marker(text:&str)->bool {text.to_ascii_uppercase().contains(FORWARD_PREFIX)}
+fn forwardable_text(text:&str)->bool {
+    let t=text.trim();let upper=t.to_ascii_uppercase();
+    !t.is_empty() && text.chars().count()<=4000 && is_usable_plaintext(t)
+        && !["OCFWD1:","OCE2E1:","OCMDE1:","OCMDE2:","OCATT1:","OCP2P-CTRL1:","OCP2P1:"].iter().any(|prefix|upper.contains(prefix))
+        && !t.starts_with("📎 ") && !t.starts_with("[Community ") && t!="Сообщение 0.6.1" && t!="Message 0.6.1"
+}
+fn valid_forward_sender(sender:&Option<String>)->bool { sender.as_ref().is_none_or(|name| !name.trim().is_empty() && name.chars().count()<=128 && !name.chars().any(char::is_control)) }
+fn encode_forwarded(text:&str,sender:Option<String>)->Result<String,String> {
+    if !forwardable_text(text)||!valid_forward_sender(&sender){return Err("Message cannot be forwarded.".into());}
+    let wire=format!("{FORWARD_PREFIX}{}",serde_json::to_string(&ForwardEnvelope{v:1,text:text.to_owned(),sender_display_name:sender}).map_err(|_|"Invalid forwarded text.")?);
+    if wire.chars().count()>10_000{return Err("Forwarded text is too long.".into());}Ok(wire)
+}
+fn decode_forwarded(wire:&str)->Option<ForwardEnvelope> {
+    let raw=wire.strip_prefix(FORWARD_PREFIX)?;
+    if raw.len()>80_000{return None;}
+    let values:serde_json::Value=serde_json::from_str(raw).ok()?;
+    if values.as_object()?.len()!=3||!values.as_object()?.contains_key("senderDisplayName"){return None;}
+    let envelope:ForwardEnvelope=serde_json::from_str(raw).ok()?;
+    if envelope.v!=1||!forwardable_text(&envelope.text)||!valid_forward_sender(&envelope.sender_display_name){return None;}Some(envelope)
+}
+fn project_forwarded(message:&mut MessageDto) {
+    if message.content.starts_with(FORWARD_PREFIX) {
+        if message.deleted_at.is_none(){if let Some(value)=decode_forwarded(&message.content){message.content=value.text;message.forwarded=Some(ForwardedMetadata{sender_display_name:value.sender_display_name});return;}}
+        message.content=E2EE_DECRYPT_PLACEHOLDER.to_owned();message.forwarded=None;
+    }
+}
+fn forward_reply_text(text:String)->String {if contains_forward_marker(&text){decode_forwarded(&text).map(|v|v.text).unwrap_or_else(||E2EE_REPLY_PLACEHOLDER.to_owned())}else{text}}
+
 
 fn p2p_control_caption(control: &p2p::P2PControl) -> String {
     match control.kind.as_str() {
@@ -3413,7 +3453,7 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
     // same message concurrently. Serialize the whole read-decrypt-remember
     // step so the next caller always finds the cached plaintext.
     let _decrypt_guard = E2EE_SESSION_SERIAL.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;verify_cache_session(scope)?;
-    message.community_control=None;
+    message.community_control=None;message.forwarded=None;
     if message.edited_at.is_some()||message.deleted_at.is_some(){p2p::remove_control_receipt(app,scope,conversation_id,&message.id).await?;}
     let encrypted = (message.content.starts_with(e2ee::MULTI_ENVELOPE_PREFIX) || message.content.starts_with(e2ee::MULTI_ENVELOPE_V2_PREFIX))
         || message.content.starts_with(e2ee::ENVELOPE_PREFIX);
@@ -3431,6 +3471,7 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
     // Restore the exact cached plaintext for this message revision before touching Ratchet state.
     if let Some(cached) = cached_message_text(app, conversation_id, message).await {
         message.content = cached;
+        project_forwarded(message);
         project_cached_p2p_control(app,conversation_id,message,&wire_sha256,scope).await;
         // A cache hit skips the ratchet, but the reply preview still needs the
         // same normalization and cannot be returned as ciphertext.
@@ -3450,6 +3491,7 @@ async fn decrypt_message_content_scoped(app: &tauri::AppHandle, conversation_id:
             {
                 message.content = E2EE_DECRYPT_PLACEHOLDER.to_string();
             }
+            project_forwarded(message);
             sanitize_message_for_ui(message);
             admit_fresh_p2p_control(app,conversation_id,message,&wire_sha256,scope).await;
             remember_decrypted_plaintext(app, conversation_id, message).await;
@@ -3868,7 +3910,7 @@ async fn decrypt_reply_preview(app: &tauri::AppHandle, conversation_id: &str, me
 async fn cached_reply_text(app: &tauri::AppHandle, reply_id: Option<&str>) -> Option<String> {
     let reply_id = reply_id?;
     if let Some(text) = cached_plaintext_by_id(app, reply_id).await {
-        return Some(text);
+        return Some(forward_reply_text(text));
     }
     let cache = history_cache_get(app).await.ok()??;
     let original = cache.messages.iter().find(|item| item.id == reply_id)?;
@@ -4141,6 +4183,7 @@ struct EditMessageBody<'a> { content: &'a str }
 #[tauri::command]
 async fn messages_edit(app: tauri::AppHandle, message_id: String, content: String, conversation_id: Option<String>) -> Result<MessageDto, String> {
     let api_base = api_base()?;
+    if contains_forward_marker(&content){return Err("Reserved forwarded message marker.".into());}
     let content = content.trim();
     if content.is_empty() || content.chars().count() > 10_000 { return Err("Сообщение должно содержать от 1 до 10 000 символов.".into()); }
     let token = read_session_token()?;
@@ -4221,6 +4264,40 @@ async fn p2p_control_send(app: tauri::AppHandle, account_id: String, control: p2
 }
 #[tauri::command]
 async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>,owner_id:Option<String>) -> Result<MessageDto, String> {
+    if contains_forward_marker(&content){return Err("Reserved forwarded message marker.".into());}
+    messages_send_inner(app,conversation_id,content,reply_to_message_id,client_id,owner_id,false).await
+}
+#[tauri::command]
+async fn messages_forward(app:tauri::AppHandle,conversation_id:String,content:String,source_sender_display_name:Option<String>,client_id:String,owner_id:String,source_conversation_id:Option<String>,source_message_id:Option<String>)->Result<MessageDto,String>{
+    let scope=current_cache_session(Some(&owner_id))?;
+    uuid::Uuid::parse_str(&conversation_id).map_err(|_|"Invalid destination.")?;
+    uuid::Uuid::parse_str(&client_id).map_err(|_|"Invalid forwarding ID.")?;
+    match (source_conversation_id,source_message_id){
+        (Some(source),Some(id))=>{
+            if source==conversation_id{return Err("Choose another chat.".into());}
+            uuid::Uuid::parse_str(&source).map_err(|_|"Invalid source.")?;uuid::Uuid::parse_str(&id).map_err(|_|"Invalid source message.")?;
+            let origin=api_base()?;let token=read_session_token()?;if !scope.matches(&origin,&token){return Err("Current account changed.".into());}
+            let response=http_client().get(format!("{origin}/messages/conversations/{source}/messages/{id}")).bearer_auth(&token).send().await.map_err(|_|"Could not verify source message.")?;
+            verify_cache_session(&scope)?;if !response.status().is_success(){return Err(api_error(response.status()));}
+            let raw:serde_json::Value=response.json().await.map_err(|_|"Invalid source message.")?;
+            if ["messageLifecycle","message_lifecycle","viewOnce","oneTime","expiresAt"].iter().any(|key|raw.get(key).is_some_and(|v|!v.is_null()&&v!=false)){return Err("Protected messages cannot be forwarded.".into());}
+            let mut message:MessageDto=serde_json::from_value(raw).map_err(|_|"Invalid source message.")?;
+            if message.id!=id||message.deleted_at.is_some(){return Err("Source message unavailable.".into());}
+            decrypt_message_content_scoped(&app,&source,&mut message,&scope).await?;
+            if message.content!=content||message.community_control.is_some()||!forwardable_text(&message.content){return Err("Source message changed or unavailable.".into());}
+            let response=http_client().get(format!("{origin}/attachments")).query(&[("message_id",&id)]).bearer_auth(&token).send().await.map_err(|_|"Could not verify source attachments.")?;
+            verify_cache_session(&scope)?;if !response.status().is_success(){return Err(api_error(response.status()));}
+            let attachments:Vec<AttachmentDto>=response.json().await.map_err(|_|"Invalid source attachments.")?;
+            if !attachments.is_empty()||known_clear_boundary(&app,&source).await?.is_some_and(|boundary|!message_after_boundary(&message.created_at,&boundary)){return Err("Source message unavailable.".into());}
+        },
+        (None,None)=>{}, // Community source is checked by the signed-room renderer, not server storage.
+        _=>return Err("Invalid source message.".into()),
+    }
+    let wire=encode_forwarded(&content,source_sender_display_name)?;
+    verify_cache_session(&scope)?;
+    messages_send_inner(app,conversation_id,wire,None,Some(client_id),Some(owner_id),true).await
+}
+async fn messages_send_inner(app: tauri::AppHandle, conversation_id: String, content: String, reply_to_message_id: Option<String>, client_id: Option<String>,owner_id:Option<String>,require_encrypted:bool) -> Result<MessageDto, String> {
     let scope=current_cache_session(owner_id.as_deref())?;
     let api_base = api_base()?;
     let content = content.trim();
@@ -4230,6 +4307,7 @@ async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: 
     let token = read_session_token()?;verify_cache_session(&scope)?;
     let identity = device_identity(&app).await?;
     let encrypted = encrypt_outgoing_text(&app, &conversation_id, &api_base, &token, &identity, content).await?;
+    if require_encrypted&&!has_e2ee_prefix(&encrypted){return Err("Forwarding requires encrypted direct messages.".into());}
     flush_e2ee_sessions(&app).await?;verify_cache_session(&scope)?;
     let response = http_client()
         .post(format!("{api_base}/messages"))
@@ -4245,7 +4323,9 @@ async fn messages_send(app: tauri::AppHandle, conversation_id: String, content: 
         .map_err(|_| "Сервер вернул некорректный ответ при отправке.".to_string())?;
     decrypt_message_content_scoped(&app,&conversation_id,&mut message,&scope).await?;
     flush_e2ee_sessions(&app).await?;
-    verify_cache_session(&scope)?;Ok(message)
+    verify_cache_session(&scope)?;
+    if require_encrypted {let expected=decode_forwarded(content).ok_or("Invalid forwarded text.")?;if message.sender_id!=scope.user_id||message.content!=expected.text||message.forwarded.as_ref().map(|m|&m.sender_display_name)!=Some(&expected.sender_display_name){return Err("Forward delivery was not confirmed.".into());}}
+    Ok(message)
 }
 
 
@@ -5293,7 +5373,7 @@ pub fn run() {
         })
         .manage(WsManager::default())
         .manage(RemoteInputManager::default())
-        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, protected_capture::protected_capture_set, p2p::recorded::p2p_media_begin,p2p::recorded::p2p_media_append,p2p::recorded::p2p_media_finish,p2p::recorded::p2p_media_abort,p2p::recorded::p2p_media_list,p2p::recorded::p2p_media_claim,p2p::recorded::p2p_media_read,p2p::recorded::p2p_media_cancel_stream])
+        .invoke_handler(tauri::generate_handler![auth_login, auth_register, auth_recover, recovery_codes_generate, password_change, profile_update, profile_get, remote_audit_list, friends_overview, friends_search, friends_request, friends_accept, friends_decline, friends_cancel, friends_remove, friends_block, friends_unblock, profile_avatar_upload, profile_avatar_get, profile_banner_upload, profile_banner_get, auth_restore, auth_logout, messages_direct, conversations_list, conversation_preferences, conversation_pin, conversation_unhide, message_pin, conversation_clear, conversation_clear_both, messages_history, message_get, attachments_gallery, messages_send, messages_forward, messages_edit, messages_delete, messages_reactions, messages_reaction_add, messages_reaction_remove, messages_receipts, messages_mark_delivered, messages_mark_read, attachments_list, attachments_upload, attachments_upload_clipboard, attachments_upload_recorded, attachments_upload_recorded_binary, attachments_preview, attachments_preview_recorded, attachments_download, call_signal, call_ice_config, presence_set, presence_activity, presence_list, ws_start, ws_stop, local_history_save, local_history_load, local_outbox_save, local_outbox_load, local_cache_clear, local_cache_flush, device_identity_get, device_identity_set_label, devices_list, device_revoke, prekeys_publish, e2ee_prekeys_diagnostics, peer_prekey_bundle, peer_prekey_verify, conversation_safety_number, e2ee_reset_session, e2ee_session_status, verify_update_manifest, check_updates, download_update, launch_update_installer, quit_for_update, remote_control_log, remote_input_begin, remote_input_grant, remote_input_deny, remote_input_stop, remote_input_call_ended, remote_input_execute, remote_sign_signal, remote_verify_peer_signal, messages_mark_delivered_batch, messages_mark_read_batch, history_transfer_start, history_transfer_claim, history_transfer_import, history_transfer_revoke, server_config_get, server_probe, server_config_set, p2p_control_send, p2p::p2p_public_key, p2p::p2p_sign, p2p::p2p_verify, p2p::p2p_rooms_load, p2p::p2p_rooms_save, p2p::p2p_controls_load, schedule::scheduled_list, schedule::scheduled_create, schedule::scheduled_update, schedule::scheduled_set_state, schedule::scheduled_delete, schedule::scheduled_claim_due, schedule::scheduled_mark_sent, schedule::scheduled_mark_failed, p2p::scheduling::p2p_scheduled_accept, p2p::scheduling::p2p_scheduled_load, device_recovery_candidates, device_recovery_prepare, device_recovery_cancel, p2p::disappearing::p2p_ttl_accept, p2p::disappearing::p2p_ttl_load, protected_capture::protected_capture_set, p2p::recorded::p2p_media_begin,p2p::recorded::p2p_media_append,p2p::recorded::p2p_media_finish,p2p::recorded::p2p_media_abort,p2p::recorded::p2p_media_list,p2p::recorded::p2p_media_claim,p2p::recorded::p2p_media_read,p2p::recorded::p2p_media_cancel_stream])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -5861,5 +5941,24 @@ mod account_cache_scope_tests {
         assert!(!a.matches("https://example.test","new-session"));
         assert!(!a.matches("https://another.test","old-session"));
         assert!(AccountCacheSession::new("https://example.test","","old-session").is_err());
+    }
+}
+
+#[cfg(test)]
+mod forwarded_message_tests {
+    use super::*;
+    #[test] fn strict_forward_envelope_and_attribution(){
+        let wire=encode_forwarded("hello",None).unwrap();assert_eq!(decode_forwarded(&wire).unwrap().sender_display_name,None);
+        let wire=encode_forwarded("hello",Some("Example".into())).unwrap();assert_eq!(decode_forwarded(&wire).unwrap().sender_display_name.as_deref(),Some("Example"));
+        for raw in [r#"OCFWD1:{"v":1,"text":"hello"}"#,r#"OCFWD1:{"v":2,"text":"hello","senderDisplayName":null}"#,r#"OCFWD1:{"v":1,"text":"hello","senderDisplayName":null,"sourceId":"secret"}"#,r#"OCFWD1:{"v":1,"text":"OCATT1:secret","senderDisplayName":null}"#]{assert!(decode_forwarded(raw).is_none());}
+        assert!(encode_forwarded("hello",Some("a\nb".into())).is_err());
+        for text in ["OCFWD1:fake","[Community invitation]","OCP2P-CTRL1:secret","OCATT1:secret","Message 0.6.1",E2EE_DECRYPT_PLACEHOLDER]{assert!(encode_forwarded(text,None).is_err());}
+    }
+    #[test] fn only_authenticated_projection_and_safe_reply(){
+        let wire=encode_forwarded("text",None).unwrap();
+        let mut message:MessageDto=serde_json::from_value(serde_json::json!({"id":"m","senderId":"s","content":wire,"createdAt":"now","forwarded":{"senderDisplayName":"forged"}})).unwrap();
+        assert!(message.forwarded.is_none());let mut raw=message.clone();sanitize_message_for_ui(&mut raw);assert_eq!(raw.content,E2EE_DECRYPT_PLACEHOLDER);
+        project_forwarded(&mut message);assert_eq!(message.content,"text");assert_eq!(message.forwarded.unwrap().sender_display_name,None);
+        assert_eq!(forward_reply_text(wire),"text");
     }
 }

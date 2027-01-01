@@ -13,7 +13,7 @@ export function copyableUserText(text: string): string | null {
   const trimmed = text.trim();
   if (!trimmed || isE2eeUndecryptableText(trimmed) || isE2eeReplyPlaceholderText(trimmed)
     || trimmed===t('chat.undecryptable') || trimmed===t('chat.encryptedReply')
-    || NATIVE_CONTROL_CAPTIONS.has(trimmed) || RESERVED_MARKER.test(trimmed) || trimmed.startsWith('📎 ')) return null;
+    || NATIVE_CONTROL_CAPTIONS.has(trimmed) || trimmed==='Сообщение 0.6.1' || trimmed==='Message 0.6.1' || RESERVED_MARKER.test(trimmed) || trimmed.startsWith('📎 ')) return null;
   return text;
 }
 

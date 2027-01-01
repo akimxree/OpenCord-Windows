@@ -4,7 +4,7 @@ import { Modal } from '../../components/ui';
 import { useLocale } from '../../localization';
 import { copyableUserText } from './copyMessage';
 import './forwardSelection.css';
-export type ForwardItem={id:string;text:string;senderDisplayName:string};
+export type ForwardItem={id:string;text:string;senderDisplayName:string;sourceConversationId?:string};
 export type ForwardTarget={id:string;label:string;send:(item:ForwardItem,includeSender:boolean,clientId:string)=>Promise<void>};
 export const MAX_SELECTION=32;
 export const isProtectedMessage=(item:object):boolean=>{const m=item as Record<string,unknown>;return Boolean(m.messageLifecycle||m.viewOnce||m.oneTime||m.isViewOnce||m.expiresAt||m.disappearing||m.ephemeral);};
