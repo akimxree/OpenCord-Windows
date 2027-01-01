@@ -36,6 +36,8 @@ jobs:
       - run: npm run test:ui:communities
       - run: npm run test:ui:060
       - run: npm run test:ui:061
+        env:
+          OPENCORD_URL: http://127.0.0.1:1420/
       - name: Stop Vite dev server
         if: always()
         shell: pwsh
