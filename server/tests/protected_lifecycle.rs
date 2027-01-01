@@ -371,3 +371,31 @@ async fn protected_reservation_races(pool:PgPool){
     let absent=otp_status(&router,&quota,&[]).await;assert_eq!(absent["availableCount"],64);
     retire_batch(&state).await.unwrap();
 }
+
+#[sqlx::test(migrations="./migrations")]
+#[ignore = "requires disposable, isolated PostgreSQL with CREATE DATABASE privilege"]
+async fn protected_targets_metadata(pool:PgPool){
+    ensure_fixture(&pool).await;
+    let (a,s)=user(&pool,"synthetic_targets_sender").await;
+    let (b,r)=user(&pool,"synthetic_targets_recipient").await;
+    let (_,outsider)=user(&pool,"synthetic_targets_outsider").await;
+    let old=additional_session(&pool,b).await;
+    let conv=conversation(&pool,a,b).await;
+    let router=app(AppState::new(pool.clone()));
+    publish_pool(&router,&s,2).await;publish_pool(&router,&r,1).await;
+    let path=format!("/messages/conversations/{conv}/protected-targets");
+    let (status,result,no_store)=call(&router,"GET",&path,&s,None).await;
+    assert_eq!(status,StatusCode::OK);assert!(no_store);
+    let list=result.as_array().unwrap();assert_eq!(list.len(),3);
+    for row in list{assert_eq!(row.as_object().unwrap().len(),3);}
+    assert_eq!(list.iter().find(|row|row["deviceKey"]==s.key.to_string()).unwrap()["ready"],true);
+    assert_eq!(list.iter().find(|row|row["deviceKey"]==r.key.to_string()).unwrap()["ready"],true);
+    assert_eq!(list.iter().find(|row|row["deviceKey"]==old.key.to_string()).unwrap()["ready"],false);
+    assert_eq!(call(&router,"GET",&path,&outsider,None).await.0,StatusCode::NOT_FOUND);
+    let _=reserve(&router,&s,&intent(&s,conv,"view_once",&[&r])).await;
+    let (_,after,_)=call(&router,"GET",&path,&s,None).await;
+    assert_eq!(after.as_array().unwrap().iter().find(|row|row["deviceKey"]==r.key.to_string()).unwrap()["ready"],false);
+    let (low,high)=if a<b{(a,b)}else{(b,a)};
+    sqlx::query("UPDATE friendships SET status='blocked' WHERE user_low=$1 AND user_high=$2").bind(low).bind(high).execute(&pool).await.unwrap();
+    assert_eq!(call(&router,"GET",&path,&s,None).await.0,StatusCode::FORBIDDEN);
+}

@@ -57,6 +57,8 @@ No private key or ordinary OTP state is uploaded/changed.
   immutable ciphertext, logical client UUID and reservation ID for retry;
   never re-encrypt or reuse a reservation after a confirmed rejection.
 
+* `GET /messages/conversations/{id}/protected-targets`: authenticated bound device, exact direct membership and no blocked relationship. Returns only an array of current encryption-capable roster `{userId,deviceKey,ready}` booleans (no stock counts or OTP records), ready when fresh protected stock can cover a new 15-minute reservation. Older/unprovisioned devices are false. Native intentionally selects all ready recipient devices and ready own TTL devices (current sender TTL mandatory, at least one recipient); recipient devices excluded from the target set display a safe unavailable placeholder. Reserve still rechecks bindings and stock atomically, no fallback.
+
 ## Create and fetch
 * `POST /messages/lifecycle` JSON:
   `{"conversation_id":"uuid","client_id":"uuid","kind":"ttl","ttl_seconds":60,"recipient_device_keys":["uuid"],"sender_device_keys":["uuid"],"device_bindings":[...],"reservation_id":"uuid","payload":"ocp061:<base64>"}`

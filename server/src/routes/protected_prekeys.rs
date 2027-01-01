@@ -1,4 +1,4 @@
-use axum::{extract::State,http::{HeaderMap,StatusCode},response::Response,Json};
+use axum::{extract::{Path,State},http::{HeaderMap,StatusCode},response::Response,Json};
 use base64::{Engine as _,engine::general_purpose::STANDARD};
 use chrono::{DateTime,Utc};
 use ring::{digest::{digest,SHA256},signature::{UnparsedPublicKey,ED25519}};
@@ -213,6 +213,30 @@ pub async fn status(State(state):State<AppState>,headers:HeaderMap,Json(input):J
     Ok(response(StatusCode::OK,StatusResponse{available_count:available,items}))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct TargetReadiness {user_id:Uuid,device_key:Uuid,ready:bool}
+
+/// Booleans for the same encryption-capable direct roster, not public stock
+/// counts or OTP records. Reserve always rechecks actual stock/identities.
+pub(crate) async fn targets(State(state):State<AppState>,headers:HeaderMap,Path(conversation):Path<Uuid>)->Result<Response,AppError>{
+    let auth=device_auth(&state,&headers).await?;
+    let mut tx=state.db.begin().await.map_err(db_error)?;
+    lock_current_device(&mut tx,auth).await?;
+    let members:Vec<Uuid>=sqlx::query_scalar("SELECT cm.user_id FROM conversation_members cm JOIN conversations c ON c.id=cm.conversation_id AND c.type='direct' WHERE c.id=$1 AND EXISTS(SELECT 1 FROM conversation_members own WHERE own.conversation_id=c.id AND own.user_id=$2) ORDER BY cm.user_id")
+        .bind(conversation).bind(auth.user).fetch_all(&mut *tx).await.map_err(db_error)?;
+    if members.len()!=2||!members.contains(&auth.user){return Err(AppError::NotFound);}
+    let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM friendships WHERE user_low=$1 AND user_high=$2 AND status='blocked')")
+        .bind(members[0]).bind(members[1]).fetch_one(&mut *tx).await.map_err(db_error)?;
+    if blocked{return Err(AppError::Forbidden);}
+    let deadline=(db_now(&mut tx).await?+chrono::Duration::seconds(RESERVATION_SECONDS)).timestamp_millis();
+    let rows=sqlx::query("SELECT d.user_id,d.device_key,EXISTS(SELECT 1 FROM protected_prekeys p WHERE p.device_id=d.id AND p.owner_id=d.user_id AND p.device_key=d.device_key AND NOT p.ever_reserved AND p.record IS NOT NULL AND p.not_after_ms>=$3 AND p.record->'device'->>'public_key'=btrim(d.public_key) AND p.record->'device'->>'identity_key_public'=btrim(d.x25519_identity_public,E' \r\n\t')) AS ready FROM devices d JOIN conversation_members cm ON cm.user_id=d.user_id WHERE cm.conversation_id=$1 AND d.revoked_at IS NULL AND d.public_key IS NOT NULL AND d.x25519_identity_public IS NOT NULL AND d.signed_prekey_public IS NOT NULL ORDER BY (d.user_id=$2) ASC,d.last_seen_at DESC LIMIT 32")
+        .bind(conversation).bind(auth.user).bind(deadline).fetch_all(&mut *tx).await.map_err(db_error)?;
+    let mut out=Vec::with_capacity(rows.len());
+    for row in rows{out.push(TargetReadiness{user_id:row.try_get("user_id").map_err(db_error)?,device_key:row.try_get("device_key").map_err(db_error)?,ready:row.try_get("ready").map_err(db_error)?});}
+    tx.commit().await.map_err(db_error)?;
+    Ok(response(StatusCode::OK,out))
+}
 fn target_matches(record:&ProtectedPrekey,owner:Uuid,device:&CapturedDevice)->bool{
     record.device.user_id==owner && record.device.device_key==device.device_key
         && canonical_public_key(&device.public_key).as_deref()==Some(&record.device.public_key)

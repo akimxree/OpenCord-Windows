@@ -44,6 +44,7 @@ pub fn app(state: AppState) -> Router {
         .route("/messages/direct", get(routes::messages::direct_conversation).post(routes::messages::create_direct_conversation))
         .route("/messages/conversations/{id}", get(routes::messages::conversation_by_id))
         .route("/messages/conversations/{id}/attachments", get(routes::attachments::conversation_gallery))
+        .route("/messages/conversations/{id}/protected-targets",get(routes::protected_prekeys::targets))
         .route("/messages/conversations/{id}/messages/{message_id}", get(routes::messages::conversation_message_by_id))
         .route("/messages/conversations/{id}/preferences", get(routes::conversation_preferences::get).patch(routes::conversation_preferences::set))
         .route("/messages/conversations/{id}/clear", post(routes::conversation_preferences::clear))
