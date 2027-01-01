@@ -1234,6 +1234,7 @@ export function localizeE2eeText(text: string): string {
 const EN_BACKEND_ERRORS: Record<string, string> = {
   'Неверный логин или пароль.': 'Incorrect username or password.',
   'Сессия истекла. Войдите в OpenCord снова.': 'Session expired. Sign in to OpenCord again.',
+  'Сервер отклонил авторизацию для этого действия (HTTP 401).': 'The server rejected authorization for this action (HTTP 401).',
   'Слишком много попыток входа. Попробуйте через минуту.': 'Too many sign-in attempts. Try again in a minute.',
   'Не удалось связаться с сервером сообщений.': 'Could not reach the message server.',
   'Не удалось отправить сообщение. Проверьте соединение.': 'Could not send the message. Check your connection.',
