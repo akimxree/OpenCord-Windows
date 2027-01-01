@@ -219,8 +219,13 @@ async fn protected_http_lifecycle(pool:PgPool) {
     let (cleared,_)=create(&router,&sender_token,conversation,"view_once",&cipher,recipient,&[recipient_token.key]).await;
     assert_eq!(call(&router,"POST",&format!("/messages/conversations/{conversation}/clear"),&recipient_token,Some(json!({}))).await.0,StatusCode::OK);
     assert_eq!(call(&router,"POST",&format!("/messages/{cleared}/claim"),&recipient_token,None).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(call(&router,"POST",&format!("/messages/conversations/{conversation}/clear-both"),&sender_token,Some(json!({"confirm_both":true}))).await.0,StatusCode::OK);
+    assert_eq!(call(&router,"POST",&format!("/messages/conversations/{conversation}/clear-both"),&sender_token,Some(json!({"confirmBoth":true}))).await.0,StatusCode::OK);
     assert_erased(&pool,cleared).await;
+    for member in [&sender_token,&recipient_token] {
+        assert_eq!(call(&router,"GET",&format!("/messages/{cleared}/lifecycle"),member,None).await.0,StatusCode::NOT_FOUND);
+        let (_,terminal,_)=call(&router,"POST","/messages/lifecycle/state",member,Some(json!({"message_ids":[cleared]}))).await;
+        assert_eq!(terminal,json!([]));
+    }
     let (_,known,_)=call(&router,"POST","/messages/lifecycle/state",&sender_token,Some(json!({"message_ids":[cleared]}))).await;
     assert_eq!(known,json!([]));
 }
