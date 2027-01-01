@@ -32,7 +32,7 @@ OpenCord is an open-source messenger with device-encrypted direct-message text a
 - Windows can host a remote-control session; both Windows and Android can control a consenting Windows peer. Session-bound remote input is explicitly granted and revocable.
 - Context menus, chat/message pins, attachments gallery and compact call-chat composer preserve the selected conversation.
 
-**0.6.0 highlights:** the Midnight visual system unifies both clients and repository sites with a cold graphite and silver-blue palette, a refreshed brand mark, and consistent messaging, call, profile and community controls. Invisible automatically hides account last-seen without changing the saved privacy preference or Do not disturb behavior. Earlier 0.5.4 changes introduced persistent community admission/retry and improved media ownership, device routing and session boundaries. See [release history](CHANGELOG.md); the download link always points to the latest published build.
+**0.6.0 highlights:** Midnight refreshes the desktop workspace with a graphite and silver-blue palette, live-only message animations, visible section/dialog transitions, profile access from avatar/name, a monitor-aware 1440 × 900 startup window and stationary controls. Invisible automatically hides last-seen without changing the saved privacy preference; the server also honors Do not disturb for push notifications. See the [release notes](docs/RELEASE_NOTES_0.6.0.md) and [validation](docs/VALIDATION_0.6.0.md); downloads always point to the latest published build.
 
 ### Screenshots
 
@@ -180,7 +180,7 @@ Bug reports and feature requests are welcome via [GitHub Issues](https://github.
 
 OpenCord — мессенджер с открытым исходным кодом, шифрованием текста личных сообщений и содержимого вложений на устройстве, статусами пользователей, голосовыми и видеозвонками, демонстрацией экрана и постоянными P2P-сообществами. Клиенты для Windows и Android подключаются к одному серверу; сервер можно развернуть самостоятельно.
 
-**Новое в 0.6.0:** общая дизайн-система Midnight (холодный графит, серебристо-синие акценты и обновлённый знак), единые элементы переписки, звонков, профиля и сообществ, а также оформление обоих сайтов. «Невидимка» автоматически скрывает последнее посещение, не меняя сохранённую настройку приватности и режим «Не беспокоить». Ссылка на скачивание всегда ведёт к последней опубликованной сборке.
+**Новое в 0.6.0:** дизайн-система Midnight (холодный графит, серебристо-синий акцент), анимации новых сообщений и видимых разделов, открытие профиля по аватару или имени, начальный размер окна 1440 × 900 с учётом монитора и неподвижные иконки управления. «Невидимый» автоматически скрывает время посещения, не меняя сохранённую настройку; сервер учитывает «Не беспокоить» при push-уведомлениях. См. [примечания к релизу](docs/RELEASE_NOTES_0.6.0.md) и [проверки](docs/VALIDATION_0.6.0.md); ссылка на скачивание ведёт к последней опубликованной сборке.
 
 ### Возможности
 

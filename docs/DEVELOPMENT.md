@@ -1,6 +1,6 @@
 # OpenCord Developer Guide (Windows)
 
-This guide describes the local toolchain, repository layout, development workflow, test strategy and debugging practices for OpenCord 0.4.8.
+This guide describes the local toolchain, repository layout, development workflow, test strategy and debugging practices for OpenCord 0.6.0.
 
 ## Toolchain
 

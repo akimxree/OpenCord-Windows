@@ -1,4 +1,23 @@
-# OpenCord Windows 0.5.1 release candidate checklist
+# OpenCord Windows 0.6.0 — release checklist
+
+Review date: **2027-01-01**. Maintainer approved the 0.6.0 release after visual review. This is the checked candidate record before publication; final CI, signing, production deployment and public downloads are separate gates, not implied by the approval.
+
+- [x] Windows candidate source `bb4e30802736d2b99d9fc56d04117246d68c6c94`; final runtime tested at `03fb0768fac9b266c75a4773db02bc98d6612ca6`; intervening changes are synthetic screenshot assets. Version metadata agrees on 0.6.0 (npm, lock, Tauri, client/server Cargo).
+- [x] Final TypeScript/typecheck, Vite production build, UI 296/14/89/56 checks (455 total) and responsive visual suite: no reported findings. Earlier broader legacy and community regressions recorded in [validation](VALIDATION_0.6.0.md), including the manual DataChannel retry observation.
+- [x] Physical Windows interface review: default 1440 × 900, balanced avatar/footer, stationary rail, actual new message/visible section animations and profile access from identity; maintainer accepted final visual design. Synthetic media tests passed; actual mic/camera/FCM delivery not exercised in this release.
+- [x] Backend shared tree `393b368`: 43 local Rust tests; Linux library 41/41 and release binary build; isolated PostgreSQL/authenticated HTTP/WebSocket privacy 18/18 after FCM fix. No live production deployment claim.
+- [x] Bilingual [release notes](RELEASE_NOTES_0.6.0.md), [changelog](../CHANGELOG.md), README, project website metadata and current product screenshots reviewed. Standard advisory scan and limitations recorded in [validation](VALIDATION_0.6.0.md).
+- [ ] Verify exact final GitHub Actions source, locked native Rust validation, release packaging and isolated Windows app startup; record results.
+- [ ] Verify exact setup EXE/MSI file version, x64 architecture, installer metadata, Authenticode state, and final SHA-256. Clean physical installation/uninstall is a distinct check when available.
+- [ ] Verify original Ed25519 signing continuity, sign final update manifest for the exact approved EXE SHA-256 and validate against the compiled public key; produce SHA256SUMS. No private signing material in repository.
+- [ ] Publish approved GitHub release assets, confirm public asset hashes and updater manifest signature; verify release notes/site/description reflect final source.
+- [ ] Deploy approved shared backend to production with rollback/backup and verify health, version, authenticated presence privacy and service behavior. No real FCM notification test unless separately verified.
+
+See [0.6.0 validation](VALIDATION_0.6.0.md) for exact evidence and limitations and [release engineering](RELEASING.md) for the parameterized runbook.
+
+---
+
+## Historical 0.5.1 candidate checklist
 
 > **Historical snapshot:** this checklist records older release work and does not attest to the 0.6.0 candidate. For each new release verify the exact commit, CI results, real-device and backend integration checks, original signing continuity, SHA-256, signed update manifest and approved published assets independently. See [release engineering](RELEASING.md) and [release history](../CHANGELOG.md).
 
