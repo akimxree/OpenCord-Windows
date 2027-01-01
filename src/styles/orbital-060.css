@@ -244,3 +244,19 @@ input[type=range]::-moz-range-progress {background:var(--oc-blue);height:4px;bor
   .oc-runtime--desktop > .context-panel.context-panel--open,
   .oc-runtime--desktop .message-context-menu:not(.message-context-menu--sheet),.oc-clamped-menu {animation:none!important;transition:none!important;translate:none;}
 }
+
+/* Keep the additional schedule rail entry reachable without scrolling on hover.
+   At tiny manually resized heights, the rail itself scrolls instead of clipping. */
+@media (max-height:700px) {
+  .oc-runtime--desktop > .icon-rail {padding:8px 0!important;gap:6px;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain;}
+  .oc-runtime--desktop > .icon-rail .rail-brand {margin-bottom:3px!important;flex:none;}
+  .oc-runtime--desktop > .icon-rail :is(.rail-group,.rail-bottom) {gap:4px!important;flex:none;}
+  .oc-runtime--desktop > .icon-rail .rail-item {flex:none;}
+}
+@media (max-height:560px) {
+  .oc-runtime--desktop > .icon-rail {padding:6px 0!important;gap:4px;}
+  .oc-runtime--desktop > .icon-rail .rail-brand {width:32px!important;height:32px!important;margin-bottom:2px!important;}
+  .oc-runtime--desktop > .icon-rail .rail-item {width:32px!important;height:32px!important;}
+  .oc-runtime--desktop > .icon-rail :is(.rail-group,.rail-bottom) {gap:3px!important;}
+  .oc-runtime--desktop > .icon-rail .rail-statuses {gap:2px;padding:1px 0;}
+}

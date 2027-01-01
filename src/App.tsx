@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { Avatar, Modal, StatusIndicator } from './components/ui';
 import { MediaPlayer } from './components/ui/MediaPlayer';
+import { DeviceRecoveryModal, type RecoveryResult } from './components/modals/DeviceRecoveryModal';
 import { copyableUserText, copyUserMessage } from './features/chat/copyMessage';
 import { ConversationAttachments, type GalleryMode } from './features/attachments/ConversationAttachments';
 import { MediaMessageRecorder, RECORDING_LIMITS, type RecordedKind } from './features/media-message/MediaMessageRecorder';
@@ -189,6 +190,10 @@ export default function App() {
   if(authUserIdRef.current!==(authUser?.id??null)){authUserIdRef.current=authUser?.id??null;authEpochRef.current++;}
   const [authLoading, setAuthLoading] = useState(true);
   const [authBusy, setAuthBusy] = useState(false);
+  const [deviceRecoveryNotice,setDeviceRecoveryNotice]=useState('');
+  const [recoveryLoginLocked,setRecoveryLoginLocked]=useState(false);
+  const [recoveryCancelConfirm,setRecoveryCancelConfirm]=useState(false);
+  const [deviceRecoveryTarget,setDeviceRecoveryTarget]=useState<{accountId:string;conversationId:string;epoch:number;operation:number}|null>(null);
   const authBusyRef=useRef(false);
   const authOperationRef=useRef(0);
   const initialAuthRestoreRef=useRef<Promise<AuthUser|null>|null>(null);
@@ -202,7 +207,7 @@ export default function App() {
     const valid=()=>Boolean(owner&&authUserIdRef.current===owner&&authEpochRef.current===epoch&&authOperationRef.current===operation&&!authBusyRef.current);
     if(!valid()||!owner)return;
     const old=authRecheckRef.current;if(old?.owner===owner&&old.epoch===epoch&&old.operation===operation)return;
-    const promise=invoke<AuthUser|null>('auth_restore').then(user=>{if(valid()&&user===null)setAuthUser(null);}).catch(error=>{if(valid()&&String(error).includes('OPENCORD_DEVICE_BINDING_REQUIRED')){setMessagesError(t('auth.deviceBindingRequired'));setNotice(t('auth.deviceBindingRequired'));}/* Other network/temporary errors preserve session. */}).finally(()=>{if(authRecheckRef.current?.promise===promise)authRecheckRef.current=null;});
+    const promise=invoke<AuthUser|null>('auth_restore').then(user=>{if(valid()&&user===null)setAuthUser(null);}).catch(error=>{if(valid()&&String(error).includes('OPENCORD_DEVICE_BINDING_REQUIRED')){setMessagesError(t('deviceRecovery.bindingRequired'));setNotice(t('deviceRecovery.bindingRequired'));}/* Other network/temporary errors preserve session. */}).finally(()=>{if(authRecheckRef.current?.promise===promise)authRecheckRef.current=null;});
     authRecheckRef.current={owner,epoch,operation,promise};
   };
   const [authError, setAuthError] = useState('');
@@ -614,6 +619,16 @@ export default function App() {
   const remotePhaseRef = useRef<RemotePhase>('idle');
   remotePhaseRef.current = remotePhase;
   const activeCallRef = useRef(voiceCall.call); activeCallRef.current = voiceCall.call;
+  const recoverySessionCurrent=(target:NonNullable<typeof deviceRecoveryTarget>)=>authUserIdRef.current===target.accountId&&authEpochRef.current===target.epoch&&authOperationRef.current===target.operation;
+  const currentDeviceRecovery=(target:NonNullable<typeof deviceRecoveryTarget>)=>recoverySessionCurrent(target)&&conversationIdRef.current===target.conversationId&&activeCallRef.current.status==='idle'&&!authBusyRef.current;
+  const openDeviceRecovery=()=>{const accountId=authUserIdRef.current,conversation=conversationIdRef.current;if(!accountId||!conversation||activeCallRef.current.status!=='idle'||authBusyRef.current)return;setSafetyOpen(false);setAudioVideoSettingsOpen(false);setInfoOpen(false);setDeviceRecoveryTarget({accountId,conversationId:conversation,epoch:authEpochRef.current,operation:authOperationRef.current});};
+  const finishDeviceRecovery=(target:NonNullable<typeof deviceRecoveryTarget>,result:RecoveryResult)=>{
+    if(!recoverySessionCurrent(target))return;
+    // Native has prepared the selected old registration. Never revoke, reset, or call logout here.
+    authOperationRef.current++;authBusyRef.current=false;setAuthBusy(false);setDeviceRecoveryTarget(null);setSafetyOpen(false);setAudioVideoSettingsOpen(false);setMessagesError('');setAuthError('');setAuthMode('login');setPassword('');setUsername(authUser?.username??'');setRecoveryLoginLocked(true);setRecoveryCancelConfirm(false);setDeviceRecoveryNotice(t(result.credentialRemoved?'deviceRecovery.loginNotice':'deviceRecovery.loginNoticeCredential'));setAuthUser(null);
+  };
+  useEffect(()=>{setDeviceRecoveryTarget(null);},[authUser?.id]);
+  useEffect(()=>{if(deviceRecoveryTarget&&!currentDeviceRecovery(deviceRecoveryTarget))setDeviceRecoveryTarget(null);},[deviceRecoveryTarget,conversationId,voiceCall.call.status,authBusy]);
   const localShareRef = useRef(voiceCall.screenSharing); localShareRef.current = voiceCall.screenSharing;
   const fullMonitorRef=useRef(voiceCall.hasFullMonitorCapture); fullMonitorRef.current=voiceCall.hasFullMonitorCapture;
   const hideMediaRef=useRef(()=>{}); hideMediaRef.current=()=>{void remoteStopRef.current(); void (async()=>{if(voiceCall.screenSharing)await voiceCall.stopScreenShare().catch(()=>undefined);if(voiceCall.cameraEnabled)await voiceCall.toggleCamera().catch(()=>undefined);})();};
@@ -958,7 +973,7 @@ export default function App() {
     // StrictMode effect replay must not start a second native restore.
     const restore=initialAuthRestoreRef.current??=invoke<AuthUser|null>('auth_restore');
     restore.then((user) => { if (active) { setAuthUser(user); if (user) setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online'); } })
-      .catch((error) => { if (active) setAuthError(String(error)); })
+      .catch((error) => { if(active){const raw=String(error),pending=/OPENCORD_DEVICE_RECOVERY_PENDING:([^\r\n]{1,64})$/.exec(raw);if(pending){setUsername(pending[1]);setAuthMode('login');setRecoveryLoginLocked(true);setDeviceRecoveryNotice(t('deviceRecovery.loginNotice'));setAuthError('');}else setAuthError(raw);} })
       .finally(() => { if (active) setAuthLoading(false); });
     return () => { active = false; };
   }, []);
@@ -1395,13 +1410,18 @@ export default function App() {
         : await invoke<AuthUser>('auth_login', { username, password });
       if(authOperationRef.current!==operation)return;
       setAuthUser(user); setPresence(user.status === 'dnd' ? 'busy' : user.status === 'offline' ? 'offline' : 'online');
-      setPassword(''); setDisplayNameDraft('');
+      setPassword(''); setDisplayNameDraft('');setDeviceRecoveryNotice('');setRecoveryLoginLocked(false);setRecoveryCancelConfirm(false);
     } catch (error) {
       if(authOperationRef.current!==operation)return;
       const marker = /^OPENCORD_RATE_LIMIT:(\d+)$/.exec(String(error));
       if (marker) { const seconds = Number(marker[1]); setAuthRetryAt(Date.now() + seconds * 1000); setAuthRetrySeconds(seconds); setAuthError(''); }
       else setAuthError(String(error));
     } finally { if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);} }
+  };
+  const cancelPreparedRecovery=async()=>{
+    if(!recoveryLoginLocked||!recoveryCancelConfirm||authBusyRef.current)return;
+    authBusyRef.current=true;const operation=++authOperationRef.current;setAuthBusy(true);setAuthError('');
+    try{const restored=await invoke<boolean>('device_recovery_cancel',{confirm:true});if(authOperationRef.current!==operation)return;if(restored!==true)throw Error(t('deviceRecovery.cancelFailed'));setRecoveryLoginLocked(false);setRecoveryCancelConfirm(false);setDeviceRecoveryNotice(t('deviceRecovery.cancelDone'));setPassword('');}catch(error){if(authOperationRef.current===operation)setAuthError(String(error));}finally{if(authOperationRef.current===operation){authBusyRef.current=false;setAuthBusy(false);}}
   };
   const signOut = async () => {
     if(authBusyRef.current)return;authBusyRef.current=true;const operation=++authOperationRef.current;
@@ -1423,36 +1443,38 @@ export default function App() {
     }
   };
 
-  const scheduleScope = `${authUser?.id ?? ''}:${authEpochRef.current}`;
+  const scheduleScope = `${authUser?.id ?? ''}:${authEpochRef.current}:${authOperationRef.current}`;
   const [scheduleEditor,setScheduleEditor]=useState<{target:ScheduledTarget;label:string;initialText:string;editing?:ScheduledMessage;scope:string;onSaved?:()=>void}|null>(null);
   const [communityScheduleEndpoint,setCommunityScheduleEndpoint]=useState<CommunityScheduleEndpoint|null>(null);
   useEffect(()=>{setScheduleEditor(null);setCommunityScheduleEndpoint(null);},[scheduleScope]);
-  const scheduled=useScheduledMessages({accountId:authUser?.id??null,scopeKey:scheduleScope,directOnline:wsConnected,
+  const scheduled=useScheduledMessages({accountId:authBusy||deviceRecoveryTarget?null:authUser?.id??null,scopeKey:scheduleScope,directOnline:!authBusy&&!deviceRecoveryTarget&&wsConnected,
     communityRoomId:communityScheduleEndpoint?.roomId??null,
     dispatchDirect:async row=>{
-      if(row.target.kind!=='direct'||!row.occurrence||!authUser||!wsConnectedRef.current)throw Error('Schedule unavailable');
-      const account=authUser.id,epoch=authEpochRef.current,targetId=row.target.conversationId;
+      if(row.target.kind!=='direct'||!row.occurrence||!authUser||!wsConnectedRef.current||authBusyRef.current||deviceRecoveryTarget)throw Error('Schedule unavailable');
+      const account=authUser.id,epoch=authEpochRef.current,operation=authOperationRef.current,targetId=row.target.conversationId;
       if(authUserIdRef.current!==account)throw Error('Account changed');
       const sent=await invoke<ApiMessage>('messages_send',{conversationId:targetId,content:row.text,replyToMessageId:null,clientId:row.occurrence.clientId,ownerId:account});
-      if(authUserIdRef.current!==account||authEpochRef.current!==epoch)throw Error('Account changed');
+      if(authUserIdRef.current!==account||authEpochRef.current!==epoch||authOperationRef.current!==operation||authBusyRef.current)throw Error('Account changed');
       const alreadyArrived=messageIdsRef.current.has(sent.id);messageIdsRef.current.add(sent.id);
       if(conversationIdRef.current===targetId){if(!alreadyArrived)arrivalMotion.mark(sent.id,targetId);setMessages(items=>items.some(item=>item.id===sent.id)?items:[...items,{id:sent.id,text:sent.content,time:formatMessageTime(sent.createdAt),mine:true,createdAt:sent.createdAt,editedAt:sent.editedAt,deletedAt:sent.deletedAt,replyToMessageId:sent.replyToMessageId,replyToAuthor:sent.replyToAuthor,replyToContent:sent.replyToContent,reactions:sent.reactions??[],receipts:sent.receipts??[]}].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));}
       void loadConversationsRef.current();
     },dispatchCommunity:async row=>{
-      if(row.target.kind!=='community'||!row.occurrence||!communityScheduleEndpoint||row.target.roomId!==communityScheduleEndpoint.roomId)throw Error('Community unavailable');
+      if(authBusyRef.current||deviceRecoveryTarget||row.target.kind!=='community'||!row.occurrence||!communityScheduleEndpoint||row.target.roomId!==communityScheduleEndpoint.roomId)throw Error('Community unavailable');
       await communityScheduleEndpoint.send(row.text,row.occurrence.clientId,row.occurrence.dueAt);
     }});
   if (authLoading) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><div className="auth-card"><div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrowLoading')}</span><h1>OpenCord<span>.</span></h1><p>{t('auth.checking')}</p><div className="auth-loader" /></div></main>;
   if (!authUser) return <main className="auth-screen" onContextMenu={(event) => event.preventDefault()}><WindowChrome /><form className="auth-card" aria-busy={authBusy} onSubmit={submitLogin}>
     <div className="auth-brand"><img className="oc-logo-img" src="/opencord-icon.png" alt="OpenCord" /></div><span className="auth-eyebrow">{t('auth.eyebrow')}</span>
     <h1>{t(('auth.heading.' + authMode + '.lead') as MessageKey)} <em>{t(('auth.heading.' + authMode + '.em') as MessageKey)}</em></h1><p>{t(authMode === 'recover' ? 'auth.recoverSubtitle' : authMode === 'register' ? 'auth.registerSubtitle' : 'auth.subtitle')}</p>
-    {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" autoCapitalize={authMode === 'register' ? 'none' : undefined} value={username} onChange={(event) => setUsername(authMode === 'register' ? event.target.value.toLowerCase() : event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={authMode === 'register' ? 32 : 64} /></label>
+    {authMode === 'register' && <label className="auth-field"><span>{t('auth.label.displayName')}</span><input value={displayNameDraft} onChange={(event) => setDisplayNameDraft(event.target.value)} placeholder={t('auth.displayNamePlaceholder')} required maxLength={64} /></label>}<label className="auth-field"><span>{t('auth.label.username')}</span><input autoComplete="username" readOnly={recoveryLoginLocked} autoCapitalize={authMode === 'register' ? 'none' : undefined} value={username} onChange={(event) => setUsername(authMode === 'register' ? event.target.value.toLowerCase() : event.target.value)} placeholder={t('auth.usernamePlaceholder')} required maxLength={authMode === 'register' ? 32 : 64} /></label>
     {authMode === 'recover' && <label className="auth-field"><span>{t('auth.label.recoveryCode')}</span><input value={recoveryCode} onChange={(event) => setRecoveryCode(event.target.value)} placeholder={t('auth.recoveryCodePlaceholder')} required maxLength={32} /></label>}<label className="auth-field"><span>{t('auth.label.password')}</span><input type="password" autoComplete={authMode === 'login' ? 'current-password' : 'new-password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder={t(authMode === 'login' ? 'auth.passwordPlaceholder' : 'auth.passwordNewPlaceholder')} required /></label>
     {authMode === 'register' && <aside className="auth-requirements" aria-label={t('auth.requirementsTitle')}><strong>{t('auth.requirementsTitle')}</strong><ul><li>{t('auth.usernameRequirements')}</li><li>{t('auth.passwordRequirements')}</li></ul></aside>}
     {authRetrySeconds > 0 && <div className="auth-error" role="status">{t('auth.retryAfter', { seconds: authRetrySeconds })}</div>}
     {authError && <div className="auth-error" role="alert">{localizeError(authError)}</div>}
+    {deviceRecoveryNotice&&<div className="auth-recovery-notice" role="status">{deviceRecoveryNotice}</div>}
+    {recoveryLoginLocked&&<div className="auth-recovery-actions">{recoveryCancelConfirm?<><p role="note">{t('deviceRecovery.cancelWarning')}</p><button type="button" className="oc-btn oc-btn--danger" disabled={authBusy} onClick={()=>void cancelPreparedRecovery()}>{t('deviceRecovery.cancelConfirm')}</button><button type="button" className="oc-btn" disabled={authBusy} onClick={()=>setRecoveryCancelConfirm(false)}>{t('common.cancel')}</button></>:<button type="button" className="auth-switch" disabled={authBusy} onClick={()=>setRecoveryCancelConfirm(true)}>{t('deviceRecovery.cancelAction')}</button>}</div>}
     <button className="auth-submit" type="submit" disabled={authBusy || authRetrySeconds > 0 || !username.trim() || !password}>{authBusy ? t(authMode === 'recover' ? 'auth.recovering' : authMode === 'register' ? 'auth.registering' : 'auth.signingIn') : t(authMode === 'recover' ? 'auth.recover' : authMode === 'register' ? 'auth.register' : 'auth.signIn')} <LockKeyhole size={15} /></button>
-    {authMode === 'login' && <button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" disabled={authBusy} onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
+    {authMode === 'login' && <button type="button" className="auth-switch" disabled={authBusy||recoveryLoginLocked} onClick={() => { setAuthMode('recover'); setAuthError(''); }}>{t('auth.forgotPassword')}</button>}<button type="button" className="auth-switch" disabled={authBusy||recoveryLoginLocked} onClick={() => { setAuthMode(authMode === 'login' ? 'register' : 'login'); setAuthError(''); }}>{t(authMode === 'login' ? 'auth.haveNoAccount' : 'auth.haveAccount')}</button><LanguageSwitch /><div className="auth-foot"><ShieldCheck size={13} /> {t('auth.footer')}</div>
   </form></main>;
 
   const announce = (text: string) => { const localized = localizeCallError(text); setNotice(localized); window.setTimeout(() => setNotice(''), 2200); revalidateAuthSession(text); };
@@ -2353,14 +2375,15 @@ export default function App() {
       <button type="button" className="android-appbar-button android-appbar-bell" aria-label={t('nav.notifications')} aria-expanded={notificationsOpen} onClick={toggleNotifications}><Bell size={20} />{notifications.some((item) => !item.read) && <i className="notification-badge" />}</button>
     </header>}
     {isAndroidRuntime && androidDrawerOpen && <div className="android-drawer-scrim" aria-hidden="true" onClick={() => setAndroidDrawerOpen(false)} />}
-    {audioVideoSettingsOpen && <AudioVideoSettings inCall={voiceCall.call.status!=='idle'} activeMicTrack={voiceCall.activeMicTrack} callMedia={voiceCall.call.status!=='idle'?{connected:voiceCall.call.status==='connected',sharing:voiceCall.screenSharing,systemAudio:voiceCall.screenAudioEnabled,screenAudioAvailable:voiceCall.screenAudioAvailable,screenAudioVolume:voiceCall.screenAudioVolume,remoteScreenAudioActive:voiceCall.remoteScreenAudioActive,remoteScreenVolume:voiceCall.remoteScreenVolume,qualityLabel:voiceCall.screenQualityLabel,warning:voiceCall.screenAudioWarning,onSystemAudio:voiceCall.setScreenAudioEnabled,onScreenAudioVolume:voiceCall.changeScreenAudioVolume,onRemoteScreenVolume:voiceCall.changeRemoteScreenVolume}:undefined} devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} playbackPreferences={playbackPreferences} onPlaybackPreference={updatePlaybackPreference} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} />}
+    {audioVideoSettingsOpen && <AudioVideoSettings inCall={voiceCall.call.status!=='idle'} activeMicTrack={voiceCall.activeMicTrack} callMedia={voiceCall.call.status!=='idle'?{connected:voiceCall.call.status==='connected',sharing:voiceCall.screenSharing,systemAudio:voiceCall.screenAudioEnabled,screenAudioAvailable:voiceCall.screenAudioAvailable,screenAudioVolume:voiceCall.screenAudioVolume,remoteScreenAudioActive:voiceCall.remoteScreenAudioActive,remoteScreenVolume:voiceCall.remoteScreenVolume,qualityLabel:voiceCall.screenQualityLabel,warning:voiceCall.screenAudioWarning,onSystemAudio:voiceCall.setScreenAudioEnabled,onScreenAudioVolume:voiceCall.changeScreenAudioVolume,onRemoteScreenVolume:voiceCall.changeRemoteScreenVolume}:undefined} devices={voiceCall.devices} audioInputId={voiceCall.audioInputId} audioOutputId={voiceCall.audioOutputId} videoInputId={voiceCall.videoInputId} remoteVolume={voiceCall.remoteVolume} callSoundsEnabled={voiceCall.callSoundsEnabled} callSoundsVolume={voiceCall.callSoundsVolume} audioProcessing={voiceCall.audioProcessing} videoQuality={voiceCall.videoQuality} onClose={() => setAudioVideoSettingsOpen(false)} onAudioInput={voiceCall.selectAudioInput} onAudioOutput={voiceCall.selectAudioOutput} onCamera={voiceCall.selectCamera} onVolume={voiceCall.changeRemoteVolume} onCallSoundsEnabled={voiceCall.setCallSoundsEnabled} onCallSoundsVolume={voiceCall.setCallSoundsVolume} playbackPreferences={playbackPreferences} onPlaybackPreference={updatePlaybackPreference} onProcessing={voiceCall.updateAudioProcessing} onQuality={voiceCall.changeVideoQuality} onRefresh={voiceCall.refreshDevices} onRecoverDevice={conversationId&&voiceCall.call.status==='idle'?openDeviceRecovery:undefined} />}
     {auditOpen && <AuditModal entries={auditEntries} loading={auditLoading} error={auditError} currentUserId={authUser.id} onClose={() => setAuditOpen(false)} />}
     {passwordOpen && <PasswordModal current={passwordCurrent} next={passwordNew} saving={passwordSaving} error={passwordError} done={passwordDone} busy={recoveryBusy} recoveryError={recoveryError} recoveryCodes={recoveryCodes} onCurrent={setPasswordCurrent} onNext={setPasswordNew} onSubmit={() => void changePassword()} onGenerate={() => void generateRecoveryCodes()} onClose={() => setPasswordOpen(false)} />}
     {updatesOpen && <UpdatesModal loading={updateLoading} error={updateError} check={updateCheck} downloading={updateDownloading} downloadPath={updateDownloadPath} downloadError={updateDownloadError} onCheck={() => void checkUpdates()} onDownload={() => void downloadUpdate()} onLaunch={() => void launchUpdate()} onClose={() => setUpdatesOpen(false)} />}
       {historyTransferOpen && <HistoryTransferModal onClose={() => setHistoryTransferOpen(false)} onImported={() => setConversationVersion((value) => value + 1)} />}
     {safetyResetConfirm && <Modal title={t('common.confirm')} closeLabel={t('common.close')} onClose={() => !safetyResetBusy && setSafetyResetConfirm(false)} size="sm" footer={<><button type="button" className="oc-btn" disabled={safetyResetBusy} onClick={() => setSafetyResetConfirm(false)}>{t('common.cancel')}</button><button type="button" className="oc-btn oc-btn--primary" disabled={safetyResetBusy} onClick={() => void resetE2eeSession()}>{t('common.confirm')}</button></>}><p>{t('safety.resetConfirm')}</p></Modal>}
     {safetyResetDone && <Modal title="OpenCord" closeLabel={t('common.close')} onClose={() => setSafetyResetDone(false)} size="sm"><p>{t('safety.resetDone')}</p></Modal>}
-    {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => { setSafetyOpen(false); setSafetyResetConfirm(true); }} onClose={() => setSafetyOpen(false)} />}
+    {deviceRecoveryTarget&&currentDeviceRecovery(deviceRecoveryTarget)&&<DeviceRecoveryModal key={deviceRecoveryTarget.accountId+'|'+deviceRecoveryTarget.conversationId+'|'+deviceRecoveryTarget.epoch} accountId={deviceRecoveryTarget.accountId} conversationId={deviceRecoveryTarget.conversationId} isCurrent={()=>currentDeviceRecovery(deviceRecoveryTarget)} onClose={()=>setDeviceRecoveryTarget(null)} onPrepared={result=>finishDeviceRecovery(deviceRecoveryTarget,result)}/>}
+    {safetyOpen && <SafetyModal loading={safetyLoading} error={safetyError} code={safetyCode} protocol={safetyProtocol} onReset={() => { setSafetyOpen(false); setSafetyResetConfirm(true); }} onRecoverDevice={conversationId&&voiceCall.call.status==='idle'?openDeviceRecovery:undefined} onClose={() => setSafetyOpen(false)} />}
     <nav ref={androidRailRef} tabIndex={-1} id="oc-primary-rail" className="icon-rail" aria-label={t('nav.main')} aria-hidden={isAndroidRuntime && !androidDrawerOpen ? true : undefined} inert={isAndroidRuntime && !androidDrawerOpen ? true : undefined} onClick={(event) => { if (isAndroidRuntime && (event.target as HTMLElement).closest('button')) setAndroidDrawerOpen(false); }}>
       <div className="rail-brand" role="img" aria-label="OpenCord"><img className="oc-logo-img" src="/opencord-icon.png" alt="" /></div>
       <div className="rail-group">
