@@ -88,8 +88,12 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - name: Verify source versions
+        id: source
         shell: pwsh
-        run: ./scripts/collect_windows_candidate.ps1 -SourceOnly
+        run: |
+          ./scripts/collect_windows_candidate.ps1 -SourceOnly
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
       - run: npm ci
       - name: Build unsigned Windows installers
         run: npm run tauri build
@@ -125,10 +129,10 @@ jobs:
       - name: Upload unsigned candidate (no update manifest)
         uses: actions/upload-artifact@v4
         with:
-          name: OpenCord-Windows-0.6.0-x64-unsigned-${{ github.sha }}
+          name: OpenCord-Windows-${{ steps.source.outputs.version }}-x64-unsigned-${{ github.sha }}
           path: |
-            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.6.0_x64-setup.exe
-            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_0.6.0_x64_en-US.msi
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_${{ steps.source.outputs.version }}_x64-setup.exe
+            ${{ runner.temp }}/opencord-windows-candidate/OpenCord_${{ steps.source.outputs.version }}_x64_en-US.msi
             ${{ runner.temp }}/opencord-windows-candidate/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
