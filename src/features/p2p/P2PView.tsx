@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createRecordedExpiryClock,pruneExpiredRecorded,recordedExpiryDeadlines,scheduleRecordedExpiry } from './recordedExpiry';
 import { createPortal } from 'react-dom';
 import { useClampedMenu } from '../../hooks/useClampedMenu';
 import { Copy, LockKeyhole, Radio, Volume2, CalendarClock, Timer, Mic, Video, Image as ImageIcon, Forward } from 'lucide-react';
@@ -223,8 +224,16 @@ export function P2PView({ visible=true,playbackPreferences=NO_AUTO_PLAY,directMe
   }
   useEffect(()=>{if(!visible){closeMediaUi();cancelRecordedForward();return;}const hide=()=>{if(document.visibilityState==='hidden'){closeMediaUi();cancelRecordedForward();}};document.addEventListener('visibilitychange',hide);return()=>document.removeEventListener('visibilitychange',hide);},[visible,accountId]);
   useEffect(()=>{if(!protectedPhoto)return;return()=>URL.revokeObjectURL(protectedPhoto.url);},[protectedPhoto]);
-  useEffect(()=>{const any=recordedEntries.length||oneOpen||oneViewer;if(!any)return;const tick=()=>{const now=Date.now();setRecordedClock(now);setRecordedEntries(items=>items.filter(entry=>entry.expiresAt>now));};tick();const id=window.setInterval(tick,1000);return()=>window.clearInterval(id);},[recordedEntries.length,Boolean(oneOpen),Boolean(oneViewer),accountId]);
-  useEffect(()=>{if((oneOpen&&oneOpen.expiresAt<=recordedClock)||(oneViewer&&oneViewer.entry.expiresAt<=recordedClock))closeMediaUi();},[recordedClock,oneOpen,oneViewer]);
+  const [recordedNow]=useState(()=>createRecordedExpiryClock());
+  const expiryDeadlines=useMemo(()=>recordedExpiryDeadlines(recordedEntries,oneOpen,oneViewer?.entry),[recordedEntries,oneOpen?.expiresAt,oneViewer?.entry.expiresAt]);
+  useLayoutEffect(()=>{
+    const timer=scheduleRecordedExpiry(expiryDeadlines,now=>{
+      if((oneOpen&&oneOpen.expiresAt<=now)||(oneViewer&&oneViewer.entry.expiresAt<=now))closeMediaUi();
+      setRecordedClock(now);setRecordedEntries(items=>pruneExpiredRecorded(items,now));
+    },{now:recordedNow,visible:()=>visible&&document.visibilityState!=='hidden',set:(fn,delay)=>window.setTimeout(fn,delay),clear:id=>window.clearTimeout(id)});
+    document.addEventListener('visibilitychange',timer.recheck);
+    return()=>{document.removeEventListener('visibilitychange',timer.recheck);timer.dispose();};
+  },[expiryDeadlines,visible,accountId,recordedNow]);
   function stopRoom(preserveRecordedForward=false): void {
     if(!preserveRecordedForward){sessionRef.current?.invalidatePreparedRecordedForwards();cancelRecordedForward();}
     closeMediaUi();setRecordedEntries([]);setConsumedRecordings(new Set());
