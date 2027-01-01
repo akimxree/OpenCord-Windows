@@ -5,6 +5,7 @@ import type { MessageLifecycle } from '../protected-message/types';
 import type { CommunityControl } from '../p2p/communityTransport';
 export type ApiMessage = {
   messageLifecycle?:MessageLifecycle|null;
+  forwarded?: import('./forwardSelection').ForwardedMetadata|null;
   communityControl?:CommunityControl|null;
   id: string;
   senderId: string;
@@ -22,6 +23,7 @@ export type Reaction = { userId: string; emoji: string; createdAt: string };
 export type Receipt = { recipientId: string; deliveredAt?: string | null; readAt?: string | null };
 export type Message = {
   messageLifecycle?:MessageLifecycle|null;
+  forwarded?: import('./forwardSelection').ForwardedMetadata|null;
   id: string;
   text: string;
   time: string;

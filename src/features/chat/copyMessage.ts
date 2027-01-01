@@ -6,7 +6,7 @@ const NATIVE_CONTROL_CAPTIONS = new Set([
   '[Community invitation]', '[Community connection request]', '[Community connection response]',
   '[Community deletion notice]', '[Community control message]', '[Community control unavailable]',
 ]);
-const RESERVED_MARKER = /(?:OCE2E1|OCMDE1|OCMDE2|OCATT1|OCP2P-CTRL1|ocp2p1):/i;
+const RESERVED_MARKER = /(?:OCE2E1|OCMDE1|OCMDE2|OCATT1|OCP2P-CTRL1|ocp2p1|OCFWD1):/i;
 
 export function copyableUserText(text: string): string | null {
   if(text==='[Protected message]')return null;

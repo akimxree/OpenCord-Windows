@@ -8,6 +8,7 @@ import { P2P_LIMITS, P2P_PERMISSIONS, PERMISSION_LABELS, decodeInvite, validateS
 import { P2PSession, type AccountProfile, type SessionEvents } from './session';
 import { P2PMedia, type MediaSnapshot } from './media';
 import { getLocale, useLocale, t } from '../../localization';
+import { SelectionToggle, SelectionBar, ForwardedLabel, decodeForwarded, isProtectedMessage, MAX_SELECTION, type ForwardItem } from '../chat/forwardSelection';
 import { copyableUserText, copyUserMessage } from '../chat/copyMessage';
 import { loadRooms, saveRooms } from './communityStore';
 import { validReceipt, makeControl, makeDeletionControl, verifyDeletionControl, sendCommunityControl, type CommunityReceipt, type CommunityControl } from './communityTransport';
@@ -90,11 +91,11 @@ export type CommunityScheduleEndpoint={roomId:string;label:string;send:(text:str
 type CommunityProps = { visible?:boolean; protectedCaptureReady?:boolean; onProtectedExposureNeeded?:(needed:boolean)=>void; onLocalCaptureChanged?:(active:boolean)=>void; account: AccountProfile; onClose: () => void;
   onScheduleEndpoint?:(endpoint:CommunityScheduleEndpoint|null)=>void;
   onScheduleRequest?:(roomId:string,label:string,text:string,onSaved:()=>void)=>void; friends?: CommunityFriend[]; controls?: CommunityReceipt[];
-  selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void; onMessageCopyFeedback?: (success:boolean)=>void };
+  selectedInviteId?: string | null; onSelectedInviteHandled?: (messageId:string) => void; onControlsChanged?: () => void; onMessageCopyFeedback?: (success:boolean)=>void; onForwardEndpoint?:(endpoint:{roomId:string;label:string;send:(text:string,clientId:string)=>Promise<void>}|null)=>void; onForwardRequest?:(items:ForwardItem[],source:string,valid:()=>boolean)=>void };
 type GuestExchange = { roomId: string; hostId: string; exchangeId: string; expiresAt: number; offer: CommunityControl; sent: boolean };
 const EMPTY_CONTROLS: CommunityReceipt[] = [];
 const EMPTY_FRIENDS: CommunityFriend[] = [];
-export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedExposureNeeded, onLocalCaptureChanged, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest, onMessageCopyFeedback }: CommunityProps) {
+export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedExposureNeeded, onLocalCaptureChanged, account, onClose, friends=EMPTY_FRIENDS, controls=EMPTY_CONTROLS, selectedInviteId, onSelectedInviteHandled, onControlsChanged, onScheduleEndpoint, onScheduleRequest, onMessageCopyFeedback,onForwardEndpoint,onForwardRequest }: CommunityProps) {
   useLocale();
   const [identity, setIdentity] = useState<P2PIdentity | null>(null);
   const [identityError, setIdentityError] = useState('');
@@ -110,11 +111,14 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [messages, setMessages] = useState<ChatEntry[]>([]);
+  const liveMessages=useRef(messages);liveMessages.current=messages;
+  const [selectedIds,setSelectedIds]=useState<string[]|null>(null);
+  const forwardAttempts=useRef(new Map<string,number>());
   const [messageMenu,setMessageMenu]=useState<{id:string;x:number;y:number}|null>(null);
   const menuRef=useRef<HTMLDivElement>(null);
   useClampedMenu(menuRef,messageMenu,visible);
   useEffect(()=>{
-    if(!visible){setMessageMenu(null);return;}
+    if(!visible){setMessageMenu(null);setSelectedIds(null);return;}
     if(!messageMenu)return;
     const outside=(event:PointerEvent)=>{if(!menuRef.current?.contains(event.target as Node))setMessageMenu(null);};
     const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){event.preventDefault();setMessageMenu(null);}};
@@ -201,6 +205,7 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
   }
 
   function resetRoom(): void {
+    setSelectedIds(null);forwardAttempts.current.clear();
     setMessageMenu(null);
     stopRoom();
     setMode('home'); setActiveRoomId(null); setConnected(false); setInviteCode(''); setOfferCode(''); setAnswerCode(''); setOfferInput(''); setAnswerInput('');
@@ -297,9 +302,14 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
     if(!text)return;
     navigator.clipboard?.writeText(text).then(()=>setStatus(what+tr(" скопирован."," copied."))).catch(()=>setError(tr("Не удалось скопировать код.","Could not copy the code.")));
   };
+  const copyText=(entry:ChatEntry)=>isTtlEntry(entry)||isProtectedMessage(entry)?null:copyableUserText(decodeForwarded(entry.text)?.text??entry.text);
+  const selectEntry=(entry:ChatEntry)=>{if(copyText(entry)===null)return;setSelectedIds(ids=>ids?.includes(entry.id)?ids.filter(id=>id!==entry.id):[...(ids??[]),entry.id].slice(0,MAX_SELECTION));setMessageMenu(null);};
+  const chosen=()=>liveMessages.current.filter(row=>selectedIds?.includes(row.id)&&copyText(row)!==null);
+  const copyChosen=async()=>{const rows=chosen();if(!rows.length||rows.length!==selectedIds?.length){setError(tr('Часть сообщений недоступна. Выберите заново.','Some messages are unavailable. Select again.'));return;}try{await copyUserMessage(rows.map(row=>copyText(row)!).join('\n\n'));onMessageCopyFeedback?.(true);setSelectedIds(null);}catch{onMessageCopyFeedback?.(false);}};
+  const forwardChosen=()=>{const rows=chosen(),session=sessionRef.current,epoch=sessionEpoch.current;if(!session||!rows.length||rows.length!==selectedIds?.length){setError(tr('Часть сообщений недоступна. Выберите заново.','Some messages are unavailable. Select again.'));return;}const items=rows.map(row=>({id:row.id,text:copyText(row)!,senderDisplayName:decodeForwarded(row.text)?.forwarded.senderDisplayName??row.name}));onForwardRequest?.(items,session.invite.roomId,()=>sessionRef.current===session&&sessionEpoch.current===epoch&&rows.every(row=>liveMessages.current.some(m=>m.id===row.id&&m.text===row.text&&copyText(m)!==null)));};
   const copyMessage=async(entry:ChatEntry)=>{
-    if(isTtlEntry(entry)||copyableUserText(entry.text)===null)return;const scope=scopeRef.current,epoch=sessionEpoch.current;
-    let success=false;try{await copyUserMessage(entry.text);success=true;}catch{/* localized below */}
+    const text=copyText(entry);if(text===null)return;const scope=scopeRef.current,epoch=sessionEpoch.current;
+    let success=false;try{await copyUserMessage(text);success=true;}catch{/* localized below */}
     if(scope!==scopeRef.current||epoch!==sessionEpoch.current||activeAccount.current!==accountId)return;
     if(onMessageCopyFeedback)onMessageCopyFeedback(success);else if(success)setStatus(t('toast.messageCopied'));else setError(t('toast.messageCopyFailed'));
   };
@@ -625,6 +635,7 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
   const send = async () => {
     const session = sessionRef.current;
     if (!session || !draft.trim() || myMuted || !myPerm('chat')) return;
+    if(/OCFWD1:/i.test(draft)){setError(tr('Зарезервированный формат сообщения','Reserved message format'));return;}
     setError('');
     if(ttlSendingRef.current)return;
     const currentText=draft.trim();
@@ -677,6 +688,7 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
     }});
     return()=>onScheduleEndpoint(null);
   },[activeRoomId,connected,canChat,accountId,onScheduleEndpoint]);
+  useEffect(()=>{const session=sessionRef.current;if(!onForwardEndpoint||!session||!connected||!canChat||activeRoomId!==session.invite.roomId){onForwardEndpoint?.(null);return;}const epoch=sessionEpoch.current,owner=activeAccount.current;onForwardEndpoint({roomId:session.invite.roomId,label:session.invite.title,send:async(text,clientId)=>{if(sessionRef.current!==session||sessionEpoch.current!==epoch||activeAccount.current!==owner||!session.isConnected())throw Error('Community unavailable');let due=forwardAttempts.current.get(clientId);if(due===undefined){due=Date.now();forwardAttempts.current.set(clientId,due);if(forwardAttempts.current.size>128)forwardAttempts.current.delete(forwardAttempts.current.keys().next().value!);}await session.sendScheduledText(text,clientId,due);}});return()=>onForwardEndpoint(null);},[activeRoomId,connected,canChat,accountId,onForwardEndpoint]);
   const openCommunitySchedule=()=>{
     const session=sessionRef.current;if(!onScheduleRequest||!session||!connected||!canChat||ttlSeconds!==null||ttlSendingRef.current)return;
     const saved=draft,epoch=sessionEpoch.current,owner=activeAccount.current;
@@ -731,15 +743,15 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
         <div className="p2p-chat-notice"><LockKeyhole size={13} aria-hidden="true" focusable="false" /><span>{tr("Сообщения шифруются ключом сообщества (AES-GCM) и подписываются ключом устройства. История хранится только на этом устройстве.","Messages are encrypted with the community key (AES-GCM) and signed with your device key. History stays on this device.")}</span></div>
         <div className="p2p-messages">
           {messages.filter(entry=>!isTtlEntry(entry)||(validTtlEntry(entry)&&entry.expiresAt>Math.max(ttlClock,Date.now()))).map((entry) => (
-            <div key={entry.id} className={"p2p-msg"+(isTtlEntry(entry)?" is-ttl":"")} data-testid="p2p-message" tabIndex={!isTtlEntry(entry)&&copyableUserText(entry.text)!==null?0:undefined}
-              onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(!isTtlEntry(entry)&&copyableUserText(entry.text)!==null)setMessageMenu({id:entry.id,x:event.clientX,y:event.clientY});}}
-              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))&&!isTtlEntry(entry)&&copyableUserText(entry.text)!==null){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();setMessageMenu({id:entry.id,x:r.left,y:r.bottom});}}}>
-              <span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
+            <div key={entry.id} className={"p2p-msg"+(isTtlEntry(entry)?" is-ttl":"")+(selectedIds?.includes(entry.id)?" is-multi-selected":"")} data-testid="p2p-message" tabIndex={copyText(entry)!==null?0:undefined}
+              onContextMenu={event=>{event.preventDefault();event.stopPropagation();if(copyText(entry)!==null)setMessageMenu({id:entry.id,x:event.clientX,y:event.clientY});}}
+              onKeyDown={event=>{if(event.target===event.currentTarget&&(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))&&copyText(entry)!==null){event.preventDefault();const r=event.currentTarget.getBoundingClientRect();setMessageMenu({id:entry.id,x:r.left,y:r.bottom});}}}>
+              {selectedIds!==null&&copyText(entry)!==null&&<SelectionToggle checked={selectedIds.includes(entry.id)} onChange={()=>selectEntry(entry)}/>}<span className="p2p-msg-avatar" aria-hidden="true">{initialsOf(entry.name)}</span>
               <div className="p2p-msg-body">
                 <div className="p2p-msg-meta"><strong>{entry.name}</strong><span>{formatTime(entry.ts)}</span>{validTtlEntry(entry)&&<span className="p2p-ttl-badge" title={tr("Исчезающее сообщение","Disappearing message")}><Timer size={12}/>{Math.max(1,Math.ceil((entry.expiresAt-Math.max(ttlClock,Date.now()))/1000))}{tr(" с","s")}</span>}</div>
-                <div className="p2p-msg-text">{isTtlEntry(entry)&&(!protectedCaptureReady||sharing||media?.screenPending)?tr("Защищённое сообщение","Protected message"):entry.text}</div>
+                <div className="p2p-msg-text">{isTtlEntry(entry)&&(!protectedCaptureReady||sharing||media?.screenPending)?tr("Защищённое сообщение","Protected message"):isTtlEntry(entry)?entry.text:<><ForwardedLabel metadata={decodeForwarded(entry.text)?.forwarded}/>{decodeForwarded(entry.text)?.text??entry.text}</>}</div>
               </div>
-              {!isTtlEntry(entry)&&copyableUserText(entry.text)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
+              {copyText(entry)!==null&&<button type="button" className="p2p-msg-copy" aria-label={t('chat.copyMessage')} title={t('chat.copyMessage')} data-testid="p2p-copy-message" onClick={()=>void copyMessage(entry)}><Copy size={15}/></button>}
             </div>
           ))}
           {files.map((file) => (
@@ -761,6 +773,7 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
         <small>{tr("Сообщение исчезнет из истории совместимых клиентов. Получатель может сохранить копию.","The message disappears from compatible clients’ history. Recipients can still save a copy.")}</small>
         <div className="p2p-ttl-actions"><button type="button" disabled={ttlSending} onClick={()=>{setTtlSeconds(null);setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Без таймера","No timer")}</button><button type="button" className="is-selected" disabled={ttlSending||!validTtlSeconds(Number(ttlValue))} onClick={()=>{setTtlSeconds(Number(ttlValue));setTtlPanel(false);ttlAttempt.current=null;}}>{tr("Установить","Apply")}</button></div>
       </div>}
+      {selectedIds!==null&&<SelectionBar count={chosen().length} onCopy={()=>void copyChosen()} onForward={forwardChosen} onCancel={()=>setSelectedIds(null)}/>}
       <form className="p2p-compose" onSubmit={(event) => { event.preventDefault(); void send(); }}>
         <label className="p2p-file-label">{tr("+ Файл","+ File")}<input type="file" disabled={!canChat || !connected || ttlSeconds!==null || ttlSending} onChange={(event) => { const file = event.target.files?.[0] ?? null; event.target.value = ''; void sendFile(file); }} /></label>
         <input value={draft} onChange={(event) => {setDraft(event.target.value);if(!ttlSendingRef.current)ttlAttempt.current=null;}} placeholder={myMuted ? tr("Вы заглушены администратором","Muted by an administrator") : !canChat?tr("Роль не разрешает писать","Your role does not allow chat"):tr("Сообщество…","Community…")} maxLength={P2P_LIMITS.maxText} aria-label={tr("Сообщество","Community")} disabled={!canChat || !connected || ttlSending} />
@@ -982,9 +995,9 @@ export function P2PView({ visible=true, protectedCaptureReady=false,onProtectedE
   return (
     <div className="p2p-overlay" role="region" aria-label={tr("Сообщество","Community")} data-testid="p2p-overlay">
       <div className="p2p-panel">
-        {visible&&messageMenu&&messages.some(entry=>entry.id===messageMenu.id&&!isTtlEntry(entry)&&copyableUserText(entry.text)!==null)&&createPortal(
+        {visible&&messageMenu&&messages.some(entry=>entry.id===messageMenu.id&&copyText(entry)!==null)&&createPortal(
           <div ref={menuRef} className="message-context-menu p2p-message-menu oc-clamped-menu" style={{left:messageMenu.x,top:messageMenu.y}} role="menu" aria-label={t('chat.messageActions')} onClick={event=>event.stopPropagation()}>
-            <div className="message-menu-actions"><button type="button" role="menuitem" autoFocus onClick={()=>{const entry=messages.find(item=>item.id===messageMenu.id);setMessageMenu(null);if(entry)void copyMessage(entry);}}><Copy size={15}/>{t('chat.copyMessage')}</button></div>
+            <div className="message-menu-actions"><button type="button" role="menuitem" autoFocus onClick={()=>{const entry=messages.find(item=>item.id===messageMenu.id);setMessageMenu(null);if(entry)void copyMessage(entry);}}><Copy size={15}/>{t('chat.copyMessage')}</button><button type="button" role="menuitem" data-testid="select-message-menu" onClick={()=>{const entry=messages.find(item=>item.id===messageMenu.id);if(entry)selectEntry(entry);}}>{tr("Выбрать сообщения","Select messages")}</button></div>
           </div>,document.body)}
         <header className="p2p-header">
           <div className="p2p-brand">
