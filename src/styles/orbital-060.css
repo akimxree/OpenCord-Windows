@@ -61,7 +61,14 @@ input[type=range],input[type=checkbox],input[type=radio] {accent-color:var(--oc-
 .oc-runtime--desktop .conversation-card {border-radius:14px!important;}
 .oc-runtime--desktop .conversation-card--active {background:rgba(var(--oc-accent-rgb),.12)!important;box-shadow:inset 0 0 0 1px rgba(var(--oc-accent-rgb),.24)!important;}
 .oc-runtime--desktop .conversation-card-main p {color:var(--oc-text-secondary)!important;}
-.oc-runtime--desktop .footer-user {border:1px solid var(--oc-border)!important;border-radius:16px!important;background:var(--oc-surface);}
+/* Keep the avatar's outer ring and overhanging presence glyph inside the
+   account card, with balanced padding even when the name or role wraps. */
+.oc-runtime--desktop .footer-user {border:1px solid var(--oc-border)!important;border-radius:16px!important;background:var(--oc-surface);min-height:58px;padding:8px 10px;gap:12px;}
+.oc-runtime--desktop .footer-user > div {flex:1;min-width:0;}
+.oc-runtime--desktop .footer-user > div > strong {min-width:0;max-width:100%;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font-size:12px;}
+.oc-runtime--desktop .footer-user > div > span:last-child {font-size:10px;}
+.oc-runtime--desktop .footer-user > svg {flex:none;}
+.oc-runtime--desktop .footer-user:focus-visible {outline:2px solid var(--oc-blue-hover)!important;outline-offset:2px!important;}
 .oc-runtime--desktop .pc-notify-prompt {border-radius:18px;border-color:var(--oc-border);background:var(--oc-raised);}
 .oc-runtime--desktop .pc-notify-actions button {border-radius:999px;}
 .oc-runtime--desktop .stage-header,.feature-head {background:linear-gradient(180deg,rgba(130,167,255,.07),transparent),var(--oc-surface)!important;border-color:var(--oc-border)!important;}
