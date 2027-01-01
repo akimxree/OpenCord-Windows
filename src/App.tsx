@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { ReplyComposerTransition } from './features/chat/ReplyComposerTransition';
 import { Avatar, Modal, StatusIndicator } from './components/ui';
+import { AttachmentLightbox } from './features/attachments/AttachmentLightbox';
 import { MediaPlayer } from './components/ui/MediaPlayer';
 import { useProtectedMessages } from './features/protected-message/useProtectedMessages';
 import { protectedTextSend,protectedMediaSend } from './features/protected-message/protectedClient';
@@ -2611,11 +2612,7 @@ export default function App() {
     {photo&&<Modal title={locale==='ru'?'Одноразовое фото':'View-once photo'} closeLabel={t('common.close')} size="sm" onClose={()=>{if(!protectedSending)setPhoto(null);}} footer={<button className="oc-btn oc-btn--primary" disabled={protectedSending||!captureReady} onClick={()=>void sendProtectedMedia(photo.blob,'photo',photo.clientId).then(()=>setPhoto(null)).catch(()=>{})}>{t('common.send')}</button>}>{captureReady?<img src={photo.url} style={{width:'100%',maxHeight:320,objectFit:'contain'}} alt=""/>:<p>{locale==='ru'?'Защищённый предпросмотр недоступен':'Protected preview unavailable'}</p>}</Modal>}
     {scheduleEditor&&scheduleEditor.scope===scheduleScope&&<ScheduleMessageDialog key={scheduleEditor.editing?.id??`${scheduleEditor.label}:${scheduleEditor.initialText}`} target={scheduleEditor.target} targetLabel={scheduleEditor.label} initialText={scheduleEditor.initialText} editing={Boolean(scheduleEditor.editing)} initialDraft={scheduleEditor.editing?{target:scheduleEditor.editing.target,text:scheduleEditor.editing.text,dueAt:Math.max(scheduleEditor.editing.nextDueAt??nextInitialDue(),nextInitialDue(Date.now()-4*60_000)),intervalMinutes:scheduleEditor.editing.intervalMinutes}:undefined} onClose={()=>setScheduleEditor(null)} onSave={saveSchedule}/>}
     {gallery&&gallery.conversationId===conversationId&&gallery.ownerId===authUser.id&&<ConversationAttachments key={gallery.ownerId+gallery.conversationId} conversationId={gallery.conversationId} ownerId={gallery.ownerId} initialMode={gallery.mode} onClose={()=>setGallery(null)}/>}
-    {selectedPreview && <div className="attachment-lightbox" role="dialog" aria-modal="true" aria-label={selectedPreview.name} onClick={() => setSelectedPreview(null)}>
-      <button className="attachment-lightbox-close" aria-label={t('chat.closePreview')} onClick={() => setSelectedPreview(null)}><X size={20} /></button>
-      <img src={selectedPreview.url} alt={selectedPreview.name} onClick={(event) => event.stopPropagation()} />
-      <span>{selectedPreview.name}</span>
-    </div>}
+    {selectedPreview && <AttachmentLightbox url={selectedPreview.url} name={selectedPreview.name} onClose={()=>setSelectedPreview(null)}/>}
     <div className="toast" role="status" aria-live="polite" data-visible={Boolean(notice)}>{notice}</div>
   </main>;
 }

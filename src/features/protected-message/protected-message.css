@@ -9,3 +9,10 @@
 @media(max-width:350px){.oc-ttl-presets{grid-template-columns:repeat(2,minmax(0,1fr))}.oc-ttl-custom{grid-template-columns:minmax(0,1fr)}.oc-one-view-card .oc-button{flex:1 0 100%}.oc-one-view-player{gap:7px}}
 .oc-protected-text,.oc-one-view-card,.oc-one-view-viewer {user-select:none;-webkit-user-select:none;}
 .message-hover-actions[hidden]{display:none!important;}
+
+/* Keep the one-view close affordance in the dialog header, centered with the title.
+   The dedicated backdrop inset also clears the Windows titlebar on short windows. */
+.oc-modal-backdrop:has(.oc-dialog--one-view){padding-top:max(48px,calc(env(safe-area-inset-top,0px) + 12px));padding-bottom:max(12px,env(safe-area-inset-bottom,0px));}
+.oc-dialog--one-view{max-height:min(820px,calc(100dvh - max(48px,calc(env(safe-area-inset-top,0px) + 12px)) - max(12px,env(safe-area-inset-bottom,0px))))!important;}
+.oc-dialog--one-view .oc-dialog__header{align-items:center;}
+.oc-dialog--one-view .oc-dialog__close{width:44px;height:44px;flex:none;}

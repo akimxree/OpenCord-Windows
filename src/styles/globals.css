@@ -38,7 +38,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-
 
 /* Shared motion curve for panels, dialogs, popovers and interactive surfaces. */
 :root { --oc-motion: cubic-bezier(.22,.75,.18,1); --oc-motion-duration: 280ms; }
-.oc-workspace :is(.presence-popover,.notifications-popover,.attachment-lightbox,.audio-video-settings,.call-device-settings) { animation:oc-surface-in var(--oc-motion-duration) var(--oc-motion) both; }
+.oc-workspace :is(.presence-popover,.notifications-popover,.audio-video-settings,.call-device-settings) { animation:oc-surface-in var(--oc-motion-duration) var(--oc-motion) both; }
 .oc-workspace :is(button,.conversation-card,.stream-bubble,.security-card,.shared-stat) { transition-timing-function:var(--oc-motion); }
 .context-panel { transition:width 380ms var(--oc-motion),opacity 260ms var(--oc-motion),border-width 380ms var(--oc-motion); }
+.oc-workspace .attachment-lightbox { animation:oc-lightbox-fade var(--oc-motion-duration) var(--oc-motion) both; }
 @keyframes oc-surface-in { from { opacity:0; transform:translateY(7px) scale(.99); } to { opacity:1; transform:translateY(0) scale(1); } }
