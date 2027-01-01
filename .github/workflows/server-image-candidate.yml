@@ -56,7 +56,7 @@ jobs:
           docker save opencord-backend:stem-0.5.2-candidate | gzip -1 > opencord-server-0.5.2.tar.gz
           sha256sum opencord-server-0.5.2.tar.gz > SHA256SUMS
           docker image inspect opencord-backend:stem-0.5.2-candidate --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' > IMAGE_ID
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: OpenCord-server-0.5.2-${{ github.sha }}
           path: ${{ runner.temp }}/oc-server-image/
