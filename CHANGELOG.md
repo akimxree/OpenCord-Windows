@@ -3,6 +3,8 @@
 ## [0.6.1] — Unreleased / Кандидат на выпуск
 
 ### Русский
+
+- Оптимизирована отправка событий удалённого управления: интервал считается от начала запроса; порядок, точный повтор и отзыв разрешения сохранены.
 - Исчезающий текст, одноразовые фото, голосовые и видео, ограничения копирования/пересылки и поддерживаемая системная защита захвата. Удалённые, истёкшие и использованные одноразовые сообщения скрыты, внутренние отметки удаления сохраняются.
 - Отложенные и повторяющиеся сообщения с зашифрованной локальной очередью; множественный выбор, копирование и пересылка обычных сообщений с указанием автора по выбору.
 - Запись голоса до 10 минут, видео до 90 секунд, независимые настройки автовоспроизведения и зум только при наличии аппаратной поддержки. Обновлены звуки приложения, но не системные каналы уведомлений Android.
@@ -10,6 +12,8 @@
 - [Примечания к версии](docs/RELEASE_NOTES_0.6.1.md) · [Проверки и ограничения](docs/VALIDATION_0.6.1.md). Фактические звонки, демонстрация, удалённое управление и основные функции P2P-сообществ подтверждены в локальной сети Windows–OnePlus; соединения между разными сетями и TURN ещё не подтверждены. P2P может быть недоступен через VPN, фильтрацию UDP или ограничительную NAT.
 
 ### English
+
+- Remote input pacing now counts from request start while preserving event order, exact retry and consent revocation.
 - Disappearing text, view-once photos, voice and video, copy/forward restrictions and supported platform capture protection. Hide deleted messages and expired/consumed protected rows while retaining internal tombstones.
 - Scheduled/recurring messages with an encrypted local queue; ordinary message multi-select, copy and forward with optional sender attribution.
 - Voice up to 10 minutes, video up to 90 seconds, independent autoplay options and zoom only when supported by hardware. Updated in-app cues, not Android OS notification channel sounds.

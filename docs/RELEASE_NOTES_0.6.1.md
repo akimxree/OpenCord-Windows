@@ -14,6 +14,8 @@
 - Защищённые одноразовые ключи выделены в отдельный пул. Совместимость с более ранними клиентами: безопасная плашка вместо защищённого содержимого; устройство без подходящего ключа не может открыть его или отметить как просмотренное.
 
 ### Звонки, голос и видео
+
+- Сокращено лишнее ожидание между событиями удалённого управления без изменения разрешений или порядка событий. Фактическая задержка после исправления ещё не измерялась.
 - Обычные голосовые записи до 10 минут, видеосообщения до 90 секунд (8/50 MiB соответственно), независимые настройки последовательного проигрывания. Одноразовые записи не участвуют в автопроигрывании.
 - Защита от гонки при переключении камер и запоздавших разрешениях; зум камеры доступен, если текущая камера сообщает соответствующую возможность. Качество зависит от оборудования.
 - Исправления повторных и запоздавших ответов WebRTC, восстановления соединения, явного согласия на включение медиа. P2P-сообщества требуют достижимого прямого соединения; VPN, фильтрация UDP и некоторые NAT/сетевые конфигурации могут мешать. Ретрансляция через дополнительный TURN не включается незаметно.
@@ -42,6 +44,8 @@ OpenCord 0.6.1 expands message controls and addresses issues found during Window
 - Dedicated protected one-time keys do not reuse the normal ratchet pool. Earlier clients receive a safe placeholder; a device without the appropriate key cannot open or consume protected content.
 
 ### Calls and recorded media
+
+- Reduced redundant waiting between remote-input events without changing consent or event ordering. Actual post-fix input latency has not yet been measured.
 - Ordinary voice recording up to 10 minutes and video messages up to 90 seconds (8/50 MiB respectively), with independent sequential playback settings. Protected recordings are excluded from autoplay.
 - Guarded camera switching and late-permission handling; hardware zoom is offered only where the current camera reports support. Recording quality depends on the device.
 - Corrected duplicate/late WebRTC answers and recovery negotiation; explicit media consent remains required. P2P communities need a reachable direct connection; VPNs, UDP filtering and restrictive NAT can prevent it. An additional TURN relay is not silently enabled.
